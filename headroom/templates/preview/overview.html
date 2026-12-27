@@ -1,0 +1,131 @@
+{% extends "preview/base.html" %}
+{% from "preview/_macros.html" import icon, page_head, state_panel %}
+{% block title %}Overview{% endblock %}
+
+{% block content %}
+{{ page_head('Overview') }}
+
+{% set status = {'warning': 'Getting full', 'high': 'Almost full', 'critical': 'Critically full'}.get(quota.level) %}
+<section class="card capacity" aria-labelledby="capacity-title">
+  <div class="capacity-head">
+    <h2 id="capacity-title"><span class="figure">{{ quota.used|size }}</span> <span class="figure-sub">of {{ quota.total|size }} used</span></h2>
+    <div class="capacity-free">
+      {% if status %}<span class="chip chip-{{ quota.level }}">{{ icon('alert') }}{{ status }}</span>{% endif %}
+      <span>{{ quota.free|size }} free</span>
+    </div>
+  </div>
+
+  <div class="capacity-bar" role="img"
+       aria-label="{{ quota.percent|round|int }}% used: {% for c in summary.categories %}{{ c.label }} {{ c.bytes|size }}{% if not loop.last %}, {% endif %}{% endfor %}">
+    {% for c in summary.categories %}
+    <span class="seg-{{ c.key }}" style="flex-basis: {{ (c.bytes / quota.total * 100)|round(2) }}%" title="{{ c.label }}: {{ c.bytes|size }}"></span>
+    {% endfor %}
+  </div>
+
+  <ul class="legend">
+    {% for c in summary.categories %}
+    <li><i class="swatch seg-{{ c.key }}" aria-hidden="true"></i>{{ c.label }} <span>{{ c.bytes|size }}</span></li>
+    {% endfor %}
+  </ul>
+</section>
+
+{% if state == 'loading' %}
+<section class="card hero" role="status">
+  <span class="sr-only">Checking what has been watched…</span>
+  <span class="sk sk-line w1" aria-hidden="true"></span>
+  <span class="sk sk-title" aria-hidden="true"></span>
+  <span class="sk sk-title w2" aria-hidden="true"></span>
+  <span class="sk sk-button" aria-hidden="true"></span>
+</section>
+{% elif state == 'error' %}
+<section class="card">
+  {{ state_panel('error', 'Watch history is unavailable',
+                 'Headroom couldn’t reach Tautulli, so it can’t tell what has been watched. Disk usage above is still up to date.',
+                 'Try again', url_for('preview.overview')) }}
+</section>
+{% elif not summary.reclaimable_count %}
+<section class="card">
+  {{ state_panel('empty', 'Nothing to reclaim', 'Everything on disk has been watched in the last ' ~ summary.stale_months ~ ' months, or is marked to keep.', glyph='check') }}
+</section>
+{% else %}
+<section class="card hero" aria-labelledby="hero-title" data-hero
+         data-total="{{ quota.total }}" data-used="{{ quota.used }}" data-months="{{ summary.stale_months }}">
+  <h2 id="hero-title"><span class="accent" data-hero-bytes>{{ summary.reclaimable_bytes|size }}</span> could be freed from things nobody has watched in {{ summary.stale_months }} months.</h2>
+  <p class="hero-sub">
+    <span data-hero-count>{{ summary.reclaimable_count }}</span> films and TV seasons.
+    Removing them all would take you from {{ quota.percent|round|int }}% to
+    <span data-hero-after>{{ ((quota.used - summary.reclaimable_bytes) / quota.total * 100)|round|int }}</span>% full.
+  </p>
+  <div class="hero-actions">
+    <a class="btn btn-primary btn-large" href="{{ url_for('preview.reclaim') }}">Review items</a>
+  </div>
+  <details class="explain">
+    <summary>How this is counted</summary>
+    <p>A film or season counts if nobody has played it for {{ summary.stale_months }} months, or if it was added more than {{ summary.stale_months }} months ago and never played. Anything you keep is left out. Play history comes from Plex via Tautulli; sizes come from Radarr and Sonarr.</p>
+  </details>
+</section>
+{% endif %}
+
+<section aria-labelledby="where-title">
+  <h2 id="where-title" class="group-title">Where it goes</h2>
+  <ul class="group">
+    {% for c in summary.categories %}
+    {% set href = url_for('preview.reclaim', type=c.key) if c.key in ('movies', 'tv')
+                  else url_for('preview.storage', _anchor='cleanup' if c.key == 'junk' else 'folders') %}
+    <li>
+      <a class="row" href="{{ href }}">
+        <span class="tile tile-{{ c.key }}">{{ icon({'movies': 'movie', 'tv': 'season', 'other': 'other', 'junk': 'junk'}[c.key]) }}</span>
+        <span class="row-text">
+          <span class="row-title">{{ c.label }}</span>
+          <span class="row-sub">
+            {%- if c.key == 'movies' %}{{ c.count }} films
+            {%- elif c.key == 'tv' %}{{ c.count }} seasons
+            {%- elif c.key == 'other' %}Downloads outside your libraries
+            {%- else %}Caches, logs, trash and leftovers{% endif -%}
+          </span>
+        </span>
+        <span class="row-value">{{ c.bytes|size }}</span>
+        {{ icon('chevron', 'row-chevron') }}
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+
+{% if state == 'ready' and (summary.never_count or summary.oversized_count) %}
+<section aria-labelledby="more-title">
+  <h2 id="more-title" class="group-title">Also worth a look</h2>
+  <ul class="group">
+    {% if summary.never_count %}
+    <li>
+      <a class="row" href="{{ url_for('preview.reclaim', when='never') }}">
+        <span class="tile tile-plain">{{ icon('never') }}</span>
+        <span class="row-text"><span class="row-title">Never watched</span><span class="row-sub">{{ summary.never_count }} items added over 6 months ago</span></span>
+        <span class="row-value">{{ summary.never_bytes|size }}</span>
+        {{ icon('chevron', 'row-chevron') }}
+      </a>
+    </li>
+    {% endif %}
+    {% if summary.oversized_count %}
+    <li>
+      <a class="row" href="{{ url_for('preview.oversized') }}">
+        <span class="tile tile-plain">{{ icon('oversized') }}</span>
+        <span class="row-text"><span class="row-title">Unusually large versions</span><span class="row-sub">{{ summary.oversized_count }} items, possible saving</span></span>
+        <span class="row-value">{{ summary.oversized_bytes|size }}</span>
+        {{ icon('chevron', 'row-chevron') }}
+      </a>
+    </li>
+    {% endif %}
+  </ul>
+</section>
+{% endif %}
+
+<p class="footnote">
+  {% if quota.change_7d is not none %}{{ 'Up' if quota.change_7d >= 0 else 'Down' }} {{ quota.change_7d|abs|size }} this week. {% endif %}
+  <a href="{{ url_for('preview.storage', _anchor='usage') }}">See usage over time</a>
+</p>
+
+<script type="application/json" id="items-data">
+  {{ (items if state == 'ready' else [])|tojson }}
+</script>
+{% endblock %}

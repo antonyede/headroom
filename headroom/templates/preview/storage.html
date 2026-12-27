@@ -1,0 +1,153 @@
+{% extends "preview/base.html" %}
+{% from "preview/_macros.html" import icon, state_panel, skeleton_rows %}
+{% block title %}Files{% endblock %}
+
+{% macro disclosure_head(title, sub, total) %}
+<summary>
+  {{ icon('chevron', 'disclosure') }}
+  <span class="row-text"><span class="row-title">{{ title }}</span><span class="row-sub">{{ sub }}</span></span>
+  {% if total %}<span class="row-value">{{ total }}</span>{% endif %}
+</summary>
+{% endmacro %}
+
+{% macro path_row(path, size, note=None) %}
+<li class="path-row">
+  <span class="path">{{ path }}</span>
+  <span class="path-size">{{ size }}</span>
+  {% if note %}<span class="path-note">{{ note }}</span>{% endif %}
+</li>
+{% endmacro %}
+
+{% macro frees_note(it) -%}
+{%- if it.freeable < it.bytes * 0.02 %}Hard-linked elsewhere, so removing it frees nothing
+{%- elif it.freeable < it.bytes * 0.98 %}Frees {{ it.freeable|size }}; the rest is hard-linked elsewhere
+{%- endif -%}
+{%- endmacro %}
+
+{% block content %}
+<header class="page-head">
+  <h1>Files</h1>
+  <p class="lede">What’s on disk, folder by folder. Headroom only reports here; it never deletes these.</p>
+</header>
+
+<section class="card" id="usage" aria-labelledby="usage-title">
+  <div class="card-head">
+    <div>
+      <h2 id="usage-title">{{ quota.used|size }} used</h2>
+      <p class="card-sub">
+        {% if quota.change_24h is not none %}{{ '+' if quota.change_24h >= 0 else '−' }}{{ quota.change_24h|abs|size }} today{% endif %}
+        {% if quota.change_7d is not none %} · {{ '+' if quota.change_7d >= 0 else '−' }}{{ quota.change_7d|abs|size }} this week{% endif %}
+      </p>
+    </div>
+    <fieldset class="segmented" data-range>
+      <legend class="sr-only">Time range</legend>
+      <label><input type="radio" name="range" value="24h"><span>24h</span></label>
+      <label><input type="radio" name="range" value="7d"><span>7d</span></label>
+      <label><input type="radio" name="range" value="30d" checked><span>30d</span></label>
+      <label><input type="radio" name="range" value="1y"><span>1y</span></label>
+    </fieldset>
+  </div>
+  <div class="chart" data-chart data-src="{{ url_for('preview.api_history') }}"></div>
+</section>
+
+{% if state == 'loading' %}
+  <h2 class="group-title">Largest folders</h2>
+  {{ skeleton_rows(5) }}
+{% elif state == 'error' %}
+  <section class="card">
+    {{ state_panel('error', 'The last scan failed', 'The directory scan timed out. The usage history above is unaffected.',
+                   'Try again', url_for('preview.storage')) }}
+  </section>
+{% elif state == 'empty' %}
+  <section class="card">
+    {{ state_panel('empty', 'No scan yet', 'The first scan starts about a minute after Headroom starts, then runs every few hours.', glyph='clock') }}
+  </section>
+{% else %}
+  <section id="folders" aria-labelledby="folders-title">
+    <h2 id="folders-title" class="group-title">Largest folders</h2>
+    <div class="group folders" data-folders data-src="{{ url_for('preview.api_directories') }}">
+      <nav class="crumbs" aria-label="Folder path" data-crumbs hidden></nav>
+      <ol class="dirs" data-dirs><li class="dirs-empty">Loading folders…</li></ol>
+    </div>
+    <details class="explain explain-block">
+      <summary>Why some folders free less than their size</summary>
+      <p>Sonarr and Radarr hard-link files from your downloads into your libraries. Those files only free space once every copy is gone, so “frees” shows what deleting a folder would actually give back.</p>
+    </details>
+  </section>
+
+  {% set L = report.leftovers %}
+  <section id="cleanup" aria-labelledby="cleanup-title">
+    <h2 id="cleanup-title" class="group-title">Clean up</h2>
+    <div class="group disclosures">
+      <details class="disclose">
+        {{ disclosure_head('Leftover downloads', 'Files no torrent uses any more',
+                           L['items']|sum(attribute='freeable')|size if L['items'] else None) }}
+        <div class="disclose-body">
+          {% if not L.enabled %}
+          <p>Turn on <code>[transmission]</code> in the config to find leftovers.</p>
+          {% elif L.error %}
+          <p class="text-critical">Could not read Transmission: {{ L.error }}</p>
+          {% elif not L['items'] %}
+          <p>Every download belongs to one of your torrents.</p>
+          {% else %}
+          <p>In your download folders but not part of any of your {{ L.torrents }} torrents. Usually data from torrents removed without their files.</p>
+          <ol class="paths">
+            {% for it in L['items'] %}
+            {{ path_row('~/' ~ it.path ~ ('/' if it.is_dir else ''), it.bytes|size, frees_note(it) or ('Changed ' ~ (it.mtime|ago))) }}
+            {% endfor %}
+          </ol>
+          {% endif %}
+        </div>
+      </details>
+
+      <details class="disclose">
+        {{ disclosure_head('Caches, logs and trash', 'Folders that apps rebuild on their own',
+                           report.junk|sum(attribute='freeable')|size if report.junk else None) }}
+        <div class="disclose-body">
+          {% if report.junk %}
+          <p>Stop the app before emptying its folder.</p>
+          <ol class="paths">
+            {% for j in report.junk %}{{ path_row('~/' ~ j.path, j.bytes|size, j.label) }}{% endfor %}
+          </ol>
+          {% else %}<p>None of the known cache folders take up space.</p>{% endif %}
+        </div>
+      </details>
+
+      <details class="disclose">
+        {{ disclosure_head('Largest files', 'The biggest single files', None) }}
+        <div class="disclose-body">
+          {% if report.files %}
+          <ol class="paths">
+            {% for f in report.files %}{{ path_row('~/' ~ f.path, f.bytes|size, (f.links ~ ' links: deleting one copy frees nothing') if f.links > 1 else None) }}{% endfor %}
+          </ol>
+          {% else %}<p>No files found.</p>{% endif %}
+        </div>
+      </details>
+
+      <details class="disclose">
+        {{ disclosure_head('Likely duplicates', 'Separate files with matching content',
+                           ('up to ' ~ (report.duplicates|sum(attribute='saving')|size)) if report.duplicates else None) }}
+        <div class="disclose-body">
+          {% if report.duplicates %}
+          <p>Same size and same content at the start, middle and end. Check before deleting one.</p>
+          <ol class="paths">
+            {% for g in report.duplicates %}
+            <li class="path-row">
+              <span class="dup-title">{{ g.paths|length }} copies of {{ g.bytes|size }}</span>
+              <span class="path-size">saves {{ g.saving|size }}</span>
+              {% for p in g.paths %}<span class="path path-note">~/{{ p }}</span>{% endfor %}
+            </li>
+            {% endfor %}
+          </ol>
+          {% else %}<p>No duplicates found.</p>{% endif %}
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <div class="scan-line">
+    <span data-scan-text>Scanned {{ scan.ts|ago }}</span>
+    <button type="button" class="btn" data-rescan>Rescan</button>
+  </div>
+{% endif %}
+{% endblock %}

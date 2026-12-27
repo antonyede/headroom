@@ -1,0 +1,89 @@
+{% macro icon(name, cls='') -%}
+<svg class="icon {{ cls }}" aria-hidden="true" focusable="false"><use href="#i-{{ name }}"/></svg>
+{%- endmacro %}
+
+{% macro preview_menu(active, state) %}
+<details class="preview-menu">
+  <summary><span class="preview-dot" aria-hidden="true"></span>Design preview</summary>
+  <div class="preview-panel">
+    <p>Sample data only. Nothing is read from your server and nothing is deleted.</p>
+    <p class="preview-label">Show this screen as</p>
+    <ul>
+      {% for key, label in [('ready', 'Normal'), ('loading', 'Loading'), ('empty', 'Empty'), ('error', 'Error')] %}
+      <li><a href="?state={{ key }}"{% if state == key %} aria-current="true"{% endif %}>{{ label }}</a></li>
+      {% endfor %}
+      {% if active == 'reclaim' %}<li><a href="?fail=1">Removal fails</a></li>{% endif %}
+    </ul>
+    <button type="button" class="link-btn" data-reset-preview>Reset kept and removed items</button>
+    <a class="link-btn" href="{{ url_for('index') }}">Open current dashboard</a>
+  </div>
+</details>
+{% endmacro %}
+
+{% macro page_head(title, lede=None) %}
+<header class="page-head">
+  <h1>{{ title }}</h1>
+  {% if lede %}<p class="lede">{{ lede }}</p>{% endif %}
+</header>
+{% endmacro %}
+
+{% macro state_panel(kind, title, text, action_label=None, action_href=None, glyph='alert') %}
+<div class="state state-{{ kind }}"{% if kind == 'error' %} role="alert"{% endif %}>
+  <span class="state-glyph">{{ icon(glyph) }}</span>
+  <h2>{{ title }}</h2>
+  <p>{{ text }}</p>
+  {% if action_label %}<a class="btn btn-primary" href="{{ action_href }}">{{ action_label }}</a>{% endif %}
+</div>
+{% endmacro %}
+
+{% macro skeleton_rows(n=6) %}
+<div class="group skeleton" role="status">
+  <span class="sr-only">Loading…</span>
+  {% for i in range(n) %}
+  <div class="sk-row" aria-hidden="true">
+    <span class="sk sk-thumb"></span>
+    <span class="sk-lines"><span class="sk sk-line w{{ (i % 3) + 1 }}"></span><span class="sk sk-line short"></span></span>
+    <span class="sk sk-size"></span>
+  </div>
+  {% endfor %}
+</div>
+{% endmacro %}
+
+{# Season counts are episodes seen ("all", "3 of 8"); film counts are plays. #}
+{% macro watched_summary(item) -%}
+{%- if item.never -%}
+  <span class="meta-when never">Never watched</span>
+  <span class="meta-who">Added {{ item.added_ts|ago }}</span>
+{%- else -%}
+  <span class="meta-when">Watched {{ item.last_watched_ts|ago }}</span>
+  <span class="meta-who">
+    {%- for v in item.viewers[:2] -%}
+      {{ v.name }}
+      {%- if item.kind == 'movie' %} {{ v.plays }}×
+      {%- elif v.episodes and v.episodes >= item.episodes %} all {{ item.episodes }} eps
+      {%- else %} {{ v.episodes or v.plays }} of {{ item.episodes }} eps
+      {%- endif %}{% if not loop.last %}, {% endif %}
+    {%- endfor %}
+    {%- if item.viewers|length > 2 %} +{{ item.viewers|length - 2 }}{% endif -%}
+  </span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro viewer_list(item) %}
+{% if item.viewers %}
+<ul class="viewers">
+  {% for v in item.viewers %}
+  <li>
+    <span class="avatar" style="--hue: {{ v.hue }}" aria-hidden="true">{{ v.initial }}</span>
+    <span class="viewer-name">{{ v.name }}</span>
+    <span class="viewer-stat">
+      {% if item.kind == 'season' %}{{ v.episodes or v.plays }} of {{ item.episodes }} episodes{% else %}{{ v.plays }} {{ 'play' if v.plays == 1 else 'plays' }}{% endif %}
+    </span>
+    <span class="viewer-when">{{ v.last_watched_ts|ago }}</span>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="detail-note">No one in the household has played this.</p>
+{% endif %}
+{% endmacro %}
