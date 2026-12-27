@@ -153,7 +153,8 @@ def test_recent_never_watched_is_not_stale():
     protected = [it for it in items if it["protected"]]
     assert protected
     summary = model.build_summary(items)
-    reclaim_ids = {it["id"] for it in items if it["stale_12"] and not it["protected"]}
+    reclaim_ids = {it["id"] for it in items
+                   if it["stale_12"] and not it["protected"] and not it["auto_keep"]}
     assert summary["reclaimable_count"] == len(reclaim_ids)
     for item in protected:
         assert item["id"] not in reclaim_ids or not item["stale_12"]
@@ -268,7 +269,7 @@ def test_items_sorted_and_shaped():
     for key in ("id", "kind", "title", "subtitle", "year", "bytes", "episodes",
                 "quality", "codec", "monitored", "manager", "path", "added_ts",
                 "last_watched_ts", "plays", "viewers", "protected", "seeding",
-                "never", "stale_6", "stale_12"):
+                "never", "stale_6", "stale_12", "auto_keep"):
         assert key in sample
     assert sample["path"].startswith("~/")
     oversized = model.build_oversized(items)
@@ -276,3 +277,93 @@ def test_items_sorted_and_shaped():
     assert oversized[0]["savings_bytes"] >= oversized[-1]["savings_bytes"]
     assert any(it["bytes"] >= 60 * model.GiB and "2160" in it["quality"]
                for it in items if it["kind"] == "movie")
+    assert model.OVERSIZED_MIN_SAVINGS == 5 * model.GiB
+    assert model.STALE_MONTHS == 12
+    for row in oversized:
+        assert row["savings_bytes"] >= 5 * model.GiB
+        assert row["ratio"] >= 2.0
+
+
+def test_partial_watch_sets_last_watched():
+    harbor = next(it for it in model.build_items() if it["id"] == "season-302-1")
+    counts = {v["name"]: v["episodes"] for v in harbor["viewers"]}
+    assert counts["Priya"] == 3
+    assert harbor["episodes"] == 8
+    assert harbor["never"] is False
+    assert harbor["last_watched_ts"] is not None
+    assert harbor["stale_12"] is True
+    assert harbor["auto_keep"] is None
+    summary = model.build_summary()
+    reclaim_ids = {it["id"] for it in model.build_items()
+                   if it["stale_12"] and not it["protected"] and not it["auto_keep"]}
+    assert harbor["id"] in reclaim_ids
+    assert summary["reclaimable_count"] == len(reclaim_ids)
+
+
+def test_auto_keep_season_rules():
+    items = {it["id"]: it for it in model.build_items()}
+    summary = model.build_summary()
+
+    brass = items["season-310-2"]
+    borrowed = items["season-312-4"]
+    assert brass["auto_keep"] == {"reason": "next_up", "viewer": "Sam", "season": 1}
+    assert borrowed["auto_keep"] == {"reason": "next_up", "viewer": "Theo", "season": 3}
+    assert brass["never"] and brass["stale_12"]
+    assert borrowed["never"] and borrowed["stale_12"]
+
+    airing = items["season-311-2"]
+    assert airing["auto_keep"] == {"reason": "airing", "viewer": "Nora", "season": 1}
+    series = next(s for s in model._load("sonarr_series.json") if s["id"] == 311)
+    stats = next(s["statistics"] for s in series["seasons"] if s["seasonNumber"] == 2)
+    assert stats["nextAiring"]
+    assert stats["episodeCount"] < stats["totalEpisodeCount"]
+
+    for item_id in ("season-307-1", "season-307-2"):
+        moth = items[item_id]
+        assert moth["never"] is True
+        assert moth["auto_keep"] is None
+        assert moth["stale_12"] is True
+
+    for item in items.values():
+        if item["kind"] == "movie":
+            assert item["auto_keep"] is None
+
+    held = [it for it in items.values() if it["auto_keep"]]
+    assert held
+    reclaim_ids = {it["id"] for it in items.values()
+                   if it["stale_12"] and not it["protected"] and not it["auto_keep"]}
+    never_ids = {it["id"] for it in items.values()
+                 if it["never"] and it["stale_6"] and not it["protected"]
+                 and not it["auto_keep"]}
+    stale6_ids = {it["id"] for it in items.values()
+                  if it["stale_6"] and not it["protected"] and not it["auto_keep"]}
+    assert summary["reclaimable_count"] == len(reclaim_ids)
+    assert summary["never_count"] == len(never_ids)
+    assert summary["stale6_count"] == len(stale6_ids)
+    for item in held:
+        assert item["id"] not in reclaim_ids
+        assert item["id"] not in never_ids
+        assert item["id"] not in stale6_ids
+        # stale flags themselves stay on the item for the UI.
+        assert "stale_12" in item
+
+    oversized_ids = {it["id"] for it in model.build_oversized()}
+    for item in items.values():
+        typical = model.typical_bytes(item["_runtime_min"], item["_resolution"])
+        savings = item["bytes"] - typical
+        qualifies = (typical > 0 and item["bytes"] >= 2 * typical
+                     and savings >= 5 * model.GiB)
+        assert (item["id"] in oversized_ids) == qualifies
+    tv = next(c for c in summary["categories"] if c["key"] == "tv")
+    assert tv["bytes"] == sum(it["bytes"] for it in items.values() if it["kind"] == "season")
+
+    # A play of a season no longer on disk still sets latest.
+    history = list(model._rows("get_history.json"))
+    history.append({
+        "date": model.NOW - 86400, "user": "Priya", "friendly_name": "Priya",
+        "media_type": "episode", "parent_media_index": "9",
+        "grandparent_title": "Brass Aviary", "media_index": "1",
+    })
+    progress = model._series_progress(history)
+    assert progress["brass aviary"]["season"] == 9
+    assert progress["brass aviary"]["viewer"] == "Priya"

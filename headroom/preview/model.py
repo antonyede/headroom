@@ -16,7 +16,7 @@ TYPICAL_BITRATE_MBPS = {
 }
 
 OVERSIZED_RATIO = 2.0
-OVERSIZED_MIN_SAVINGS = 10 * GiB
+OVERSIZED_MIN_SAVINGS = 5 * GiB
 STALE_MONTHS = 12
 TOP_N = 15
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
@@ -141,7 +141,8 @@ def build_items() -> List[Dict]:
 
     movie_plays = {}  # type: Dict[str, List[Dict]]
     season_plays = {}  # type: Dict[str, List[Dict]]
-    for row in _rows("get_history.json"):
+    history = _rows("get_history.json")
+    for row in history:
         if row.get("media_type") == "movie":
             key = _norm(row.get("title") or "") + "|" + str(row.get("year") or "")
             movie_plays.setdefault(key, []).append(row)
@@ -149,6 +150,7 @@ def build_items() -> List[Dict]:
             key = _norm(row.get("grandparent_title") or "") + "|" + str(
                 row.get("parent_media_index") or "")
             season_plays.setdefault(key, []).append(row)
+    progress = _series_progress(history)
 
     items = []  # type: List[Dict]
     for movie in movies:
@@ -173,7 +175,7 @@ def build_items() -> List[Dict]:
             home_path(movie.get("path") or ""),
             parse_ts(media.get("added_at")) or parse_ts(movie.get("added")) or NOW,
             last, plays, viewers, item_id in protected, item_id in seeding,
-            int(movie.get("runtime") or 0), res,
+            int(movie.get("runtime") or 0), res, None,
         ))
 
     for series in series_list:
@@ -204,6 +206,7 @@ def build_items() -> List[Dict]:
                 parse_ts(media.get("added_at")) or parse_ts(series.get("added")) or NOW,
                 last, plays, viewers, item_id in protected, item_id in seeding,
                 runtime * files, res,
+                _auto_keep(series["title"], season_no, stats, progress),
             ))
 
     items.sort(key=lambda it: it["bytes"], reverse=True)
@@ -246,9 +249,56 @@ def _watch_stats(plays: List[Dict], media: Dict, kind: str,
     return last, play_count, viewers
 
 
+def _series_progress(history: List[Dict]) -> Dict[str, Dict]:
+    """Highest season anyone played, including seasons no longer on disk."""
+    progress = {}  # type: Dict[str, Dict]
+    for row in history:
+        if row.get("media_type") != "episode":
+            continue
+        title = _norm(row.get("grandparent_title") or "")
+        try:
+            season = int(row.get("parent_media_index"))
+        except (TypeError, ValueError):
+            continue
+        ts = parse_ts(row.get("date")) or 0
+        name = row.get("friendly_name") or row.get("user") or ""
+        slot = progress.get(title)
+        if slot is None or season > slot["season"]:
+            progress[title] = {"season": season, "viewer": name, "ts": ts}
+        elif season == slot["season"] and ts >= slot["ts"]:
+            slot["viewer"] = name
+            slot["ts"] = ts
+    return progress
+
+
+def _season_airing(stats: Dict) -> bool:
+    if stats.get("nextAiring"):
+        return True
+    episode_count = stats.get("episodeCount")
+    total = stats.get("totalEpisodeCount")
+    return (episode_count is not None and total is not None
+            and int(episode_count) < int(total))
+
+
+def _auto_keep(title: str, season_no: int, stats: Dict,
+               progress: Dict[str, Dict]) -> Optional[Dict]:
+    info = progress.get(_norm(title))
+    if not info:
+        return None
+    latest = info["season"]
+    airing = _season_airing(stats)
+    if season_no > latest:
+        reason = "airing" if airing else "next_up"
+    elif airing and season_no >= latest:
+        reason = "airing"
+    else:
+        return None
+    return {"reason": reason, "viewer": info["viewer"], "season": latest}
+
+
 def _item(item_id, kind, title, subtitle, year, size, episodes, quality, codec,
           monitored, manager, path, added, last, plays, viewers, protected,
-          seeding, runtime, resolution) -> Dict:
+          seeding, runtime, resolution, auto_keep) -> Dict:
     never = last is None
     stale_src = added if never else last
     return {
@@ -257,7 +307,7 @@ def _item(item_id, kind, title, subtitle, year, size, episodes, quality, codec,
         "codec": codec, "monitored": monitored, "manager": manager, "path": path,
         "added_ts": added, "last_watched_ts": last, "plays": plays,
         "viewers": viewers, "protected": protected, "seeding": seeding,
-        "never": never,
+        "auto_keep": auto_keep, "never": never,
         "stale_6": older_than_months(stale_src, 6),
         "stale_12": older_than_months(stale_src, 12),
         "_runtime_min": runtime, "_resolution": resolution,
@@ -290,6 +340,10 @@ def build_oversized(items: Optional[List[Dict]] = None) -> List[Dict]:
     return out
 
 
+def _held(item: Dict) -> bool:
+    return bool(item.get("protected") or item.get("auto_keep"))
+
+
 def build_summary(items: Optional[List[Dict]] = None,
                   oversized: Optional[List[Dict]] = None,
                   empty: bool = False) -> Dict:
@@ -300,9 +354,9 @@ def build_summary(items: Optional[List[Dict]] = None,
     quota = _load("quota.json")
     movies = sum(it["bytes"] for it in items if it["kind"] == "movie")
     tv = sum(it["bytes"] for it in items if it["kind"] == "season")
-    reclaimable = [it for it in items if it["stale_12"] and not it["protected"]]
-    stale6 = [it for it in items if it["stale_6"] and not it["protected"]]
-    never = [it for it in items if it["never"] and it["stale_6"] and not it["protected"]]
+    reclaimable = [it for it in items if it["stale_12"] and not _held(it)]
+    stale6 = [it for it in items if it["stale_6"] and not _held(it)]
+    never = [it for it in items if it["never"] and it["stale_6"] and not _held(it)]
     summary = {
         "stale_months": STALE_MONTHS,
         "reclaimable_bytes": sum(it["bytes"] for it in reclaimable),

@@ -183,6 +183,8 @@ Open `/headroom/preview/` (or `/preview/` when no base URL is set) to see a
 design preview of a later Headroom layout. It uses sample data only: nothing
 is read from Tautulli, Sonarr or Radarr, and nothing is deleted. Add
 `?state=loading`, `?state=empty` or `?state=error` to preview those screens.
+The new design is intended to replace `/` once approved; the swap happens
+with the backend work.
 
 ## Project layout
 
