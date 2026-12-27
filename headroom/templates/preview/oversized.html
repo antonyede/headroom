@@ -2,38 +2,9 @@
 {% from "preview/_macros.html" import icon, state_panel, skeleton_rows, watched_summary, viewer_list %}
 {% block title %}Oversized{% endblock %}
 
-{% block content %}
-<header class="page-head">
-  <h1>Oversized</h1>
-  {% if state == 'ready' and oversized %}
-  <p class="lede">{{ summary.oversized_count }} items are far bigger than usual. Typical versions would save about <strong>{{ summary.oversized_bytes|size }}</strong>.</p>
-  {% else %}
-  <p class="lede">Versions that take far more space than usual.</p>
-  {% endif %}
-</header>
-
-{% if state == 'loading' %}
-  {{ skeleton_rows(5) }}
-{% elif state == 'error' %}
-  <section class="card">
-    {{ state_panel('error', 'Couldn’t compare sizes', 'Radarr and Sonarr didn’t respond. Nothing has been changed.',
-                   'Try again', url_for('preview.oversized')) }}
-  </section>
-{% elif not oversized %}
-  <section class="card">
-    {{ state_panel('empty', 'Nothing unusually large', 'Every film and season is a sensible size for its length and resolution.', glyph='check') }}
-  </section>
-{% else %}
-  {% set largest = oversized|map(attribute='bytes')|max %}
-  <div class="key" aria-hidden="true">
-    <span><i class="key-typical"></i>Typical size</span>
-    <span><i class="key-extra"></i>Above typical</span>
-  </div>
-  <h2 class="sr-only">Large versions</h2>
-  <ul class="group">
-    {% for item in oversized %}
+{% macro big_row(item, largest) %}
     {% set name = item.title ~ (', ' ~ item.subtitle if item.kind == 'season' else '') %}
-    <li class="item big-item">
+    <li class="item big-item" data-id="{{ item.id }}" data-savings="{{ item.savings_bytes }}">
       <button type="button" class="item-main" aria-expanded="false" aria-controls="big-{{ item.id }}">
         <span class="tile tile-{{ 'movies' if item.kind == 'movie' else 'tv' }}">{{ icon(item.kind) }}</span>
         <span class="item-text">
@@ -66,12 +37,55 @@
         </div>
       </div>
     </li>
-    {% endfor %}
+{% endmacro %}
+
+{% block content %}
+<header class="page-head">
+  <h1>Oversized</h1>
+  {% if state == 'ready' and oversized %}
+  <p class="lede" data-oversized-lede><span data-oversized-count>{{ summary.oversized_count }}</span> items are far bigger than usual. Typical versions would save about <strong data-oversized-bytes>{{ summary.oversized_bytes|size }}</strong>.</p>
+  {% else %}
+  <p class="lede">Versions that take far more space than usual.</p>
+  {% endif %}
+</header>
+
+{% if state == 'loading' %}
+  {{ skeleton_rows(5) }}
+{% elif state == 'error' %}
+  <section class="card">
+    {{ state_panel('error', 'Couldn’t compare sizes', 'Radarr and Sonarr didn’t respond. Nothing has been changed.',
+                   'Try again', url_for('preview.oversized')) }}
+  </section>
+{% elif not oversized %}
+  <section class="card">
+    {{ state_panel('empty', 'Nothing unusually large', 'Every film and season is a sensible size for its length and resolution.', glyph='check') }}
+  </section>
+{% else %}
+  {% set largest = oversized|map(attribute='bytes')|max %}
+  <div class="key" aria-hidden="true">
+    <span><i class="key-typical"></i>Typical size</span>
+    <span><i class="key-extra"></i>Above typical</span>
+  </div>
+  {# Big savings lead; if there are none, everything is listed. #}
+  {% set over = oversized|selectattr('savings_bytes', 'ge', 10 * 1024 ** 3)|list %}
+  {% set small = oversized|selectattr('savings_bytes', 'lt', 10 * 1024 ** 3)|list if over else [] %}
+  {% set big = over or oversized %}
+  <h2 class="sr-only">Large versions</h2>
+  <ul class="group">
+    {% for item in big %}{{ big_row(item, largest) }}{% endfor %}
   </ul>
+  {% if small %}
+  <details class="smaller">
+    <summary>{{ icon('chevron', 'disclosure') }}<span><span data-small-count>{{ small|length }}</span> more, each less than 10 GB over</span></summary>
+    <ul class="group">
+      {% for item in small %}{{ big_row(item, largest) }}{% endfor %}
+    </ul>
+  </details>
+  {% endif %}
 
   <details class="explain explain-block">
     <summary>How “typical” is estimated</summary>
-    <p>From the length of the film or season and a usual bitrate for its resolution. An item appears here when it is at least twice that size and at least 10 GB over. A large remux can be exactly what you want, so these are only suggestions.</p>
+    <p>From the length of the film or season and a usual bitrate for its resolution. An item appears here when it is at least twice that size and at least 5 GB over. A large remux can be exactly what you want, so these are only suggestions.</p>
   </details>
 {% endif %}
 {% endblock %}

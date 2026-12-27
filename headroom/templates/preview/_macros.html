@@ -14,7 +14,7 @@
       {% endfor %}
       {% if active == 'reclaim' %}<li><a href="?fail=1">Removal fails</a></li>{% endif %}
     </ul>
-    <button type="button" class="link-btn" data-reset-preview>Reset kept and removed items</button>
+    <button type="button" class="link-btn" data-reset-preview>Reset sample data</button>
     <a class="link-btn" href="{{ url_for('index') }}">Open current dashboard</a>
   </div>
 </details>
@@ -68,6 +68,35 @@
   </span>
 {%- endif -%}
 {%- endmacro %}
+
+{% macro auto_summary(item) -%}
+{%- if item.auto_keep.reason == 'airing' -%}
+  <span class="meta-when auto">Still airing</span>
+  <span class="meta-who">{{ item.auto_keep.viewer }} watches this</span>
+{%- else -%}
+  <span class="meta-when auto">Next up for {{ item.auto_keep.viewer }}</span>
+  <span class="meta-who">Watched up to Season {{ item.auto_keep.season }}</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro why(item, later_kept) %}
+{% set auto = item.auto_keep %}
+{% set most = item.viewers|map(attribute='episodes')|select('number')|max if item.kind == 'season' and item.viewers else None %}
+<p class="why">
+  <strong>{{ 'Why it’s kept' if auto or item.protected else 'Why it’s suggested' if item.stale_12 else 'Why it isn’t suggested' }}</strong>
+  <span data-why-text>
+  {%- if auto and auto.reason == 'airing' %}New episodes are still to come, and {{ auto.viewer }} watches this series.
+  {%- elif auto %}{{ auto.viewer }} has watched up to Season {{ auto.season }}, so later seasons are kept for next time.
+  {%- elif item.never and item.stale_12 %}Nobody has played it since it was added {{ item.added_ts|ago }}.
+  {%- elif item.never %}Nobody has played it yet, but it was only added {{ item.added_ts|ago }}.
+  {%- elif item.stale_12 %}The last play was {{ item.last_watched_ts|ago }}, past the 12-month limit.
+  {%- else %}It was watched {{ item.last_watched_ts|ago }}, within the last 12 months.
+  {%- endif %}
+  {%- if not auto and most and most < item.episodes %} A part-watched season counts as watched.{% endif %}
+  {%- if not auto and later_kept %} Only this season would be deleted; later seasons are kept.{% endif -%}
+  </span>
+</p>
+{% endmacro %}
 
 {% macro viewer_list(item) %}
 {% if item.viewers %}

@@ -6,25 +6,27 @@
 {{ page_head('Overview') }}
 
 {% set status = {'warning': 'Getting full', 'high': 'Almost full', 'critical': 'Critically full'}.get(quota.level) %}
-<section class="card capacity" aria-labelledby="capacity-title">
+<section class="card capacity" aria-labelledby="capacity-title" data-capacity
+         data-used="{{ quota.used }}" data-total="{{ quota.total }}"
+         data-warning="{{ thresholds.warning }}" data-high="{{ thresholds.high }}" data-critical="{{ thresholds.critical }}">
   <div class="capacity-head">
-    <h2 id="capacity-title"><span class="figure">{{ quota.used|size }}</span> <span class="figure-sub">of {{ quota.total|size }} used</span></h2>
+    <h2 id="capacity-title"><span class="figure" data-used-text>{{ quota.used|size }}</span> <span class="figure-sub">of {{ quota.total|size }} used</span></h2>
     <div class="capacity-free">
       {% if status %}<span class="chip chip-{{ quota.level }}">{{ icon('alert') }}{{ status }}</span>{% endif %}
-      <span>{{ quota.free|size }} free</span>
+      <span data-free-text>{{ quota.free|size }} free</span>
     </div>
   </div>
 
   <div class="capacity-bar" role="img"
        aria-label="{{ quota.percent|round|int }}% used: {% for c in summary.categories %}{{ c.label }} {{ c.bytes|size }}{% if not loop.last %}, {% endif %}{% endfor %}">
     {% for c in summary.categories %}
-    <span class="seg-{{ c.key }}" style="flex-basis: {{ (c.bytes / quota.total * 100)|round(2) }}%" title="{{ c.label }}: {{ c.bytes|size }}"></span>
+    <span class="seg-{{ c.key }}" data-cat-seg="{{ c.key }}" data-bytes="{{ c.bytes }}" style="flex-basis: {{ (c.bytes / quota.total * 100)|round(2) }}%" title="{{ c.label }}: {{ c.bytes|size }}"></span>
     {% endfor %}
   </div>
 
   <ul class="legend">
     {% for c in summary.categories %}
-    <li><i class="swatch seg-{{ c.key }}" aria-hidden="true"></i>{{ c.label }} <span>{{ c.bytes|size }}</span></li>
+    <li><i class="swatch seg-{{ c.key }}" aria-hidden="true"></i>{{ c.label }} <span data-cat-bytes="{{ c.key }}">{{ c.bytes|size }}</span></li>
     {% endfor %}
   </ul>
 </section>
@@ -53,7 +55,7 @@
   <h2 id="hero-title"><span class="accent" data-hero-bytes>{{ summary.reclaimable_bytes|size }}</span> could be freed from things nobody has watched in {{ summary.stale_months }} months.</h2>
   <p class="hero-sub">
     <span data-hero-count>{{ summary.reclaimable_count }}</span> films and TV seasons.
-    Removing them all would take you from {{ quota.percent|round|int }}% to
+    Removing them all would take you from <span data-hero-from>{{ quota.percent|round|int }}</span>% to
     <span data-hero-after>{{ ((quota.used - summary.reclaimable_bytes) / quota.total * 100)|round|int }}</span>% full.
   </p>
   <div class="hero-actions">
@@ -61,7 +63,7 @@
   </div>
   <details class="explain">
     <summary>How this is counted</summary>
-    <p>A film or season counts if nobody has played it for {{ summary.stale_months }} months, or if it was added more than {{ summary.stale_months }} months ago and never played. Anything you keep is left out. Play history comes from Plex via Tautulli; sizes come from Radarr and Sonarr.</p>
+    <p>A film or season counts if nobody has played it for {{ summary.stale_months }} months, or if it was added more than {{ summary.stale_months }} months ago and never played. Watching part of a season counts. Later seasons of a series someone has started, seasons still airing and anything you keep are left out. Play history comes from Plex via Tautulli; sizes come from Radarr and Sonarr.</p>
   </details>
 </section>
 {% endif %}
@@ -78,13 +80,13 @@
         <span class="row-text">
           <span class="row-title">{{ c.label }}</span>
           <span class="row-sub">
-            {%- if c.key == 'movies' %}{{ c.count }} films
-            {%- elif c.key == 'tv' %}{{ c.count }} seasons
+            {%- if c.key == 'movies' %}<span data-cat-count="movies">{{ c.count }}</span> films
+            {%- elif c.key == 'tv' %}<span data-cat-count="tv">{{ c.count }}</span> seasons
             {%- elif c.key == 'other' %}Downloads outside your libraries
             {%- else %}Caches, logs, trash and leftovers{% endif -%}
           </span>
         </span>
-        <span class="row-value">{{ c.bytes|size }}</span>
+        <span class="row-value" data-cat-bytes="{{ c.key }}">{{ c.bytes|size }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
@@ -100,8 +102,8 @@
     <li>
       <a class="row" href="{{ url_for('preview.reclaim', when='never') }}">
         <span class="tile tile-plain">{{ icon('never') }}</span>
-        <span class="row-text"><span class="row-title">Never watched</span><span class="row-sub">{{ summary.never_count }} items added over 6 months ago</span></span>
-        <span class="row-value">{{ summary.never_bytes|size }}</span>
+        <span class="row-text"><span class="row-title">Never watched</span><span class="row-sub"><span data-never-count>{{ summary.never_count }}</span> items added over 6 months ago</span></span>
+        <span class="row-value" data-never-bytes>{{ summary.never_bytes|size }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
@@ -110,8 +112,8 @@
     <li>
       <a class="row" href="{{ url_for('preview.oversized') }}">
         <span class="tile tile-plain">{{ icon('oversized') }}</span>
-        <span class="row-text"><span class="row-title">Unusually large versions</span><span class="row-sub">{{ summary.oversized_count }} items, possible saving</span></span>
-        <span class="row-value">{{ summary.oversized_bytes|size }}</span>
+        <span class="row-text"><span class="row-title">Unusually large versions</span><span class="row-sub"><span data-oversized-count>{{ summary.oversized_count }}</span> items, possible saving</span></span>
+        <span class="row-value" data-oversized-bytes>{{ summary.oversized_bytes|size }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
@@ -127,5 +129,8 @@
 
 <script type="application/json" id="items-data">
   {{ (items if state == 'ready' else [])|tojson }}
+</script>
+<script type="application/json" id="oversized-data">
+  {{ (oversized if state == 'ready' else [])|tojson }}
 </script>
 {% endblock %}

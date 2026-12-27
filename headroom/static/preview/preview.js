@@ -1,10 +1,9 @@
 /* Headroom design preview: progressive enhancement only, no dependencies.
-   Nothing here talks to Sonarr, Radarr or Tautulli; "removals" live in this browser. */
+   Nothing here talks to Sonarr, Radarr or Tautulli; "removals" only hide rows in this browser. */
 (function () {
   "use strict";
 
-  var STORE_KEY = "headroom.preview.v1";
-  var GRACE_MS = 24 * 60 * 60 * 1000;
+  var STORE_KEY = "headroom.preview.v2";
   var page = document.body.getAttribute("data-page");
   var params = new URLSearchParams(location.search);
 
@@ -44,57 +43,30 @@
   function load() {
     try {
       var s = JSON.parse(localStorage.getItem(STORE_KEY));
-      if (s && s.kept && s.pending) return s;
+      if (s && s.kept && s.removed) return s;
     } catch (e) { /* private mode or bad data: start fresh */ }
-    return { kept: {}, pending: [] };
+    return { kept: {}, removed: {} };
   }
   function save() {
     try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (e) { /* not persisted */ }
-    updateBadge();
-  }
-  function pendingIds() {
-    var ids = {};
-    store.pending.forEach(function (batch) {
-      batch.items.forEach(function (it) { ids[it.id] = true; });
-    });
-    return ids;
-  }
-  function waitingBatches() {
-    var now = Date.now();
-    return store.pending.filter(function (b) { return b.at + GRACE_MS > now; });
   }
   function isKept(id, dflt) { return id in store.kept ? store.kept[id] : dflt; }
-
-  function updateBadge() {
-    var n = waitingBatches().reduce(function (a, b) { return a + b.items.length; }, 0);
-    $$("[data-pending-badge]").forEach(function (badge) {
-      badge.hidden = !n;
-      badge.textContent = n;
-      badge.setAttribute("aria-label", n + " scheduled for removal");
-    });
+  function removedBytes(kind) {
+    return Object.keys(store.removed).reduce(function (a, id) {
+      var it = store.removed[id];
+      return a + (!kind || it.kind === kind ? it.bytes : 0);
+    }, 0);
   }
 
   /* ---------- toast ---------- */
 
   var toast = $("[data-toast]"), toastTimer;
-  function showToast(text, undo) {
-    var action = $("[data-toast-action]", toast);
+  function showToast(text) {
     $("[data-toast-text]", toast).textContent = text;
-    action.hidden = !undo;
-    action.onclick = undo ? function () { toast.hidden = true; undo(); } : null;
     toast.hidden = false;
-    armToast(undo ? 8000 : 4000);
-  }
-  function armToast(ms) {
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { toast.hidden = true; }, ms);
+    toastTimer = setTimeout(function () { toast.hidden = true; }, 4000);
   }
-  ["pointerenter", "focusin"].forEach(function (ev) {
-    toast.addEventListener(ev, function () { clearTimeout(toastTimer); });
-  });
-  ["pointerleave", "focusout"].forEach(function (ev) {
-    toast.addEventListener(ev, function () { armToast(4000); });
-  });
 
   /* ---------- shared ---------- */
 
@@ -114,29 +86,69 @@
 
   /* ---------- overview ---------- */
 
-  function initOverview() {
-    var hero = $("[data-hero]"), data = $("#items-data");
-    if (!hero || !data) return;
-    var items = JSON.parse(data.textContent);
-    var pending = pendingIds(), bytes = 0, count = 0;
-    items.forEach(function (it) {
-      if (it.stale_12 && !pending[it.id] && !isKept(it.id, it.protected)) { bytes += it.bytes; count++; }
+  function readJson(id) {
+    var node = document.getElementById(id);
+    return node ? JSON.parse(node.textContent) : [];
+  }
+  function setText(sel, text) { $$(sel).forEach(function (e) { e.textContent = text; }); }
+
+  function initCapacity() {
+    var box = $("[data-capacity]");
+    if (!box || !removedBytes()) return;
+    var d = box.dataset, total = +d.total, used = +d.used - removedBytes();
+    var percent = used / total * 100;
+    setText("[data-used-text]", fmtSize(used));
+    setText("[data-free-text]", fmtSize(total - used) + " free");
+    ["movies", "tv"].forEach(function (kind) {
+      var seg = $('[data-cat-seg="' + kind + '"]', box);
+      var bytes = +seg.dataset.bytes - removedBytes(kind);
+      seg.style.flexBasis = (bytes / total * 100).toFixed(2) + "%";
+      seg.title = seg.title.replace(/:.*/, ": " + fmtSize(bytes));
+      setText('[data-cat-bytes="' + kind + '"]', fmtSize(bytes));
+      var count = $('[data-cat-count="' + kind + '"]');
+      count.textContent -= Object.keys(store.removed).filter(function (id) { return store.removed[id].kind === kind; }).length;
     });
-    var used = +hero.getAttribute("data-used"), total = +hero.getAttribute("data-total");
-    $("[data-hero-bytes]", hero).textContent = fmtSize(bytes);
-    $("[data-hero-count]", hero).textContent = count;
-    $("[data-hero-after]", hero).textContent = Math.round((used - bytes) / total * 100);
-    var waiting = waitingBatches();
-    if (waiting.length) {
-      var sum = waiting.reduce(function (a, b) {
-        return a + b.items.reduce(function (x, it) { return x + it.bytes; }, 0);
-      }, 0);
-      var note = el("p", "hero-sub");
-      var link = el("a", "", fmtSize(sum) + " is already scheduled for removal.");
-      link.href = $(".hero-actions a", hero).href;
-      note.appendChild(link);
-      hero.insertBefore(note, $(".hero-actions", hero));
+    var level = ["critical", "high", "warning"].filter(function (l) { return percent >= +d[l]; })[0];
+    var chip = $(".chip", box);
+    if (chip && !level) chip.remove();
+    else if (chip) {
+      chip.className = "chip chip-" + level;
+      chip.lastChild.textContent = { warning: "Getting full", high: "Almost full", critical: "Critically full" }[level];
     }
+  }
+
+  function initOverview() {
+    initCapacity();
+    var hero = $("[data-hero]");
+    if (!hero) return;
+    var left = readJson("items-data").filter(function (it) { return !store.removed[it.id]; });
+    var open = left.filter(function (it) { return !it.auto_keep && !isKept(it.id, it.protected); });
+    var stale = open.filter(function (it) { return it.stale_12; });
+    var never = open.filter(function (it) { return it.never && it.stale_6; });
+    var large = readJson("oversized-data").filter(function (it) { return !store.removed[it.id]; });
+    function sum(list, key) { return list.reduce(function (a, it) { return a + it[key]; }, 0); }
+
+    var used = +hero.getAttribute("data-used") - removedBytes(), total = +hero.getAttribute("data-total");
+    var bytes = sum(stale, "bytes");
+    $("[data-hero-bytes]", hero).textContent = fmtSize(bytes);
+    $("[data-hero-count]", hero).textContent = stale.length;
+    $("[data-hero-from]", hero).textContent = Math.round(used / total * 100);
+    $("[data-hero-after]", hero).textContent = Math.round((used - bytes) / total * 100);
+    setText("[data-never-count]", never.length);
+    setText("[data-never-bytes]", fmtSize(sum(never, "bytes")));
+    setText("[data-oversized-count]", large.length);
+    setText("[data-oversized-bytes]", fmtSize(sum(large, "savings_bytes")));
+  }
+
+  function initOversized() {
+    var rows = $$(".big-item");
+    var gone = rows.filter(function (li) { return store.removed[li.dataset.id]; });
+    if (!gone.length) return;
+    gone.forEach(function (li) { li.remove(); });
+    var left = $$(".big-item");
+    setText("[data-small-count]", $$(".smaller .big-item").length);
+    setText("[data-oversized-count]", left.length);
+    setText("[data-oversized-bytes]", fmtSize(left.reduce(function (a, li) { return a + +li.dataset.savings; }, 0)));
   }
 
   /* ---------- reclaim ---------- */
@@ -145,20 +157,23 @@
     var list = $("[data-items]");
     if (!list) return;
 
-    var keptBox = $("[data-kept]"), keptList = $("[data-kept-list]");
+    var keptBox = $("[data-kept]"), keptList = $("[data-kept-list]"), autoList = $("[data-auto-list]");
     var form = $("[data-filters]"), dock = $("[data-dock]"), sheet = $("[data-sheet]");
     var selectAll = $("[data-select-all]");
     var failNext = params.get("fail") === "1";
-    var used = +list.getAttribute("data-used"), total = +list.getAttribute("data-total");
-    var selected = {}, visible = [], lastBatch = null, busy = false, closeTimer;
+    var used = +list.getAttribute("data-used") - removedBytes(), total = +list.getAttribute("data-total");
+    var selected = {}, visible = [], busy = false, shownAt = 0;
 
+    $$(".item", list).forEach(function (li) {
+      if (store.removed[li.dataset.id]) li.remove();
+    });
     var rows = $$(".item", list).map(function (li) {
       var d = li.dataset;
       return {
         li: li, id: d.id, kind: d.kind, bytes: +d.bytes, title: d.title, name: d.name,
         never: d.never === "1", stale6: d.stale6 === "1", stale12: d.stale12 === "1",
         last: +d.last, added: +d.added, protected: d.protected === "1",
-        seeding: d.seeding === "1", manager: d.manager,
+        seeding: d.seeding === "1", manager: d.manager, auto: d.auto,
         check: $("[data-select]", li), keep: $("[data-keep]", li)
       };
     });
@@ -190,23 +205,28 @@
 
     function render() {
       var when = form.elements.when.value, type = form.elements.type.value;
-      var pending = pendingIds(), kept = 0;
+      var mine = 0, auto = 0;
       visible = [];
       rows.slice().sort(SORTS[form.elements.sort.value]).forEach(function (r) {
-        var keptRow = isKept(r.id, r.protected);
+        var keptRow = !r.auto && isKept(r.id, r.protected);
         var typeOk = type === "all" || r.kind === type;
-        var show = !pending[r.id] && typeOk && (keptRow || matches(r, when));
-        r.keep.setAttribute("aria-pressed", String(keptRow));
-        r.keep.title = keptRow ? "Kept: never suggested" : "Keep";
-        (keptRow ? keptList : list).appendChild(r.li);
+        var show = typeOk && (!!r.auto || keptRow || matches(r, when));
+        if (r.keep) {
+          r.keep.setAttribute("aria-pressed", String(keptRow));
+          r.keep.title = keptRow ? "Kept: never suggested" : "Keep";
+        }
+        (r.auto ? autoList : keptRow ? keptList : list).appendChild(r.li);
         r.li.hidden = !show;
-        if (show && keptRow) kept++;
-        if (show && !keptRow) visible.push(r);
-        if (!show || keptRow) delete selected[r.id];
+        if (show && keptRow) mine++;
+        if (show && r.auto) auto++;
+        if (show && !keptRow && !r.auto) visible.push(r);
+        if (!show || keptRow || r.auto) delete selected[r.id];
       });
 
-      keptBox.hidden = !kept;
-      $("[data-kept-count]").textContent = kept;
+      keptBox.hidden = !(mine + auto);
+      $("[data-kept-count]").textContent = mine + auto;
+      $('[data-kept-group="you"]').hidden = !mine;
+      $('[data-kept-group="auto"]').hidden = !auto;
       list.hidden = !visible.length;
       $(".list-head").hidden = !visible.length;
       $("[data-filter-empty]").hidden = !!visible.length;
@@ -220,7 +240,6 @@
             " added over 6 months ago and never watched." : " nobody has watched in " + when + " months.");
       }
       renderSelection();
-      renderPending();
     }
 
     function sumBytes(items) { return items.reduce(function (a, r) { return a + r.bytes; }, 0); }
@@ -267,78 +286,50 @@
     });
     $("[data-clear]").addEventListener("click", function () { selected = {}; renderSelection(); });
 
-    function setKept(r, value) {
-      store.kept[r.id] = value;
-      save();
-      render();
-    }
     $(".main").addEventListener("click", function (ev) {
-      var button = ev.target.closest("[data-keep]");
+      var button = ev.target.closest("button[data-keep]");
       if (!button) return;
       var r = byId[button.closest(".item").dataset.id];
       var value = !isKept(r.id, r.protected);
       var index = visible.indexOf(r);
-      setKept(r, value);
+      store.kept[r.id] = value;
+      save();
+      render();
+      var why = $(".why", r.li);
+      $("strong", why).textContent = value ? "Why it’s kept" : r.stale12 ? "Why it’s suggested" : "Why it isn’t suggested";
       // The row may have left the list: keep keyboard focus where the user was.
       if (r.li.offsetParent) button.focus();
       else if (visible.length) visible[Math.min(Math.max(index, 0), visible.length - 1)].keep.focus();
       else $("summary", keptBox).focus();
-      showToast(value ? "Keeping " + r.name : r.name + " can be suggested again",
-        function () { setKept(r, !value); });
+      showToast(value ? "Keeping " + r.name : r.name + " can be suggested again");
     });
 
-    /* pending removals */
+    /* review, confirm, delete */
 
-    function renderPending() {
-      var box = $("[data-pending]"), batches = waitingBatches();
-      box.hidden = !batches.length;
-      if (!batches.length) return;
-      var items = batches.reduce(function (a, b) { return a.concat(b.items); }, []);
-      var bytes = items.reduce(function (a, it) { return a + it.bytes; }, 0);
-      $("[data-pending-bytes]").textContent = fmtSize(bytes);
-      $("[data-pending-count]").textContent = plural(items.length, "item");
-      var left = Math.max(1, Math.round((batches[0].at + GRACE_MS - Date.now()) / 60000));
-      $("[data-pending-time]").textContent = left >= 60 ?
-        Math.floor(left / 60) + " h" + (left % 60 ? " " + (left % 60) + " min" : "") : left + " min";
-      var ul = $("[data-pending-list]");
-      ul.textContent = "";
-      items.forEach(function (it) {
-        var li = el("li");
-        li.appendChild(el("span", "", it.name));
-        li.appendChild(el("span", "", fmtSize(it.bytes)));
-        ul.appendChild(li);
-      });
-    }
-    setInterval(renderPending, 30000);
-
-    function restore(batches) {
-      var count = batches.reduce(function (a, b) { return a + b.items.length; }, 0);
-      store.pending = store.pending.filter(function (b) {
-        return !batches.some(function (x) { return x.at === b.at; });
-      });
-      save();
-      render();
-      showToast("Restored " + plural(count, "item") + ". Nothing was deleted.");
-    }
-    $("[data-pending-undo]").addEventListener("click", function () {
-      restore(waitingBatches());
-      selectAll.focus();
-    });
-
-    /* review sheet */
-
-    var confirmBtn = $("[data-confirm]", sheet);
+    var confirmBtn = $("[data-confirm]", sheet), backBtn = $("[data-back]", sheet);
 
     function step(name) {
-      $$("[data-step]", sheet).forEach(function (s) { s.hidden = s.getAttribute("data-step") !== name; });
-      sheet.setAttribute("aria-labelledby", name === "done" ? "done-title" : "sheet-title");
+      $$("[data-step]", sheet).forEach(function (s) {
+        var on = s.getAttribute("data-step") === name;
+        s.hidden = !on;
+        if (on) sheet.setAttribute("aria-labelledby", s.getAttribute("data-label"));
+      });
+      shownAt = Date.now();
+    }
+
+    function managersOf(items) {
+      return ["Radarr", "Sonarr"].filter(function (m) {
+        return items.some(function (r) { return r.manager === m; });
+      });
+    }
+    function itemsLabel(items) {
+      return items.length === 1 ? "“" + items[0].name + "”" : items.length + " items";
     }
 
     function renderSheet() {
       var sel = selection(), bytes = sumBytes(sel);
       if (!sel.length) { sheet.close(); return; }
-      $("[data-sheet-title]").textContent = sel.length === 1 ?
-        "Remove “" + sel[0].name + "”?" : "Remove " + sel.length + " items?";
+      $("[data-sheet-title]").textContent = "Review " + plural(sel.length, "item");
       $("[data-sheet-bytes]").textContent = fmtSize(bytes);
       $("[data-sheet-after]").textContent = "Your disk goes from " + Math.round(used / total * 100) +
         "% to " + Math.round((used - bytes) / total * 100) + "% full.";
@@ -347,7 +338,9 @@
       ul.textContent = "";
       sel.slice().sort(SORTS.size).forEach(function (r) {
         var li = el("li");
-        li.appendChild(el("span", "name", r.name));
+        var name = el("span", "name", r.name);
+        if (r.seeding) name.appendChild(el("span", "tag", "Seeding, torrent removed too"));
+        li.appendChild(name);
         li.appendChild(el("span", "size", fmtSize(r.bytes)));
         var x = el("button", "icon-btn");
         x.type = "button";
@@ -357,74 +350,99 @@
           delete selected[r.id];
           renderSelection();
           renderSheet();
-          if (sheet.open) confirmBtn.focus();
+          if (sheet.open) $("[data-continue]", sheet).focus();
         });
         li.appendChild(x);
         ul.appendChild(li);
       });
 
-      var managers = [];
-      ["Radarr", "Sonarr"].forEach(function (m) {
-        if (sel.some(function (r) { return r.manager === m; })) managers.push(m);
-      });
-      $("[data-sheet-managers]").textContent = managers.join(" and ");
-      $("[data-sheet-error-manager]").textContent = managers[0];
-
       var seeding = sel.filter(function (r) { return r.seeding; }).length;
-      var seedNote = $("[data-sheet-seeding]");
-      seedNote.hidden = !seeding;
-      seedNote.lastElementChild.textContent = (seeding === 1 ? "1 item is" : seeding + " items are") +
-        " still seeding in Transmission. " + (seeding === 1 ? "Its torrent" : "Their torrents") +
-        " will be removed too, so the space is really freed.";
+      $("[data-sheet-seeding] span").textContent = seeding ?
+        "Files are deleted, and " + (seeding === 1 ? "the torrent still seeding in Transmission is" :
+          "the " + seeding + " torrents still seeding in Transmission are") + " removed, so the space is really freed." :
+        "Files are deleted, along with any torrent still seeding them, so the space is really freed.";
+      $("[data-sheet-monitor]").textContent = "Also unmonitored in " + managersOf(sel).join(" and ") +
+        ", so nothing is downloaded again." + (sel.some(function (r) { return r.kind === "tv"; }) ?
+          " Only the seasons listed; later ones still download." : "");
 
       var recent = sel.filter(function (r) { return !r.never && !r.stale6; });
       var recentNote = $("[data-sheet-recent]");
       recentNote.hidden = !recent.length;
       recentNote.lastElementChild.textContent = "Watched in the last 6 months: " +
         recent.map(function (r) { return r.name; }).join(", ") + ".";
+    }
 
-      if (!busy) confirmBtn.textContent = "Remove " + fmtSize(bytes);
+    function renderConfirm() {
+      var sel = selection().sort(SORTS.size), one = sel.length === 1;
+      var seeding = sel.filter(function (r) { return r.seeding; }).length;
+      $("[data-confirm-title]").textContent = "Permanently delete " + itemsLabel(sel) + "?";
+      var text = $("[data-confirm-text]");
+      text.textContent = "";
+      text.appendChild(document.createTextNode((one ? "It" : "They") + " will be deleted from disk" +
+        (!seeding ? "" : one ? " and its torrent removed" :
+          ", along with " + plural(seeding, "seeding torrent")) + ". This frees "));
+      text.appendChild(el("strong", "", fmtSize(sumBytes(sel))));
+      text.appendChild(document.createTextNode(" and can’t be undone."));
+      var names = $("[data-confirm-names]");
+      names.textContent = "";
+      names.hidden = one;
+      sel.slice(0, 4).forEach(function (r) { names.appendChild(el("li", "", r.name)); });
+      if (sel.length > 4) names.appendChild(el("li", "more", "and " + (sel.length - 4) + " more"));
+      $("[data-sheet-error]").hidden = true;
+      $("[data-sheet-error-manager]").textContent = managersOf(sel)[0];
+      confirmBtn.textContent = one ? "Delete" : "Delete " + sel.length + " items";
+    }
+
+    function setBusy(on) {
+      busy = on;
+      confirmBtn.disabled = on;
+      backBtn.disabled = on;
     }
 
     $("[data-review]").addEventListener("click", function () {
-      step("confirm");
-      $("[data-sheet-error]").hidden = true;
-      busy = false;
-      confirmBtn.disabled = false;
+      step("review");
+      setBusy(false);
       renderSheet();
       sheet.showModal();
-      $(".sheet-scroll", sheet).scrollTop = 0;
-      // Start on the safe choice, never on the destructive one.
-      $(".sheet-actions [data-sheet-close]", sheet).focus();
+      $("[data-step=review] .sheet-scroll", sheet).scrollTop = 0;
+      // Start on the safe choice at every step.
+      $("[data-step=review] .sheet-actions [data-sheet-close]", sheet).focus();
+    });
+    $("[data-continue]", sheet).addEventListener("click", function () {
+      renderConfirm();
+      step("confirm");
+      backBtn.focus();
+    });
+    backBtn.addEventListener("click", function () {
+      step("review");
+      $("[data-continue]", sheet).focus();
     });
 
     sheet.addEventListener("click", function (ev) {
-      if (ev.target === sheet || ev.target.closest("[data-sheet-close]")) sheet.close();
+      // Steps differ in height, so a second click can land on the backdrop. The
+      // confirmation never closes that way.
+      var outside = ev.target === sheet && $("[data-step=confirm]", sheet).hidden && Date.now() - shownAt > 500;
+      if (!busy && (outside || ev.target.closest("[data-sheet-close]"))) sheet.close();
     });
+    // Once deleting has started it can't be called off, so Esc must not suggest it can.
+    sheet.addEventListener("cancel", function (ev) { if (busy) ev.preventDefault(); });
+    sheet.addEventListener("keydown", function (ev) { if (busy && ev.key === "Escape") ev.preventDefault(); });
     sheet.addEventListener("close", function () {
-      clearTimeout(closeTimer);
-      busy = false;
-      if (lastBatch) {
-        var batch = lastBatch;
-        lastBatch = null;
-        showToast(fmtSize(batch.items.reduce(function (a, it) { return a + it.bytes; }, 0)) +
-          " scheduled for removal", function () { restore([batch]); });
-      }
       if (!dock.hidden) $("[data-review]").focus();
-      else if (waitingBatches().length) $("[data-pending-undo]").focus();
+      else if (visible.length) selectAll.focus();
     });
 
     confirmBtn.addEventListener("click", function () {
+      // A double-click on Continue must not fall through onto Delete.
+      if (Date.now() - shownAt < 500) { backBtn.focus(); return; }
       var sel = selection();
-      busy = true;
-      confirmBtn.disabled = true;
+      setBusy(true);
       $("[data-sheet-error]").hidden = true;
       confirmBtn.textContent = "";
       confirmBtn.appendChild(el("span", "spinner"));
-      confirmBtn.appendChild(document.createTextNode("Scheduling…"));
-      closeTimer = setTimeout(function () {
-        busy = false;
-        confirmBtn.disabled = false;
+      confirmBtn.appendChild(document.createTextNode("Deleting…"));
+      setTimeout(function () {
+        setBusy(false);
         if (failNext) {
           failNext = false;
           $("[data-sheet-error]").hidden = false;
@@ -432,29 +450,22 @@
           confirmBtn.focus();
           return;
         }
-        var batch = {
-          at: Date.now(),
-          items: sel.map(function (r) { return { id: r.id, name: r.name, bytes: r.bytes }; })
-        };
-        store.pending.push(batch);
-        lastBatch = batch;
+        sel.forEach(function (r) {
+          store.removed[r.id] = { bytes: r.bytes, kind: r.kind };
+          r.li.remove();
+        });
+        rows = rows.filter(function (r) { return !store.removed[r.id]; });
+        var freed = sumBytes(sel);
+        used -= freed;
         selected = {};
         save();
         render();
-        $("[data-done-bytes]").textContent = fmtSize(sumBytes(sel));
-        $("[data-done-when]").textContent = "tomorrow at " +
-          new Date(batch.at + GRACE_MS).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+        $("[data-done-bytes]").textContent = fmtSize(freed);
+        $("[data-done-text]").textContent = plural(sel.length, "item") + " deleted. Your disk is now " +
+          Math.round(used / total * 100) + "% full.";
         step("done");
         $("#done-title").focus();
       }, 900);
-    });
-
-    $("[data-done-undo]", sheet).addEventListener("click", function () {
-      var batch = lastBatch;
-      lastBatch = null;
-      batch.items.forEach(function (it) { selected[it.id] = true; });
-      restore([batch]);
-      sheet.close();
     });
 
     render();
@@ -700,8 +711,8 @@
     });
   }
 
-  updateBadge();
   if (page === "overview") initOverview();
+  if (page === "oversized") initOversized();
   if (page === "reclaim") initReclaim();
   if (page === "storage") {
     initChart();

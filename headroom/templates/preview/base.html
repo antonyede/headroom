@@ -27,7 +27,6 @@
         <li>
           <a href="{{ url_for(endpoint) }}"{% if active == key %} aria-current="page"{% endif %}>
             {{ icon(key) }}<span>{{ label }}</span>
-            {% if key == 'reclaim' %}<span class="nav-badge" data-pending-badge hidden></span>{% endif %}
           </a>
         </li>
         {% endfor %}
@@ -44,7 +43,6 @@
   <div class="toast-region" aria-live="polite">
     <div class="toast" data-toast hidden>
       <span data-toast-text></span>
-      <button type="button" class="toast-action" data-toast-action hidden>Undo</button>
     </div>
   </div>
 
