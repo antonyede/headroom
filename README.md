@@ -177,6 +177,13 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pytest
 
 The tests use a fake `quota` script, so they run on any Linux machine.
 
+## Design preview
+
+Open `/headroom/preview/` (or `/preview/` when no base URL is set) to see a
+design preview of a later Headroom layout. It uses sample data only: nothing
+is read from Tautulli, Sonarr or Radarr, and nothing is deleted. Add
+`?state=loading`, `?state=empty` or `?state=error` to preview those screens.
+
 ## Project layout
 
 ```
@@ -190,6 +197,7 @@ headroom/            application package
   transmission.py    reads Transmission's torrent list, finds leftovers
   monitor.py         background polling and scan threads
   storage.py         SQLite persistence
+  preview/           design-preview fixtures and view model
   templates/, static/  the dashboard
 config.example.ini   annotated configuration
 install.sh           Ultra.cc installer (venv, config, systemd unit)

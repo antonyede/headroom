@@ -164,5 +164,9 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
     def healthz():
         return jsonify({"ok": monitor.last_error is None, "version": __version__})
 
+    from .preview import bp as preview_bp
+    app.register_blueprint(preview_bp)
+    app.config["HEADROOM_CFG"] = cfg
+
     app.wsgi_app = PrefixMiddleware(app.wsgi_app, cfg.base_url)
     return app
