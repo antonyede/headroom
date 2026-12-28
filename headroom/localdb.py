@@ -152,7 +152,43 @@ def _ident(name: str) -> str:
     return '"%s"' % str(name).replace('"', '""')
 
 
-def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, Any]], int]:
+def tautulli_watched_thresholds(db_path: str) -> Tuple[int, int]:
+    """Movie and TV watched percents from Tautulli's config.ini, else 85."""
+    movie, tv = 85, 85
+    folder = os.path.dirname(os.path.abspath(db_path or ""))
+    candidates = [
+        os.path.join(folder, "config.ini"),
+        os.path.join(os.path.dirname(folder), "config.ini"),
+    ]
+    for candidate in candidates:
+        if not os.path.isfile(candidate) or not os.access(candidate, os.R_OK):
+            continue
+        try:
+            with open(candidate, encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    text = line.strip()
+                    if text.startswith("movie_watched_percent"):
+                        movie = _percent_setting(text, movie)
+                    elif text.startswith("tv_watched_percent"):
+                        tv = _percent_setting(text, tv)
+        except OSError:
+            continue
+        break
+    return movie, tv
+
+
+def _percent_setting(line: str, default: int) -> int:
+    if "=" not in line:
+        return default
+    try:
+        value = int(float(line.split("=", 1)[1].strip().strip('"')))
+    except (TypeError, ValueError):
+        return default
+    return value if 1 <= value <= 100 else default
+
+
+def read_tautulli_history(path: str, after_id: int = 0,
+                          movie_watched: int = 85, tv_watched: int = 85) -> Tuple[List[Dict[str, Any]], int]:
     """Return history rows newer than after_id, and the highest id seen."""
     conn = open_readonly(path)
     try:
@@ -166,6 +202,7 @@ def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, 
         user_cols = _columns(conn, "users") if _has_table(conn, "users") else []
         select = ["h.%s AS hist_id" % _ident(id_col)]
         for alias, names in (
+            ("reference_id", ("reference_id",)),
             ("rating_key", ("rating_key",)),
             ("parent_rating_key", ("parent_rating_key",)),
             ("grandparent_rating_key", ("grandparent_rating_key",)),
@@ -178,7 +215,6 @@ def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, 
             ("watched_status", ("watched_status",)),
             ("percent_complete", ("percent_complete",)),
             ("view_offset", ("view_offset", "viewOffset")),
-            ("duration", ("duration",)),
             ("play_duration", ("play_duration", "playDuration")),
             ("paused_counter", ("paused_counter", "pausedCounter")),
         ):
@@ -186,6 +222,9 @@ def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, 
             if col:
                 select.append("h.%s AS %s" % (_ident(col), alias))
         join = ""
+        duration_bits = []
+        if "duration" in history_cols:
+            duration_bits.append("h.%s" % _ident("duration"))
         if meta_cols:
             meta_id = _pick(meta_cols, "id", "row_id")
             if meta_id:
@@ -202,6 +241,18 @@ def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, 
                     col = _pick(meta_cols, *names)
                     if col:
                         select.append("m.%s AS %s" % (_ident(col), alias))
+                if "duration" in meta_cols:
+                    duration_bits.insert(0, "m.%s" % _ident("duration"))
+        if _has_table(conn, "session_history_media_info"):
+            info_cols = _columns(conn, "session_history_media_info")
+            info_id = _pick(info_cols, "id", "row_id")
+            if info_id and "duration" in info_cols:
+                join += " LEFT JOIN session_history_media_info i ON i.%s = h.%s" % (_ident(info_id), _ident(id_col))
+                duration_bits.append("i.%s" % _ident("duration"))
+        if len(duration_bits) == 1:
+            select.append("%s AS duration" % duration_bits[0])
+        elif duration_bits:
+            select.append("COALESCE(%s) AS duration" % ", ".join(duration_bits))
         if user_cols and _pick(history_cols, "user_id") and _pick(user_cols, "user_id"):
             join += " LEFT JOIN users u ON u.user_id = h.user_id"
             if _pick(user_cols, "friendly_name"):
@@ -220,6 +271,7 @@ def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, 
             name = item.get("friendly_name") or item.get("user_friendly") or item.get("user") or item.get("user_name") or ""
             rows.append({
                 "id": hist_id,
+                "reference_id": item.get("reference_id") or hist_id,
                 "date": stamp,
                 "rating_key": item.get("rating_key"),
                 "parent_rating_key": item.get("parent_rating_key"),
@@ -241,11 +293,64 @@ def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, 
                 "play_duration": item.get("play_duration"),
                 "paused_counter": item.get("paused_counter"),
             })
-        return rows, highest
+        return _group_history(rows, movie_watched, tv_watched), highest
     except sqlite3.Error as exc:
         raise LocalDbError("tautulli history read failed: %s" % exc) from exc
     finally:
         close_readonly(conn)
+
+
+def _group_history(rows: List[Dict[str, Any]], movie_watched: int, tv_watched: int) -> List[Dict[str, Any]]:
+    """One viewing can be several session rows. Keep the furthest offset."""
+    grouped = {}  # type: Dict[str, Dict[str, Any]]
+    order = []
+    for row in rows:
+        key = str(row.get("reference_id") or row.get("id") or "")
+        current = grouped.get(key)
+        if current is None:
+            grouped[key] = dict(row)
+            order.append(key)
+            continue
+        if int(row.get("view_offset") or 0) >= int(current.get("view_offset") or 0):
+            kept_id = current.get("id")
+            grouped[key] = dict(row)
+            grouped[key]["id"] = kept_id
+        if int(row.get("date") or 0) > int(grouped[key].get("date") or 0):
+            grouped[key]["date"] = row.get("date")
+        if not grouped[key].get("duration") and row.get("duration"):
+            grouped[key]["duration"] = row.get("duration")
+    out = []
+    for key in order:
+        row = grouped[key]
+        row["id"] = row.get("reference_id") or row.get("id")
+        _fill_progress(row, movie_watched, tv_watched)
+        out.append(row)
+    return out
+
+
+def _fill_progress(row: Dict[str, Any], movie_watched: int, tv_watched: int) -> None:
+    percent = row.get("percent_complete")
+    if percent in (None, ""):
+        try:
+            offset = float(row.get("view_offset") or 0)
+            duration = float(row.get("duration") or 0)
+        except (TypeError, ValueError):
+            offset, duration = 0.0, 0.0
+        if duration > 0:
+            percent = int(round(offset / duration * 100.0))
+            row["percent_complete"] = max(0, min(100, percent))
+        else:
+            row["percent_complete"] = None
+            percent = None
+    if row.get("watched_status") in (None, "") and percent not in (None, ""):
+        threshold = tv_watched if row.get("media_type") == "episode" else movie_watched
+        value = float(percent)
+        if value >= threshold:
+            row["watched_status"] = 1
+        elif value >= 50:
+            row["watched_status"] = 0.5
+        else:
+            row["watched_status"] = 0
 
 
 def read_tautulli_users(path: str) -> List[Dict[str, Any]]:

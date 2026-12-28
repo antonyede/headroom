@@ -600,10 +600,13 @@ class Store:
 
     def history_needs_progress(self) -> bool:
         with self._connect() as db:
-            rows = db.execute("SELECT json FROM plex_history LIMIT 40").fetchall()
+            rows = db.execute("SELECT json FROM plex_history").fetchall()
         for raw in rows:
             item = json.loads(raw[0])
-            if "percent_complete" not in item and "view_offset" not in item:
+            percent = item.get("percent_complete")
+            if percent not in (None, ""):
+                continue
+            if item.get("view_offset") in (None, "") or item.get("duration") in (None, ""):
                 return True
         return False
 
