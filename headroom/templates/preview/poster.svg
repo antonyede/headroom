@@ -1,0 +1,46 @@
+{#- Placeholder poster art. Real art will replace this behind the same URL. -#}
+{%- set h2 = (hue + 40 + variant * 25) % 360 -%}
+{%- set words = title.split() -%}
+{%- set lines = [] -%}
+{%- set current = namespace(text='') -%}
+{%- for word in words -%}
+  {%- if current.text and (current.text ~ ' ' ~ word)|length > 13 -%}
+    {%- set _ = lines.append(current.text) -%}
+    {%- set current.text = word -%}
+  {%- else -%}
+    {%- set current.text = (current.text ~ ' ' ~ word)|trim -%}
+  {%- endif -%}
+{%- endfor -%}
+{%- if current.text %}{% set _ = lines.append(current.text) %}{% endif -%}
+{%- set shown = lines[:4] -%}
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 300" role="img" aria-label="{{ title|e }}">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0" stop-color="hsl({{ hue }}, 55%, 46%)"/>
+      <stop offset="1" stop-color="hsl({{ h2 }}, 60%, 16%)"/>
+    </linearGradient>
+  </defs>
+  <rect width="200" height="300" fill="url(#bg)"/>
+  <g fill="hsl({{ h2 }}, 80%, 72%)" opacity="0.85">
+  {%- if variant == 0 %}
+    <circle cx="100" cy="112" r="56"/>
+    <rect x="0" y="126" width="200" height="6" fill="hsl({{ h2 }}, 60%, 24%)"/>
+    <rect x="0" y="140" width="200" height="10" fill="hsl({{ h2 }}, 60%, 24%)"/>
+  {%- elif variant == 1 %}
+    <path d="M-10 190 70 72l46 68 30-40 64 90z"/>
+    <circle cx="152" cy="58" r="18" opacity="0.7"/>
+  {%- elif variant == 2 %}
+    <path d="M40 190V100a60 60 0 0 1 120 0v90z"/>
+    <path d="M72 190v-84a28 28 0 0 1 56 0v84z" fill="hsl({{ h2 }}, 60%, 24%)"/>
+  {%- else %}
+    <path d="M100 40l62 150H38z"/>
+    <circle cx="100" cy="132" r="22" fill="hsl({{ h2 }}, 60%, 24%)"/>
+  {%- endif %}
+  </g>
+  <g fill="#fff" font-family="-apple-system, 'SF Pro Display', system-ui, sans-serif" font-weight="700" text-anchor="middle">
+    {%- for line in shown %}
+    <text x="100" y="{{ 262 - (shown|length - loop.index) * 22 }}" font-size="19">{{ line|e }}</text>
+    {%- endfor %}
+    <text x="100" y="286" font-size="12" font-weight="500" opacity="0.75">{{ year|e }}</text>
+  </g>
+</svg>

@@ -1,0 +1,65 @@
+{% extends "preview/base.html" %}
+{% from "preview/_macros.html" import icon, info, state_panel, skeleton_rows, poster, watch_history, open_in %}
+{% block title %}Oversized{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <h1>Oversized</h1>
+  {% if state == 'ready' and oversized %}
+  <p class="lede"><span data-oversized-count>{{ summary.oversized_count }}</span> big files. Smaller versions would save about <strong data-oversized-bytes>{{ summary.oversized_bytes|size }}</strong>. {{ info('Files at least twice the usual size for their length and resolution, and at least 5 GB over, watched once or never. Favourites are left alone.\nA large remux can be exactly what you want, so these are only suggestions.', 'What appears here') }}</p>
+  {% else %}
+  <p class="lede">Big files that get little use.</p>
+  {% endif %}
+</header>
+
+{% if state == 'loading' %}
+  {{ skeleton_rows(5) }}
+{% elif state == 'error' %}
+  <section class="card">
+    {{ state_panel('error', 'Couldn’t compare sizes', service_error or 'Radarr and Sonarr didn’t respond. Nothing has been changed.',
+                   'Try again', url_for('preview.oversized')) }}
+  </section>
+{% elif not oversized %}
+  <section class="card">
+    {{ state_panel('empty', 'Nothing worth shrinking', 'No large file is sitting mostly unused.', glyph='check') }}
+  </section>
+{% else %}
+  {% set largest = oversized|map(attribute='bytes')|max %}
+  <h2 class="sr-only">Large versions</h2>
+  <ul class="group">
+    {% for item in oversized %}
+    <li class="item big-item" data-id="{{ item.id }}" data-savings="{{ item.savings_bytes }}">
+      <button type="button" class="item-main" aria-expanded="false" aria-controls="big-{{ item.id }}">
+        {{ poster('movie' if item.kind == 'movie' else 'show', item.poster_url) }}
+        <span class="item-text">
+          <span class="item-title">{{ item.title }} <span class="item-subtitle">{{ item.subtitle }}</span></span>
+          <span class="item-meta"><span class="badge">{{ item.quality }}</span> Save about {{ item.savings_bytes|size }}</span>
+        </span>
+        <span class="item-size">{{ item.bytes|size }}</span>
+        {{ icon('chevron', 'row-chevron') }}
+      </button>
+      <div class="compare" role="img" tabindex="0" aria-label="{{ item.bytes|size }} on disk, typical is {{ item.typical_bytes|size }}"
+           data-tip="{{ item.bytes|size }} on disk&#10;Typical {{ item.typical_bytes|size }} ({{ '%.1f'|format(item.ratio) }}× over)">
+        <span class="compare-track">
+          <span class="compare-actual" style="width: {{ (item.bytes / largest * 100)|round(1) }}%"></span>
+          <span class="compare-typical" style="width: {{ (item.typical_bytes / largest * 100)|round(1) }}%"></span>
+        </span>
+      </div>
+      <div class="item-detail" id="big-{{ item.id }}" hidden>
+        {% if item.summary %}<p class="index-line">{{ item.summary }}</p>{% endif %}
+        <h3>Watch history</h3>
+        <div data-item-history data-id="{{ item.id }}" data-pending="{{ '1' if item.history_pending else '0' }}"
+             data-url="{{ url_for('preview.api_item_history') }}">
+        {{ watch_history(item) }}
+        </div>
+        <div class="detail-foot">
+          {{ open_in(item.links, item.title) }}
+          <button type="button" class="tip-btn btn btn-small" data-tip="{{ item.resolution }} · {{ item.codec }}&#10;{{ '%.0f'|format(item.bitrate_mbps) }} Mbps&#10;{% if item.runtime_min >= 60 %}{{ item.runtime_min // 60 }} h {% endif %}{{ item.runtime_min % 60 }} min{% if item.episodes %} · {{ item.episodes }} episodes{% endif %}">File details</button>
+          <button type="button" class="btn btn-small" disabled>Replace with smaller (soon)</button>
+        </div>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+{% endif %}
+{% endblock %}

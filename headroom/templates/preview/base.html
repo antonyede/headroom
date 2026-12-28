@@ -1,0 +1,61 @@
+{% from "preview/_macros.html" import icon, preview_menu %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <title>{% block title %}{% endblock %} · Headroom</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%230071e3'/%3E%3Crect x='3' y='9' width='10' height='4' rx='1' fill='white'/%3E%3Crect x='3' y='3' width='10' height='4' rx='1' fill='white' opacity='.35'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="{{ url_for('static', filename='preview/preview.css') }}?v={{ version }}">
+</head>
+<body data-page="{{ active }}" data-state="{{ state }}"
+      data-source="{{ source }}" data-can-delete="{{ '1' if can_delete else '0' }}"
+      data-csrf="{{ csrf_token }}" data-delete-tip="{{ delete_tip }}">
+  <a class="skip" href="#main">Skip to content</a>
+  {% include "preview/_icons.html" %}
+
+  <div class="topbar" data-topbar aria-hidden="true"></div>
+
+  <div class="app">
+    <nav class="nav" aria-label="Sections">
+      <p class="brand">Headroom</p>
+      <ul class="nav-list">
+        {% for key, label, endpoint in [
+            ('overview', 'Overview', 'preview.overview'),
+            ('reclaim', 'Reclaim', 'preview.reclaim'),
+            ('oversized', 'Oversized', 'preview.oversized'),
+            ('storage', 'Files', 'preview.storage')] %}
+        <li>
+          <a href="{{ url_for(endpoint) }}"{% if active == key %} aria-current="page"{% endif %}>
+            {{ icon(key) }}<span>{{ label }}</span>
+          </a>
+        </li>
+        {% endfor %}
+      </ul>
+      {% if fixture_mode %}<div class="nav-foot">{{ preview_menu(active, state) }}</div>{% endif %}
+    </nav>
+
+    <main id="main" class="main" tabindex="-1">
+      {% if sync.live %}
+      <div class="sync-line">
+        <button type="button" class="tip-btn" data-tip="{{ sync.tip }}">{{ sync.label }}</button>
+        <button type="button" class="btn" data-refresh data-url="{{ url_for('preview.api_refresh') }}"
+                {% if not sync.can_refresh %}disabled{% endif %}>Refresh now</button>
+      </div>
+      {% endif %}
+      {% block content %}{% endblock %}
+      {% if fixture_mode %}<footer class="page-foot">{{ preview_menu(active, state) }}</footer>{% endif %}
+    </main>
+  </div>
+
+  <div class="toast-region" aria-live="polite">
+    <div class="toast" data-toast hidden></div>
+  </div>
+
+  {% block overlays %}{% endblock %}
+  <script src="{{ url_for('static', filename='preview/preview.js') }}?v={{ version }}" defer></script>
+</body>
+</html>

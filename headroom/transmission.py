@@ -1,7 +1,8 @@
-"""Read the torrent list from Transmission's RPC interface.
+"""Talk to Transmission's RPC interface.
 
-Only `session-get` and `torrent-get` are used: Headroom never changes
-anything in Transmission.
+`session-get` and `torrent-get` are used to find leftover downloads.
+`torrent-remove` is used only when a library removal asks for the matching
+torrent to go with the files.
 """
 
 from __future__ import annotations
@@ -128,6 +129,37 @@ def snapshot(client: Client, extra_dirs: List[str] = ()) -> Snapshot:
             snap.claimed.add(os.path.join(base, name))
             snap.claimed.add(os.path.join(base, name + ".part"))
     return snap
+
+
+def list_torrents(client: Client) -> List[Dict]:
+    """Torrents with the paths and hash used to match a library file."""
+    data = client.call("torrent-get", {"fields": [
+        "id", "hashString", "name", "downloadDir", "files"]})
+    out = []
+    for torrent in data.get("torrents") or []:
+        folder = _norm(torrent.get("downloadDir") or "")
+        paths = []
+        name = torrent.get("name") or ""
+        if folder and name:
+            paths.append(os.path.join(folder, name))
+        for item in torrent.get("files") or []:
+            rel = item.get("name") or ""
+            if folder and rel:
+                paths.append(_norm(os.path.join(folder, rel)))
+        out.append({
+            "id": torrent.get("id"),
+            "hash": (torrent.get("hashString") or "").lower(),
+            "name": name,
+            "paths": paths,
+        })
+    return out
+
+
+def remove_torrents(client: Client, ids: List[int], delete_data: bool = True) -> None:
+    """Remove torrents and, by default, their local data."""
+    if not ids:
+        return
+    client.call("torrent-remove", {"ids": list(ids), "delete-local-data": bool(delete_data)})
 
 
 def find_leftovers(entries: Dict[str, List], snap: Snapshot,

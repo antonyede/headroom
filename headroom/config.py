@@ -10,7 +10,7 @@ import configparser
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 DEFAULT_CONFIG_PATH = "~/.config/headroom/config.ini"
 
@@ -58,6 +58,37 @@ class Config:
     # [auth]
     username: str = ""
     password_hash: str = ""
+    # [tautulli] [sonarr] [radarr] read-only library sources, also used to delete.
+    tautulli_url: str = ""
+    tautulli_api_key: str = ""
+    tautulli_db_path: str = ""
+    plex_db_path: str = ""
+    sonarr_url: str = ""
+    sonarr_api_key: str = ""
+    radarr_url: str = ""
+    radarr_api_key: str = ""
+    # [library] fixture keeps the sample data; live reads the services above.
+    library_source: str = "auto"
+    library_cache_seconds: int = 180
+    library_sync_seconds: int = 900
+    library_full_sync_seconds: int = 21600
+    library_refresh_seconds: int = 60
+    library_hourly_seconds: int = 3600
+    library_ui_seconds: int = 900
+    library_reconcile_at: str = "04:00"
+    library_webhook_token: str = ""
+    library_metadata_budget: int = 30
+    library_history_pages: int = 3
+    library_history_page_size: int = 50
+    library_history_backfill_size: int = 5000
+    library_history_window_start: str = "00:00"
+    library_history_window_end: str = "07:00"
+    library_metadata_retry_days: int = 7
+    library_path_map: List[Tuple[str, str]] = field(default_factory=list)
+    # [links] optional addresses for Plex and Transmission menus.
+    plex_url: str = ""
+    plex_server_id: str = ""
+    transmission_url: str = ""
     # Where the config was loaded from (informational only).
     source: Optional[str] = None
 
@@ -73,6 +104,17 @@ class Config:
     def auth_enabled(self) -> bool:
         return bool(self.username and self.password_hash)
 
+    @property
+    def delete_allowed(self) -> bool:
+        """Deletion stays off until a login password is configured."""
+        return bool(self.password_hash)
+
+    def secrets(self) -> List[str]:
+        return [s for s in (
+            self.tautulli_api_key, self.sonarr_api_key, self.radarr_api_key,
+            self.tr_password, self.password_hash, self.library_webhook_token,
+        ) if s]
+
 
 def _expand(path: str) -> str:
     return os.path.abspath(os.path.expanduser(os.path.expandvars(path)))
@@ -86,6 +128,27 @@ def normalise_base_url(value: str) -> str:
 
 def _split(value: str) -> List[str]:
     return [v.strip() for v in value.split(",") if v.strip()]
+
+
+def _clock(value: str) -> bool:
+    parts = (value or "").split(":")
+    if len(parts) != 2:
+        return False
+    try:
+        hour, minute = int(parts[0]), int(parts[1])
+    except ValueError:
+        return False
+    return 0 <= hour <= 23 and 0 <= minute <= 59
+
+
+def _path_map(value: str) -> List[Tuple[str, str]]:
+    pairs = []
+    for item in _split(value or ""):
+        if "=" not in item:
+            raise ConfigError("[library] path_map entries must look like /plex/prefix=/manager/prefix")
+        src, dst = item.split("=", 1)
+        pairs.append((src.strip(), dst.strip()))
+    return pairs
 
 
 def load_config(path: Optional[str] = None) -> Config:
@@ -148,6 +211,34 @@ def load_config(path: Optional[str] = None) -> Config:
         data_dir=_expand(get("storage", "data_dir", d.data_dir)),
         username=get("auth", "username", d.username),
         password_hash=get("auth", "password_hash", d.password_hash),
+        tautulli_url=(get("tautulli", "url", "") or get("links", "tautulli_url", "")).rstrip("/"),
+        tautulli_api_key=get("tautulli", "api_key", d.tautulli_api_key),
+        tautulli_db_path=_expand(get("tautulli", "db_path", "")) if get("tautulli", "db_path", "") else "",
+        plex_db_path=_expand(get("plex", "db_path", "")) if get("plex", "db_path", "") else "",
+        sonarr_url=(get("sonarr", "url", "") or get("links", "sonarr_url", "")).rstrip("/"),
+        sonarr_api_key=get("sonarr", "api_key", d.sonarr_api_key),
+        radarr_url=(get("radarr", "url", "") or get("links", "radarr_url", "")).rstrip("/"),
+        radarr_api_key=get("radarr", "api_key", d.radarr_api_key),
+        library_source=get("library", "source", d.library_source).lower(),
+        library_cache_seconds=get("library", "cache_seconds", d.library_cache_seconds, int),
+        library_sync_seconds=get("library", "sync_interval", d.library_sync_seconds, int),
+        library_full_sync_seconds=get("library", "full_sync_interval", d.library_full_sync_seconds, int),
+        library_refresh_seconds=get("library", "refresh_min_seconds", d.library_refresh_seconds, int),
+        library_hourly_seconds=get("library", "hourly_interval", d.library_hourly_seconds, int),
+        library_ui_seconds=get("library", "ui_refresh_seconds", d.library_ui_seconds, int),
+        library_reconcile_at=(get("library", "full_reconcile_at", d.library_reconcile_at) or "04:00").strip(),
+        library_webhook_token=get("library", "webhook_token", d.library_webhook_token),
+        library_metadata_budget=get("library", "metadata_budget", d.library_metadata_budget, int),
+        library_history_pages=get("library", "history_pages", d.library_history_pages, int),
+        library_history_page_size=get("library", "history_page_size", d.library_history_page_size, int),
+        library_history_backfill_size=get("library", "history_backfill_size", d.library_history_backfill_size, int),
+        library_history_window_start=(get("library", "history_window_start", d.library_history_window_start) or "00:00").strip(),
+        library_history_window_end=(get("library", "history_window_end", d.library_history_window_end) or "07:00").strip(),
+        library_metadata_retry_days=get("library", "metadata_retry_days", d.library_metadata_retry_days, int),
+        library_path_map=_path_map(get("library", "path_map", "")),
+        plex_url=get("links", "plex_url", d.plex_url),
+        plex_server_id=get("links", "plex_server_id", d.plex_server_id),
+        transmission_url=get("links", "transmission_url", d.transmission_url),
         source=path,
     )
     validate(cfg)
@@ -179,5 +270,47 @@ def validate(cfg: Config) -> None:
         raise ConfigError("[reclaim] duplicate_min_size_mb must be 0 (off) or more")
     if cfg.tr_url and not cfg.tr_url.startswith(("http://", "https://")):
         raise ConfigError("[transmission] url must start with http:// or https://")
+    for section, key in (("tautulli", "tautulli_url"), ("sonarr", "sonarr_url"),
+                         ("radarr", "radarr_url"), ("links", "plex_url"),
+                         ("links", "transmission_url")):
+        value = getattr(cfg, key)
+        if value and not value.startswith(("http://", "https://")):
+            raise ConfigError("[%s] url must start with http:// or https://" % section)
+    if cfg.library_source not in ("auto", "live", "fixture"):
+        raise ConfigError("[library] source must be auto, live or fixture")
+    if cfg.library_cache_seconds < 30:
+        raise ConfigError("[library] cache_seconds must be at least 30")
+    if cfg.library_sync_seconds < 60:
+        raise ConfigError("[library] sync_interval must be at least 60 seconds")
+    if cfg.library_full_sync_seconds < cfg.library_sync_seconds:
+        raise ConfigError("[library] full_sync_interval must be at least sync_interval")
+    if cfg.library_refresh_seconds < 30:
+        raise ConfigError("[library] refresh_min_seconds must be at least 30")
+    if cfg.library_hourly_seconds < 300:
+        raise ConfigError("[library] hourly_interval must be at least 300 seconds")
+    if cfg.library_ui_seconds < 60:
+        raise ConfigError("[library] ui_refresh_seconds must be at least 60 seconds")
+    if not _clock(cfg.library_reconcile_at):
+        raise ConfigError("[library] full_reconcile_at must look like 04:00")
+    if cfg.library_metadata_budget < 0:
+        raise ConfigError("[library] metadata_budget must be 0 or more")
+    if cfg.library_history_pages < 1:
+        raise ConfigError("[library] history_pages must be at least 1")
+    if not 1 <= cfg.library_history_page_size <= 500:
+        raise ConfigError("[library] history_page_size must be between 1 and 500")
+    if not 1 <= cfg.library_history_backfill_size <= 10000:
+        raise ConfigError("[library] history_backfill_size must be between 1 and 10000")
+    if not _clock(cfg.library_history_window_start) or not _clock(cfg.library_history_window_end):
+        raise ConfigError("[library] history window must look like 00:00")
+    if cfg.library_metadata_retry_days < 1:
+        raise ConfigError("[library] metadata_retry_days must be at least 1")
+    if cfg.library_source == "live":
+        for section, url, key in (
+            ("tautulli", cfg.tautulli_url, cfg.tautulli_api_key),
+            ("sonarr", cfg.sonarr_url, cfg.sonarr_api_key),
+            ("radarr", cfg.radarr_url, cfg.radarr_api_key),
+        ):
+            if not url or not key:
+                raise ConfigError("[%s] url and api_key are required when library source is live" % section)
     if bool(cfg.username) != bool(cfg.password_hash):
         raise ConfigError("[auth] set both username and password_hash, or neither")

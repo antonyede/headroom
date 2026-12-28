@@ -1,0 +1,128 @@
+{% extends "preview/base.html" %}
+{% from "preview/_macros.html" import icon, info, page_head, state_panel, skeleton_rows, entry_row, target_form %}
+{% block title %}Reclaim{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <h1>Reclaim</h1>
+  <p class="lede">Biggest and stalest first. {{ info('Index = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.', 'How the list is ranked') }}</p>
+</header>
+
+{% if state == 'loading' %}
+  {{ skeleton_rows(7) }}
+{% elif state == 'error' %}
+  <section class="card">
+    {{ state_panel('error', 'Couldn’t load your library',
+                   service_error or 'Tautulli didn’t respond, so Headroom can’t tell what has been watched. Nothing has been changed.',
+                   'Try again', url_for('preview.reclaim')) }}
+  </section>
+{% elif not entries %}
+  <section class="card">
+    {{ state_panel('empty', 'Nothing to reclaim', 'Everything on disk is new, current or kept. Items appear here as that changes.', glyph='check') }}
+  </section>
+{% else %}
+  <section class="card target-card" aria-labelledby="target-title">
+    <h2 id="target-title">Make room</h2>
+    {{ target_form(url_for('preview.reclaim'), 'Select') }}
+  </section>
+
+  <form class="toolbar" data-filters aria-label="Filter">
+    <fieldset class="segmented">
+      <legend class="sr-only">Type</legend>
+      <label><input type="radio" name="type" value="all" checked><span>All</span></label>
+      <label><input type="radio" name="type" value="movie"><span>Films</span></label>
+      <label><input type="radio" name="type" value="show"><span>TV</span></label>
+    </fieldset>
+    <label class="toggle"><input type="checkbox" name="never"><span>Never watched</span></label>
+  </form>
+
+  <div class="list-head">
+    <label class="check">
+      <input type="checkbox" data-select-all>
+      <span>Select shown</span>
+    </label>
+  </div>
+
+  <h2 class="sr-only">Ranked list</h2>
+  <ol class="group items" data-items data-used="{{ quota.used }}" data-total="{{ quota.total }}" data-now="{{ now }}"
+      data-plan="{{ url_for('preview.api_plan') }}">
+    {% for e in entries %}{{ entry_row(e) }}{% endfor %}
+  </ol>
+
+  <button type="button" class="btn show-more" data-more hidden>Show more</button>
+
+  <div class="card filter-empty" data-filter-empty hidden>
+    {{ state_panel('empty', 'No matches', 'Nothing fits these filters.', glyph='check') }}
+  </div>
+
+  <details class="fold" data-fold="unranked" hidden>
+    <summary>{{ icon('chevron', 'disclosure') }}Not ranked <span class="count" data-fold-count></span></summary>
+    <p class="fold-note">Added in the last 90 days, or only the current season is left. You can still pick them by hand.</p>
+    <ol class="group items" data-unranked-list></ol>
+  </details>
+
+  <details class="fold" data-fold="kept" hidden>
+    <summary>{{ icon('chevron', 'disclosure') }}Kept by you <span class="count" data-fold-count></span></summary>
+    <p class="fold-note">Left off the list. Headroom remembers what you keep; Sonarr and Radarr aren’t changed.</p>
+    <ol class="group items" data-kept-list></ol>
+  </details>
+
+  <script type="application/json" id="entries-data">{{ entries|tojson }}</script>
+{% endif %}
+{% endblock %}
+
+{% block overlays %}
+<div class="dock" data-dock role="region" aria-label="Selected items" hidden>
+  <p aria-live="polite"><strong data-dock-count></strong><span data-dock-bytes></span></p>
+  <button type="button" class="btn btn-quiet" data-clear>Clear</button>
+  <button type="button" class="btn btn-primary" data-review{% if not can_delete %} disabled data-tip="{{ delete_tip }}"{% endif %}>Review…</button>
+</div>
+
+<dialog class="sheet" data-sheet aria-labelledby="sheet-title">
+  <div class="sheet-inner" data-step="review" data-label="sheet-title">
+    <header class="sheet-head">
+      <h2 id="sheet-title" data-sheet-title>Review removal</h2>
+      <button type="button" class="icon-btn" data-sheet-close aria-label="Cancel">{{ icon('close') }}</button>
+    </header>
+    <div class="sheet-scroll">
+      <p class="sheet-total"><span class="figure" data-sheet-bytes></span> will be freed</p>
+      <p class="sheet-after" data-sheet-after></p>
+      <ul class="sheet-list" data-sheet-list></ul>
+      <ul class="notes">
+        <li>{{ icon('reclaim') }}<span data-sheet-torrents></span></li>
+        <li>{{ icon('shield') }}<span><span data-sheet-monitor></span> <button type="button" class="tip-btn info" data-sheet-monitor-tip data-tip="" aria-label="What unmonitoring means">{{ icon('info') }}</button></span></li>
+        <li data-sheet-recent hidden>{{ icon('alert') }}<span></span></li>
+      </ul>
+    </div>
+    <footer class="sheet-actions">
+      <button type="button" class="btn btn-primary" data-continue>Continue</button>
+    </footer>
+  </div>
+
+  <div class="sheet-inner sheet-alert" data-step="confirm" data-label="confirm-title" hidden>
+    <div class="sheet-scroll">
+      <span class="glyph glyph-danger">{{ icon('reclaim') }}</span>
+      <h2 id="confirm-title" data-confirm-title></h2>
+      <p data-confirm-text></p>
+      <p class="warn-line" data-confirm-warn></p>
+      <ul class="confirm-names" data-confirm-names></ul>
+    </div>
+    <p class="sheet-error" role="alert" data-sheet-error hidden>{{ icon('alert') }}<span data-sheet-error-text>Couldn’t finish the removal. Check that Radarr, Sonarr and Transmission are running, then try again.</span></p>
+    <footer class="sheet-actions">
+      <button type="button" class="btn" data-back>Back</button>
+      <button type="button" class="btn btn-danger" data-confirm></button>
+    </footer>
+  </div>
+
+  <div class="sheet-inner sheet-alert" data-step="done" data-label="done-title" hidden>
+    <div class="sheet-scroll">
+      <span class="glyph glyph-done">{{ icon('check') }}</span>
+      <h2 id="done-title" tabindex="-1"><span data-done-bytes></span> freed</h2>
+      <p data-done-text></p>
+    </div>
+    <footer class="sheet-actions">
+      <button type="button" class="btn btn-primary" data-sheet-close>Done</button>
+    </footer>
+  </div>
+</dialog>
+{% endblock %}

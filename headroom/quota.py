@@ -125,6 +125,25 @@ def select_entry(entries: List[QuotaEntry], filesystem: str = "") -> QuotaReadin
     return QuotaReading(entry.filesystem, entry.used, entry.total)
 
 
+def read_usage(command: str = "quota -s", filesystem: str = "",
+               media_root: str = "", timeout: int = 30) -> QuotaReading:
+    """Read the account quota, or the media root filesystem if quota is unavailable."""
+    try:
+        return read_quota(command, filesystem, timeout)
+    except QuotaError:
+        root = media_root or os.path.expanduser("~")
+        try:
+            st = os.statvfs(root)
+        except OSError as exc:
+            raise QuotaError("quota unavailable and media root unreadable: %s" % exc) from exc
+        total = int(st.f_frsize * st.f_blocks)
+        free = int(st.f_frsize * st.f_bavail)
+        used = max(total - free, 0)
+        if total <= 0:
+            raise QuotaError("media root filesystem reports no size")
+        return QuotaReading(root, used, total)
+
+
 def read_quota(command: str = "quota -s", filesystem: str = "",
                timeout: int = 30) -> QuotaReading:
     try:

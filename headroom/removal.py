@@ -1,0 +1,250 @@
+"""Plan and carry out a library removal.
+
+A plan is a dry run: it names the Radarr, Sonarr and Transmission actions
+without changing anything. Execute repeats that plan against the services.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Dict, List, Optional
+
+from . import library, match, transmission
+from .config import Config
+from .preview import model
+from .radarr import Radarr
+from .servarr import ServiceError
+from .sonarr import Sonarr
+
+
+class RemovalError(RuntimeError):
+    def __init__(self, message: str, status: int = 400):
+        self.status = status
+        super().__init__(message)
+
+
+def _entries() -> Dict[str, Dict]:
+    return {entry["id"]: entry for entry in model.build_library()["entries"]}
+
+
+def _season_map(entry: Dict) -> Dict[str, Dict]:
+    return {season["id"]: season for season in entry.get("seasons") or []}
+
+
+def normalise_selection(raw: Any) -> List[Dict]:
+    if not isinstance(raw, list) or not raw:
+        raise RemovalError("Select at least one item")
+    out = []
+    for item in raw:
+        if not isinstance(item, dict) or not item.get("id"):
+            raise RemovalError("Each item needs an id")
+        seasons = item.get("seasons") or []
+        if seasons and not isinstance(seasons, list):
+            raise RemovalError("seasons must be a list")
+        out.append({"id": str(item["id"]), "seasons": [str(s) for s in seasons]})
+    return out
+
+
+def plan(cfg: Config, selection: List[Dict], store=None) -> Dict:
+    entries = _entries()
+    library.apply_keeps(list(entries.values()), library.load_keeps(cfg))
+    items = []
+    bytes_total = 0
+    actions = []
+    for chosen in selection:
+        entry = entries.get(chosen["id"])
+        if entry is None:
+            raise RemovalError("Unknown item %s" % chosen["id"])
+        if entry.get("kept"):
+            raise RemovalError("%s is on the keep list" % entry["title"])
+        if entry["kind"] == "movie":
+            items.append({
+                "id": entry["id"], "kind": "movie", "title": entry["title"],
+                "bytes": entry["bytes"], "seasons": [],
+                "whole": True, "torrent": bool(entry.get("torrent")),
+            })
+            bytes_total += int(entry["bytes"])
+            actions.append({
+                "service": "Radarr",
+                "action": "delete movie",
+                "detail": "Delete the movie and its files, and exclude it from import lists.",
+            })
+        elif entry["kind"] == "show":
+            seasons = _season_map(entry)
+            wanted = chosen["seasons"] or [s["id"] for s in entry.get("seasons") or [] if s.get("default")]
+            picked = []
+            for season_id in wanted:
+                season = seasons.get(season_id)
+                if season is None:
+                    raise RemovalError("Unknown season %s" % season_id)
+                picked.append(season)
+            if not picked:
+                raise RemovalError("Select at least one season of %s" % entry["title"])
+            whole = len(picked) == len(seasons) and len(seasons) > 0
+            size = sum(int(s["bytes"]) for s in picked)
+            items.append({
+                "id": entry["id"], "kind": "show", "title": entry["title"],
+                "bytes": size, "whole": whole,
+                "seasons": [{"id": s["id"], "number": s["number"], "bytes": s["bytes"],
+                             "role": s.get("role")} for s in picked],
+                "torrent": any(s.get("torrent") for s in picked),
+            })
+            bytes_total += size
+            if whole:
+                actions.append({
+                    "service": "Sonarr",
+                    "action": "delete series",
+                    "detail": "Delete the series and its files, and exclude it from import lists.",
+                })
+            else:
+                numbers = ", ".join(str(s["number"]) for s in picked)
+                actions.append({
+                    "service": "Sonarr",
+                    "action": "delete seasons",
+                    "detail": "Unmonitor season %s and delete those episode files. Other seasons stay monitored." % numbers,
+                })
+        else:
+            raise RemovalError("Unknown item %s" % chosen["id"])
+
+    torrent_ids = _torrent_ids(cfg, items, store)
+    if torrent_ids:
+        actions.append({
+            "service": "Transmission",
+            "action": "remove torrents",
+            "detail": "Remove %d matching torrent%s and their local data." % (
+                len(torrent_ids), "" if len(torrent_ids) == 1 else "s"),
+        })
+    return {
+        "items": items,
+        "bytes": bytes_total,
+        "count": len(items),
+        "actions": actions,
+        "torrents": torrent_ids,
+        "fixture": library.source_of(cfg) == "fixture",
+    }
+
+
+def execute(cfg: Config, selection: List[Dict], store=None) -> Dict:
+    planned = plan(cfg, selection, store)
+    if library.source_of(cfg) == "fixture":
+        _FIXTURE_REMOVED.update(item["id"] for item in planned["items"])
+        for item in planned["items"]:
+            for season in item.get("seasons") or []:
+                _FIXTURE_REMOVED.add(season["id"])
+        return {"ok": True, "bytes": planned["bytes"], "count": planned["count"],
+                "fixture": True}
+
+    radarr = Radarr(cfg.radarr_url, cfg.radarr_api_key)
+    sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key)
+    index = library.cached_index(cfg, store)
+    done = []
+    try:
+        for item in planned["items"]:
+            if item["kind"] == "movie":
+                movie_id = int(item["id"].split("-", 1)[1])
+                radarr.delete_movie(movie_id)
+            elif item["whole"]:
+                series_id = int(item["id"].split("-", 1)[1])
+                sonarr.delete_series(series_id)
+            else:
+                series_id = int(item["id"].split("-", 1)[1])
+                _delete_seasons(sonarr, index, series_id, item["seasons"])
+            done.append(item["id"])
+        if planned["torrents"]:
+            client = library._torrent_client(cfg)
+            if client is None:
+                raise RemovalError("Transmission is not configured, so the torrent was left in place", 502)
+            transmission.remove_torrents(client, planned["torrents"], delete_data=True)
+    except ServiceError as exc:
+        library.invalidate()
+        raise RemovalError(
+            "Could not finish the removal (%s). Some items may already have been deleted." % exc,
+            502,
+        ) from None
+    except transmission.TransmissionError as exc:
+        library.invalidate()
+        raise RemovalError(str(exc), 502) from None
+    library.invalidate()
+    try:
+        library.sync(cfg, store, full=False, force=True)
+    except Exception:
+        pass
+    return {"ok": True, "bytes": planned["bytes"], "count": planned["count"],
+            "deleted": done, "fixture": False}
+
+
+def _delete_seasons(sonarr: Sonarr, index: Dict, series_id: int, seasons: List[Dict]) -> None:
+    series = sonarr.series_one(series_id)
+    wanted = {int(season["number"]) for season in seasons}
+    changed = False
+    for season in series.get("seasons") or []:
+        number = int(season.get("seasonNumber") or 0)
+        if number in wanted and season.get("monitored"):
+            season["monitored"] = False
+            changed = True
+    if changed:
+        sonarr.update_series(series)
+    files = _episode_files(sonarr, series_id)
+    for episode in files:
+        if int(episode.get("seasonNumber") or 0) in wanted and episode.get("id") is not None:
+            sonarr.delete_episode_file(int(episode["id"]))
+
+
+def _torrent_ids(cfg: Config, items: List[Dict], store=None) -> List[int]:
+    if library.source_of(cfg) == "fixture" or not cfg.tr_enabled:
+        return []
+    try:
+        index = library.cached_index(cfg, store)
+    except library.LibraryError:
+        return []
+    torrents = index.get("torrents") or []
+    paths = []
+    hashes = set()
+    for item in items:
+        if item["kind"] == "movie":
+            movie = (index.get("movies") or {}).get(int(item["id"].split("-", 1)[1])) or {}
+            paths.extend(library._movie_paths(movie))
+            info = ((movie.get("movieFile") or {}).get("downloadId")
+                    or movie.get("downloadId") or "")
+            if info:
+                hashes.add(str(info).lower())
+        else:
+            series_id = int(item["id"].split("-", 1)[1])
+            wanted = {int(season["number"]) for season in item.get("seasons") or []}
+            sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key)
+            for episode in _episode_files(sonarr, series_id):
+                if int(episode.get("seasonNumber") or 0) in wanted:
+                    path = match.norm_path(episode.get("path") or "")
+                    if path:
+                        paths.append(path)
+    found = []
+    for torrent in torrents:
+        hit = torrent.get("hash") and torrent["hash"] in hashes
+        if not hit:
+            hit = library._paths_hit(paths, [torrent])
+        if hit and torrent.get("id") is not None and torrent["id"] not in found:
+            found.append(int(torrent["id"]))
+    return found
+
+
+_EPISODE_CACHE = {}  # type: Dict[int, tuple]
+
+
+def _episode_files(sonarr: Sonarr, series_id: int) -> List[Dict]:
+    cached = _EPISODE_CACHE.get(int(series_id))
+    if cached and time.time() - cached[0] < 120:
+        return cached[1]
+    files = sonarr.episode_files(int(series_id))
+    _EPISODE_CACHE[int(series_id)] = (time.time(), files)
+    return files
+
+
+_FIXTURE_REMOVED = set()  # type: set
+
+
+def fixture_removed() -> set:
+    return set(_FIXTURE_REMOVED)
+
+
+def reset_fixture_removed() -> None:
+    _FIXTURE_REMOVED.clear()

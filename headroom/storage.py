@@ -1,4 +1,4 @@
-"""SQLite persistence for quota readings and directory scans."""
+"""SQLite persistence for quota readings, library snapshots and directory scans."""
 
 from __future__ import annotations
 
@@ -42,6 +42,80 @@ CREATE TABLE IF NOT EXISTS reclaim (
     id   INTEGER PRIMARY KEY CHECK (id = 1),
     json TEXT NOT NULL
 );
+
+-- Hourly library split: quota used/total plus Radarr and Sonarr sizes.
+-- other is used - movies - tv, clamped at zero. Estimates are never stored.
+CREATE TABLE IF NOT EXISTS library_hourly (
+    ts     INTEGER PRIMARY KEY,
+    used   INTEGER NOT NULL,
+    total  INTEGER NOT NULL,
+    movies INTEGER NOT NULL,
+    tv     INTEGER NOT NULL,
+    other  INTEGER NOT NULL
+);
+
+-- Assembled library payloads the pages read. Sync writes this; requests do not
+-- call Tautulli, Sonarr or Radarr.
+CREATE TABLE IF NOT EXISTS library_state (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    payloads   TEXT,
+    movies     TEXT,
+    series     TEXT,
+    synced_at  INTEGER,
+    full_at    INTEGER,
+    kind       TEXT,
+    calls      INTEGER,
+    duration   REAL,
+    error      TEXT,
+    failures   INTEGER NOT NULL DEFAULT 0,
+    next_at    INTEGER,
+    refresh_at INTEGER,
+    hourly_at  INTEGER,
+    library_at INTEGER,
+    daily_day  TEXT,
+    movie_count INTEGER,
+    movie_bytes INTEGER,
+    series_count INTEGER,
+    series_bytes INTEGER,
+    history_latest TEXT,
+    dirty      TEXT,
+    history_cursor INTEGER,
+    history_complete INTEGER,
+    history_max_id INTEGER,
+    history_source TEXT,
+    plex_source TEXT
+);
+
+CREATE TABLE IF NOT EXISTS plex_meta (
+    rating_key TEXT PRIMARY KEY,
+    stamp      TEXT,
+    thumb      TEXT,
+    json       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS plex_history (
+    row_id TEXT PRIMARY KEY,
+    ts     INTEGER NOT NULL,
+    json   TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS item_history (
+    rating_key TEXT PRIMARY KEY,
+    fetched_at INTEGER NOT NULL,
+    json       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS plex_history_ts ON plex_history(ts);
+
+-- One row per UTC day after hourly rows pass 30 days. The values are the
+-- last hourly snapshot of that day. Daily rows are kept indefinitely.
+CREATE TABLE IF NOT EXISTS library_daily (
+    day    INTEGER PRIMARY KEY,
+    ts     INTEGER NOT NULL,
+    used   INTEGER NOT NULL,
+    total  INTEGER NOT NULL,
+    movies INTEGER NOT NULL,
+    tv     INTEGER NOT NULL,
+    other  INTEGER NOT NULL
+);
 """
 
 # Before 1.1 only the top level was stored, in dir_sizes. Drop it and the old
@@ -69,6 +143,18 @@ class Store:
                 # 1.1 scans have no freeable figures: rescan soon after upgrading.
                 db.execute("ALTER TABLE dir_tree ADD COLUMN freeable INTEGER")
                 db.execute("DELETE FROM dir_scan")
+            state_cols = [r[1] for r in db.execute("PRAGMA table_info(library_state)")]
+            for name, decl in (
+                ("hourly_at", "INTEGER"), ("library_at", "INTEGER"), ("daily_day", "TEXT"),
+                ("movie_count", "INTEGER"), ("movie_bytes", "INTEGER"),
+                ("series_count", "INTEGER"), ("series_bytes", "INTEGER"),
+                ("history_latest", "TEXT"), ("dirty", "TEXT"),
+                ("history_cursor", "INTEGER"), ("history_complete", "INTEGER"),
+                ("history_max_id", "INTEGER"), ("history_source", "TEXT"),
+                ("plex_source", "TEXT"),
+            ):
+                if name not in state_cols:
+                    db.execute("ALTER TABLE library_state ADD COLUMN %s %s" % (name, decl))
 
     @contextmanager
     def _connect(self):
@@ -125,6 +211,225 @@ class Store:
         cutoff = int(time.time()) - retention_days * 86400
         with self._lock, self._connect() as db:
             return db.execute("DELETE FROM readings WHERE ts < ?", (cutoff,)).rowcount
+
+    def reading_at_or_before(self, ts: int) -> Optional[Dict]:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT ts, used, total FROM readings WHERE ts <= ? ORDER BY ts DESC LIMIT 1",
+                (int(ts),),
+            ).fetchone()
+        return {"ts": row[0], "used": row[1], "total": row[2]} if row else None
+
+    # -- library snapshots --------------------------------------------------
+
+    def add_library_hourly(self, ts: int, used: int, total: int,
+                           movies: int, tv: int, other: int) -> None:
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO library_hourly "
+                "(ts, used, total, movies, tv, other) VALUES (?, ?, ?, ?, ?, ?)",
+                (int(ts), int(used), int(total), int(movies), int(tv), int(other)),
+            )
+
+    def latest_library_hourly(self) -> Optional[Dict]:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT ts, used, total, movies, tv, other FROM library_hourly "
+                "ORDER BY ts DESC LIMIT 1"
+            ).fetchone()
+        return _library_row(row) if row else None
+
+    def library_hourly_since(self, since: int) -> List[Dict]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT ts, used, total, movies, tv, other FROM library_hourly "
+                "WHERE ts >= ? ORDER BY ts",
+                (int(since),),
+            ).fetchall()
+        return [_library_row(row) for row in rows]
+
+    def library_daily_since(self, since: int) -> List[Dict]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT ts, used, total, movies, tv, other, day FROM library_daily "
+                "WHERE day >= ? ORDER BY day",
+                (int(since),),
+            ).fetchall()
+        out = []
+        for row in rows:
+            item = _library_row(row)
+            item["day"] = row[6]
+            out.append(item)
+        return out
+
+    def first_library_ts(self) -> Optional[int]:
+        with self._connect() as db:
+            hourly = db.execute("SELECT MIN(ts) FROM library_hourly").fetchone()[0]
+            daily = db.execute("SELECT MIN(ts) FROM library_daily").fetchone()[0]
+        stamps = [int(value) for value in (hourly, daily) if value is not None]
+        return min(stamps) if stamps else None
+
+    def library_hourly_days_before(self, day_start: int) -> List[int]:
+        """UTC midnights that still have hourly rows and start before `day_start`."""
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT DISTINCT ts - (ts % 86400) FROM library_hourly "
+                "WHERE ts < ? ORDER BY 1",
+                (int(day_start),),
+            ).fetchall()
+        return [int(row[0]) for row in rows]
+
+    def rollup_library_day(self, day: int) -> Optional[Dict]:
+        """Replace one UTC day's hourly rows with that day's last snapshot."""
+        start = int(day)
+        end = start + 86400
+        with self._lock, self._connect() as db:
+            row = db.execute(
+                "SELECT ts, used, total, movies, tv, other FROM library_hourly "
+                "WHERE ts >= ? AND ts < ? ORDER BY ts DESC LIMIT 1",
+                (start, end),
+            ).fetchone()
+            if not row:
+                return None
+            db.execute(
+                "INSERT OR REPLACE INTO library_daily "
+                "(day, ts, used, total, movies, tv, other) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (start, row[0], row[1], row[2], row[3], row[4], row[5]),
+            )
+            db.execute("DELETE FROM library_hourly WHERE ts >= ? AND ts < ?", (start, end))
+        item = _library_row(row)
+        item["day"] = start
+        return item
+
+    # -- library sync cache -------------------------------------------------
+
+    def library_state(self) -> Optional[Dict]:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT payloads, movies, series, synced_at, full_at, kind, calls, "
+                "duration, error, failures, next_at, refresh_at, hourly_at, library_at, "
+                "daily_day, movie_count, movie_bytes, series_count, series_bytes, "
+                "history_latest, dirty, history_cursor, history_complete, "
+                "history_max_id, history_source, plex_source "
+                "FROM library_state WHERE id = 1"
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "payloads": json.loads(row[0]) if row[0] else None,
+            "movies": json.loads(row[1]) if row[1] else None,
+            "series": json.loads(row[2]) if row[2] else None,
+            "synced_at": row[3], "full_at": row[4], "kind": row[5],
+            "calls": row[6], "duration": row[7], "error": row[8],
+            "failures": row[9] or 0, "next_at": row[10], "refresh_at": row[11],
+            "hourly_at": row[12], "library_at": row[13], "daily_day": row[14],
+            "movie_count": row[15], "movie_bytes": row[16],
+            "series_count": row[17], "series_bytes": row[18],
+            "history_latest": row[19], "dirty": row[20],
+            "history_cursor": row[21], "history_complete": row[22],
+            "history_max_id": row[23], "history_source": row[24], "plex_source": row[25],
+        }
+
+    def save_library_state(self, **fields) -> None:
+        current = self.library_state() or {
+            "payloads": None, "movies": None, "series": None, "synced_at": None,
+            "full_at": None, "kind": None, "calls": None, "duration": None,
+            "error": None, "failures": 0, "next_at": None, "refresh_at": None,
+            "hourly_at": None, "library_at": None, "daily_day": None,
+            "movie_count": None, "movie_bytes": None, "series_count": None,
+            "series_bytes": None, "history_latest": None, "dirty": None,
+            "history_cursor": 0, "history_complete": 0,
+            "history_max_id": 0, "history_source": None, "plex_source": None,
+        }
+        current.update(fields)
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO library_state "
+                "(id, payloads, movies, series, synced_at, full_at, kind, calls, "
+                "duration, error, failures, next_at, refresh_at, hourly_at, library_at, "
+                "daily_day, movie_count, movie_bytes, series_count, series_bytes, "
+                "history_latest, dirty, history_cursor, history_complete, "
+                "history_max_id, history_source, plex_source) "
+                "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    json.dumps(current["payloads"]) if current["payloads"] is not None else None,
+                    json.dumps(current["movies"]) if current["movies"] is not None else None,
+                    json.dumps(current["series"]) if current["series"] is not None else None,
+                    current["synced_at"], current["full_at"], current["kind"],
+                    current["calls"], current["duration"], current["error"],
+                    int(current["failures"] or 0), current["next_at"], current["refresh_at"],
+                    current.get("hourly_at"), current.get("library_at"), current.get("daily_day"),
+                    current.get("movie_count"), current.get("movie_bytes"),
+                    current.get("series_count"), current.get("series_bytes"),
+                    current.get("history_latest"), current.get("dirty"),
+                    int(current.get("history_cursor") or 0),
+                    int(current.get("history_complete") or 0),
+                    int(current.get("history_max_id") or 0),
+                    current.get("history_source"), current.get("plex_source"),
+                ),
+            )
+
+    def plex_meta(self, rating_key: str) -> Optional[Dict]:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT stamp, thumb, json FROM plex_meta WHERE rating_key = ?",
+                (str(rating_key),),
+            ).fetchone()
+        if not row:
+            return None
+        return {"stamp": row[0], "thumb": row[1], "meta": json.loads(row[2])}
+
+    def save_plex_meta(self, rating_key: str, stamp: str, thumb: str, meta: Dict) -> None:
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO plex_meta (rating_key, stamp, thumb, json) "
+                "VALUES (?, ?, ?, ?)",
+                (str(rating_key), stamp or "", thumb or "", json.dumps(meta)),
+            )
+
+    def history_ids(self) -> set:
+        with self._connect() as db:
+            rows = db.execute("SELECT row_id FROM plex_history").fetchall()
+        return {row[0] for row in rows}
+
+    def history_rows(self) -> List[Dict]:
+        with self._connect() as db:
+            rows = db.execute("SELECT json FROM plex_history ORDER BY ts DESC").fetchall()
+        return [json.loads(row[0]) for row in rows]
+
+    def replace_history(self, rows: List[Dict]) -> None:
+        with self._lock, self._connect() as db:
+            db.execute("DELETE FROM plex_history")
+            db.executemany(
+                "INSERT OR REPLACE INTO plex_history (row_id, ts, json) VALUES (?, ?, ?)",
+                ((_history_id(row), int(row.get("date") or 0), json.dumps(row)) for row in rows),
+            )
+
+    def item_history(self, rating_key: str) -> Optional[Dict]:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT fetched_at, json FROM item_history WHERE rating_key = ?",
+                (str(rating_key),),
+            ).fetchone()
+        if not row:
+            return None
+        return {"fetched_at": row[0], "rows": json.loads(row[1])}
+
+    def save_item_history(self, rating_key: str, rows: List[Dict], fetched_at: Optional[int] = None) -> None:
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO item_history (rating_key, fetched_at, json) VALUES (?, ?, ?)",
+                (str(rating_key), int(fetched_at or time.time()), json.dumps(rows)),
+            )
+
+    def add_history(self, rows: List[Dict]) -> None:
+        if not rows:
+            return
+        with self._lock, self._connect() as db:
+            db.executemany(
+                "INSERT OR REPLACE INTO plex_history (row_id, ts, json) VALUES (?, ?, ?)",
+                ((_history_id(row), int(row.get("date") or 0), json.dumps(row)) for row in rows),
+            )
 
     # -- directory scans ----------------------------------------------------
 
@@ -208,3 +513,19 @@ class Store:
             "loose": max(node[0] - child_bytes, 0),
             "rest": {"count": count - len(rows), "bytes": child_bytes - shown},
         }
+
+
+def _history_id(row: Dict) -> str:
+    if row.get("id") not in (None, ""):
+        return "id:%s" % row["id"]
+    if row.get("row_id") not in (None, ""):
+        return "row:%s" % row["row_id"]
+    return "d:%s:%s:%s" % (row.get("date") or 0, row.get("rating_key") or "",
+                           row.get("user") or row.get("friendly_name") or "")
+
+
+def _library_row(row) -> Dict:
+    return {
+        "ts": int(row[0]), "used": int(row[1]), "total": int(row[2]),
+        "movies": int(row[3]), "tv": int(row[4]), "other": int(row[5]),
+    }

@@ -1,0 +1,98 @@
+{
+  "response": {
+    "result": "success",
+    "message": null,
+    "data": {
+      "recordsFiltered": 5,
+      "recordsTotal": 5,
+      "draw": 1,
+      "data": [
+        {
+          "row_id": 1,
+          "user_id": 11,
+          "username": "Nora",
+          "friendly_name": "Nora",
+          "thumb": "https://plex.example/avatar/nora",
+          "email": "",
+          "is_active": 1,
+          "is_admin": 1,
+          "is_home_user": 1,
+          "is_allow_sync": 0,
+          "is_restricted": 0,
+          "do_notify": 0,
+          "keep_history": 1,
+          "deleted_user": 0,
+          "last_seen": 1798311600
+        },
+        {
+          "row_id": 2,
+          "user_id": 12,
+          "username": "Theo",
+          "friendly_name": "Theo",
+          "thumb": "https://plex.example/avatar/theo",
+          "email": "",
+          "is_active": 1,
+          "is_admin": 0,
+          "is_home_user": 1,
+          "is_allow_sync": 0,
+          "is_restricted": 0,
+          "do_notify": 0,
+          "keep_history": 1,
+          "deleted_user": 0,
+          "last_seen": 1798225200
+        },
+        {
+          "row_id": 3,
+          "user_id": 13,
+          "username": "Priya",
+          "friendly_name": "Priya",
+          "thumb": "https://plex.example/avatar/priya",
+          "email": "",
+          "is_active": 1,
+          "is_admin": 0,
+          "is_home_user": 1,
+          "is_allow_sync": 0,
+          "is_restricted": 0,
+          "do_notify": 0,
+          "keep_history": 1,
+          "deleted_user": 0,
+          "last_seen": 1798138800
+        },
+        {
+          "row_id": 4,
+          "user_id": 14,
+          "username": "Sam",
+          "friendly_name": "Sam",
+          "thumb": "https://plex.example/avatar/sam",
+          "email": "",
+          "is_active": 1,
+          "is_admin": 0,
+          "is_home_user": 1,
+          "is_allow_sync": 0,
+          "is_restricted": 0,
+          "do_notify": 0,
+          "keep_history": 1,
+          "deleted_user": 0,
+          "last_seen": 1798052400
+        },
+        {
+          "row_id": 5,
+          "user_id": 15,
+          "username": "Wren",
+          "friendly_name": "Wren",
+          "thumb": "https://plex.example/avatar/wren",
+          "email": "",
+          "is_active": 0,
+          "is_admin": 0,
+          "is_home_user": 1,
+          "is_allow_sync": 0,
+          "is_restricted": 0,
+          "do_notify": 0,
+          "keep_history": 1,
+          "deleted_user": 0,
+          "last_seen": 1777662000
+        }
+      ]
+    }
+  }
+}

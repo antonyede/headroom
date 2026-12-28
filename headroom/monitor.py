@@ -9,9 +9,9 @@ import time
 from typing import Dict, Optional
 
 from .config import Config
-from . import transmission
+from . import library, snapshots, transmission
 from .diskusage import DEFAULT_JUNK, ScanError, scan
-from .quota import QuotaError, QuotaReading, read_quota
+from .quota import QuotaError, QuotaReading, read_usage
 from .storage import Store
 
 log = logging.getLogger("headroom.monitor")
@@ -40,7 +40,7 @@ class Monitor:
             now = int(time.time())
             self.last_poll = now
             try:
-                reading = read_quota(self.cfg.quota_command, self.cfg.filesystem)
+                reading = read_usage(self.cfg.quota_command, self.cfg.filesystem, self.cfg.scan_path)
             except QuotaError as exc:
                 if str(exc) != self.last_error:
                     log.error("Quota read failed: %s", exc)
@@ -65,6 +65,11 @@ class Monitor:
             if self.storage_error:
                 log.info("Quota storage recovered")
             self.storage_error = None
+            self._maybe_snapshot()
+
+    def _maybe_snapshot(self) -> None:
+        """Snapshots are written by the hourly library job."""
+        return
 
     def _poll_loop(self) -> None:
         last_prune = 0.0
@@ -162,6 +167,20 @@ class Monitor:
             self.scan_once()
             wait = self.cfg.scan_interval
 
+    def _library_loop(self) -> None:
+        # First hourly job shortly after start so the snapshot has a row.
+        if self._stop.wait(2):
+            return
+        while not self._stop.is_set():
+            try:
+                if library.daily_due(self.cfg, self.store):
+                    library.sync(self.cfg, self.store, full=True)
+                elif library.hourly_due(self.cfg, self.store):
+                    library.hourly(self.cfg, self.store)
+            except Exception as exc:
+                log.warning("Library job failed: %s", exc)
+            self._stop.wait(15)
+
     def rescan(self) -> bool:
         """Start a scan now in the background. False if one is running."""
         if not self._claim_scan():
@@ -173,6 +192,8 @@ class Monitor:
 
     def start(self) -> None:
         targets = [self._poll_loop]
+        if library.source_of(self.cfg) == "live":
+            targets.append(self._library_loop)
         if self.cfg.scan_enabled:
             targets.append(self._scan_loop)
         for target in targets:

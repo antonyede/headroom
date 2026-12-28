@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 import hmac
+import logging
+import threading
 import time
 from typing import Optional
 
-from flask import Flask, Response, jsonify, render_template, request
+import os
+import secrets
+
+from flask import Flask, Response, jsonify, request
 from werkzeug.security import check_password_hash
 
-from . import __version__
+from . import __version__, library
 from .config import Config
 from .monitor import Monitor
+from .redact import install as install_redaction
 from .storage import Store
+
+log = logging.getLogger("headroom.app")
 
 RANGES = {"24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "1y": 365 * 86400}
 
@@ -52,10 +60,12 @@ def level_for(percent: Optional[float], cfg: Config) -> str:
 def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
     app = Flask(__name__)
     app.config["JSON_SORT_KEYS"] = False
+    app.secret_key = _secret_key(cfg)
+    install_redaction(cfg.secrets())
 
     @app.before_request
     def require_auth():
-        if not cfg.auth_enabled or request.endpoint == "healthz":
+        if not cfg.auth_enabled or request.endpoint in ("healthz", "hook_sonarr", "hook_radarr", "hook_tautulli"):
             return None
         auth = request.authorization
         if (auth and auth.username is not None and auth.password is not None
@@ -71,10 +81,6 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
             resp.headers["Cache-Control"] = "no-store"
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         return resp
-
-    @app.route("/")
-    def index():
-        return render_template("index.html", version=__version__)
 
     @app.route("/api/status")
     def status():
@@ -164,5 +170,74 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
     def healthz():
         return jsonify({"ok": monitor.last_error is None, "version": __version__})
 
+    def _hook_token_ok():
+        expected = cfg.library_webhook_token or ""
+        if not expected:
+            return False
+        sent = (request.args.get("token") or request.headers.get("X-Headroom-Token")
+                or "")
+        auth = request.headers.get("Authorization") or ""
+        if auth.lower().startswith("bearer "):
+            sent = sent or auth.split(" ", 1)[1].strip()
+        return bool(sent) and hmac.compare_digest(sent, expected)
+
+    def _hook(source):
+        if not cfg.library_webhook_token:
+            return jsonify({"error": "webhook token is not configured"}), 404
+        if not _hook_token_ok():
+            return jsonify({"error": "bad webhook token"}), 403
+        library.mark_dirty(store, source)
+        threading.Thread(
+            target=_hook_job, args=(cfg, store, source),
+            name="hook-" + source, daemon=True,
+        ).start()
+        return jsonify({"ok": True, "source": source}), 202
+
+    def _hook_job(cfg, store, source):
+        try:
+            library.targeted(cfg, store, source)
+        except Exception:
+            log.exception("Webhook sync failed")
+
+    @app.route("/hooks/sonarr", methods=["POST"])
+    def hook_sonarr():
+        return _hook("sonarr")
+
+    @app.route("/hooks/radarr", methods=["POST"])
+    def hook_radarr():
+        return _hook("radarr")
+
+    @app.route("/hooks/tautulli", methods=["POST"])
+    def hook_tautulli():
+        return _hook("tautulli")
+
+    from .preview import bp as preview_bp, register_redirects
+    app.register_blueprint(preview_bp)
+    register_redirects(app)
+    app.config["HEADROOM_CFG"] = cfg
+    app.config["HEADROOM_STORE"] = store
+    app.config["HEADROOM_MONITOR"] = monitor
+
     app.wsgi_app = PrefixMiddleware(app.wsgi_app, cfg.base_url)
     return app
+
+
+def _secret_key(cfg: Config) -> str:
+    folder = cfg.data_dir
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "session.key")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            value = fh.read().strip()
+            if value:
+                return value
+    except OSError:
+        pass
+    value = secrets.token_hex(32)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(value)
+    except OSError:
+        pass
+    return value

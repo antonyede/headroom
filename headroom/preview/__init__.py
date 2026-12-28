@@ -1,0 +1,418 @@
+"""The Headroom library UI: fixtures for tests, live services when configured."""
+
+from __future__ import annotations
+
+import hmac
+import secrets
+
+from flask import (Blueprint, abort, current_app, jsonify, redirect, render_template,
+                   request, session, url_for)
+
+from .. import __version__, library, removal, snapshots
+from ..servarr import ServiceError
+from . import model
+
+bp = Blueprint("preview", __name__)
+
+STATES = ("ready", "loading", "empty", "error")
+PAGES = {
+    "overview": "preview/overview.html",
+    "reclaim": "preview/reclaim.html",
+    "oversized": "preview/oversized.html",
+    "storage": "preview/storage.html",
+}
+
+
+def _state():
+    value = (request.args.get("state") or "ready").strip().lower()
+    return value if value in STATES else "ready"
+
+
+def _cfg():
+    return current_app.config["HEADROOM_CFG"]
+
+
+def _store():
+    return current_app.config.get("HEADROOM_STORE")
+
+
+def _thresholds():
+    cfg = _cfg()
+    return {"warning": cfg.warning, "high": cfg.high, "critical": cfg.critical}
+
+
+def _level(percent):
+    from ..app import level_for
+    return level_for(percent, _cfg())
+
+
+def _poster_url(entry_id):
+    return url_for("preview.art", entry_id=entry_id)
+
+
+def csrf_token() -> str:
+    token = session.get("csrf")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session["csrf"] = token
+    return token
+
+
+def _check_csrf() -> bool:
+    sent = request.headers.get("X-CSRF-Token") or ""
+    if not sent and request.is_json:
+        sent = str((request.get_json(silent=True) or {}).get("csrf") or "")
+    expected = session.get("csrf") or ""
+    return bool(expected) and hmac.compare_digest(sent, expected)
+
+
+def _prepare():
+    cfg = _cfg()
+    try:
+        mode = library.activate(cfg, _store())
+        library.maybe_ui_refresh(cfg, _store())
+        return mode, None
+    except library.LibraryError as exc:
+        model.clear_runtime()
+        return library.source_of(cfg), str(exc)
+
+
+def _apply_keeps(entries):
+    stored = library.load_keeps(_cfg())
+    library.apply_keeps(entries, stored)
+    if library.source_of(_cfg()) == "fixture":
+        gone = removal.fixture_removed()
+        entries[:] = [entry for entry in entries if entry["id"] not in gone]
+        for entry in entries:
+            if entry.get("seasons"):
+                entry["seasons"] = [s for s in entry["seasons"] if s["id"] not in gone]
+
+
+def _live_storage(data):
+    store = _store()
+    if store is None or library.source_of(_cfg()) != "live":
+        return data
+    info = store.scan_info()
+    report = store.reclaim_report()
+    if info:
+        data["scan"] = {"ts": int(info["ts"]), "total": int(info["total"])}
+    if report:
+        data["report"] = report
+        junk = sum(int(item.get("bytes") or 0) for item in report.get("junk") or [])
+        data["summary"]["junk_bytes"] = junk
+    return data
+
+
+def _context(active):
+    mode, error = _prepare()
+    state = _state()
+    if error and state == "ready":
+        state = "error"
+    if state in ("loading", "error") and error:
+        data = {
+            "now": model.clock(),
+            "quota_raw": {"used": 0, "total": 0, "free": 0, "percent": 0.0,
+                          "change_24h": None, "change_7d": None, "ts": model.clock()},
+            "percent_raw": None,
+            "entries": [], "oversized": [],
+            "summary": model.build_summary([], [], empty=True) if mode == "fixture" else {
+                "suggested_bytes": 0, "suggested_count": 0, "never_bytes": 0,
+                "never_count": 0, "oversized_bytes": 0, "oversized_count": 0,
+                "categories": [], "junk_bytes": 0,
+            },
+            "tree": {"name": "Used", "bytes": 0, "total": 0, "free": 0, "children": []},
+            "report": model.build_report(empty=True) if mode == "fixture" else {
+                "leftovers": {"enabled": False, "error": None, "items": [], "torrents": 0},
+                "junk": [], "files": [], "duplicates": [],
+            },
+            "scan": {"ts": model.clock(), "total": 0},
+        }
+        # Quota can still be shown when the library services are down.
+        store = _store()
+        reading = store.latest_reading() if store is not None else None
+        if reading:
+            used, total = int(reading["used"]), int(reading["total"])
+            percent = used / total * 100 if total else 0.0
+            data["quota_raw"] = {
+                "used": used, "total": total, "free": max(total - used, 0),
+                "percent": round(percent, 1), "change_24h": None, "change_7d": None,
+                "ts": reading["ts"],
+            }
+            data["percent_raw"] = percent
+    else:
+        data = model.page_data(state if not error else "ready")
+        data = _live_storage(data)
+    links = model.link_settings(_cfg())
+    entries, oversized = model.decorate(
+        data["entries"], data["oversized"], links, _poster_url)
+    _apply_keeps(entries)
+    quota = dict(data["quota_raw"])
+    quota["level"] = _level(data["percent_raw"])
+    cfg = _cfg()
+    return {
+        "version": __version__,
+        "state": state,
+        "active": active,
+        "now": data["now"],
+        "quota": quota,
+        "thresholds": _thresholds(),
+        "entries": entries,
+        "oversized": oversized,
+        "summary": data["summary"],
+        "tree": data["tree"],
+        "report": data["report"],
+        "scan": data["scan"],
+        "source": mode,
+        "fixture_mode": mode == "fixture",
+        "service_error": error,
+        "can_delete": cfg.delete_allowed,
+        "csrf_token": csrf_token(),
+        "delete_tip": "" if cfg.delete_allowed else
+        "Set a password in config.ini before anything can be deleted.",
+        "sync": library.sync_status(cfg, _store()),
+    }
+
+
+@bp.route("/")
+def overview():
+    return render_template(PAGES["overview"], **_context("overview"))
+
+
+@bp.route("/reclaim")
+def reclaim():
+    return render_template(PAGES["reclaim"], **_context("reclaim"))
+
+
+@bp.route("/oversized")
+def oversized():
+    return render_template(PAGES["oversized"], **_context("oversized"))
+
+
+@bp.route("/storage")
+def storage():
+    return render_template(PAGES["storage"], **_context("storage"))
+
+
+@bp.route("/api/library/directories")
+def api_directories():
+    _prepare()
+    path = request.args.get("path", "")
+    if library.source_of(_cfg()) == "live":
+        return jsonify(_live_directories(path))
+    return jsonify(model.directories_payload(path))
+
+
+def _live_directories(path):
+    cfg = _cfg()
+    store = _store()
+    info = store.scan_info() if store is not None else None
+    listing = store.dir_listing(path.strip("/"), cfg.top_n) if info else None
+    if info and listing is None and path:
+        listing = store.dir_listing("", cfg.top_n)
+    if info:
+        info = dict(info)
+        info["listing"] = listing
+    monitor = current_app.config.get("HEADROOM_MONITOR")
+    return {
+        "scan": info,
+        "enabled": cfg.scan_enabled,
+        "scanning": bool(monitor and monitor.scanning),
+        "error": monitor.scan_error if monitor else None,
+        "interval": cfg.scan_interval,
+    }
+
+
+@bp.route("/api/library/item-history")
+def api_item_history():
+    if library.source_of(_cfg()) != "live":
+        return jsonify({"watchers": []})
+    item_id = str(request.args.get("id") or "")
+    _prepare()
+    library_view = model.build_library()
+    entry = next((row for row in library_view["entries"] if row["id"] == item_id), None)
+    show = entry.get("kind") == "show" if entry else False
+    if entry is None and item_id.startswith("season-"):
+        for row in library_view["entries"]:
+            if any(season.get("id") == item_id for season in row.get("seasons") or []):
+                entry = row
+                show = True
+                break
+    if entry is None:
+        return jsonify({"error": "Unknown title."}), 404
+    rating_key = str((entry.get("links_src") or {}).get("rating_key") or "")
+    if not rating_key:
+        return jsonify({"watchers": entry.get("watchers") or []})
+    try:
+        rows = library.load_item_history(_cfg(), _store(), rating_key, show=show)
+    except ServiceError as exc:
+        return jsonify({"error": str(exc)}), 502
+    inactive = model._inactive_names()
+    watchers = model._watchers(rows, inactive, "show" if show else "movie")
+    return jsonify({"watchers": watchers})
+
+
+@bp.route("/api/library/history")
+def api_history():
+    rng = request.args.get("range", "90d")
+    if library.source_of(_cfg()) == "fixture":
+        _mode, error = _prepare()
+        if error:
+            return jsonify({"error": error}), 502
+        return jsonify(model.history_payload(rng))
+    store = _store()
+    if store is None:
+        return jsonify({"error": "No snapshot store is configured."}), 502
+    return jsonify(snapshots.chart_payload(_cfg(), store, rng))
+
+
+@bp.route("/api/plan")
+def api_plan():
+    _mode, error = _prepare()
+    if error:
+        return jsonify({"error": error}), 502
+    target, exclude, keep_ids, err = model.parse_plan_args(
+        request.args.get("target_gb"), request.args.get("exclude"),
+        request.args.get("keep"), "keep" in request.args)
+    if err:
+        return jsonify({"error": err}), 400
+    entries = model.build_library()["entries"]
+    _apply_keeps(entries)
+    return jsonify(model.plan(target, exclude, entries=entries, keep_ids=keep_ids))
+
+
+@bp.route("/api/library/refresh", methods=["POST"])
+def api_refresh():
+    if not _check_csrf():
+        return jsonify({"error": "missing CSRF token"}), 400
+    if library.source_of(_cfg()) != "live":
+        return jsonify({"error": "Sample data does not refresh from services."}), 409
+    try:
+        return jsonify(library.request_refresh(_cfg(), _store())), 202
+    except library.LibraryError as exc:
+        status = 429 if "once a minute" in str(exc) else 409
+        return jsonify({"error": str(exc)}), status
+
+
+@bp.route("/api/keep", methods=["POST"])
+def api_keep():
+    if not _check_csrf():
+        return jsonify({"error": "missing CSRF token"}), 400
+    body = request.get_json(silent=True) or {}
+    item_id = str(body.get("id") or "")
+    if not item_id:
+        return jsonify({"error": "id is required"}), 400
+    _prepare()
+    entries = model.build_library()["entries"]
+    _apply_keeps(entries)
+    kept = [entry["id"] for entry in entries if entry.get("kept")]
+    if body.get("kept"):
+        if item_id not in kept:
+            kept.append(item_id)
+    else:
+        kept = [item for item in kept if item != item_id]
+    library.save_keeps(_cfg(), kept)
+    return jsonify({"ok": True, "kept": kept})
+
+
+def _require_delete():
+    cfg = _cfg()
+    if not cfg.delete_allowed:
+        return jsonify({"error": "Deletion is disabled until a password is set."}), 403
+    if not _check_csrf():
+        return jsonify({"error": "missing CSRF token"}), 400
+    return None
+
+
+@bp.route("/api/remove/plan", methods=["POST"])
+def api_remove_plan():
+    denied = _require_delete()
+    if denied:
+        return denied
+    _mode, error = _prepare()
+    if error:
+        return jsonify({"error": error}), 502
+    try:
+        selection = removal.normalise_selection((request.get_json(silent=True) or {}).get("items"))
+        entries = model.build_library()["entries"]
+        _apply_keeps(entries)
+        # plan() rebuilds the library; kept flags from the file must already be saved.
+        planned = removal.plan(_cfg(), selection, _store())
+    except removal.RemovalError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+    except library.LibraryError as exc:
+        return jsonify({"error": str(exc)}), 502
+    return jsonify(planned)
+
+
+@bp.route("/api/remove", methods=["POST"])
+def api_remove():
+    denied = _require_delete()
+    if denied:
+        return denied
+    _mode, error = _prepare()
+    if error:
+        return jsonify({"error": error}), 502
+    try:
+        selection = removal.normalise_selection((request.get_json(silent=True) or {}).get("items"))
+        result = removal.execute(_cfg(), selection, _store())
+    except removal.RemovalError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+    except library.LibraryError as exc:
+        return jsonify({"error": str(exc)}), 502
+    except ServiceError as exc:
+        return jsonify({"error": str(exc)}), 502
+    return jsonify(result)
+
+
+@bp.route("/art/<entry_id>")
+def art(entry_id):
+    mode, error = _prepare()
+    if mode == "live" and not error:
+        try:
+            cached = library.poster_bytes(_cfg(), _store(), entry_id)
+        except ServiceError:
+            cached = None
+        if cached:
+            body, content_type = cached
+            return body, 200, {
+                "Content-Type": content_type,
+                "Cache-Control": "private, max-age=604800",
+            }
+    spec = model.art_spec(entry_id)
+    if spec is None:
+        abort(404)
+    return render_template("preview/poster.svg", **spec), 200, {
+        "Content-Type": "image/svg+xml",
+    }
+
+
+@bp.app_template_filter("size")
+def size_filter(value):
+    return model.format_size(value)
+
+
+@bp.app_template_filter("ago")
+def ago_filter(value):
+    return model.format_ago(value)
+
+
+@bp.app_template_filter("day")
+def day_filter(value):
+    return model.format_day(value)
+
+
+def register_redirects(app):
+    @app.route("/preview")
+    @app.route("/preview/")
+    @app.route("/preview/<path:rest>")
+    def preview_redirect(rest=""):
+        target = "/" + rest if rest else "/"
+        mapping = {
+            "/api/directories": "/api/library/directories",
+            "/api/history": "/api/library/history",
+        }
+        target = mapping.get(target, target)
+        query = request.query_string.decode("ascii")
+        if query:
+            target += "?" + query
+        return redirect((request.script_root or "") + target, code=302)
