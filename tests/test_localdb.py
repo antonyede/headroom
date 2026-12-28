@@ -1,14 +1,15 @@
 import os
 import sqlite3
 import time
+from urllib.parse import parse_qs
 
 import pytest
 
 from headroom import library, localdb
 from headroom.storage import Store
 from test_backend import (
-    FAKE_QUOTA, RADARR_KEY, SONARR_KEY, TAUTULLI_KEY, FakeServices, _auth_client,
-    live_env,
+    FAKE_QUOTA, RADARR_KEY, SONARR_KEY, TAUTULLI_KEY, FakeResponse, FakeServices,
+    _auth_client, _ok, live_env,
 )
 
 
@@ -163,3 +164,73 @@ def test_local_databases_avoid_history_and_metadata_calls(live_env, tmp_path, mo
     assert time.time() - before < 30
     # The source files stay unchanged.
     assert os.path.getsize(tautulli) > 0
+
+
+def _plex_agent_db(path):
+    db = sqlite3.connect(path)
+    db.executescript("""
+        CREATE TABLE metadata_items (
+            id INTEGER PRIMARY KEY, metadata_type INTEGER, parent_id INTEGER,
+            title TEXT, year INTEGER, added_at INTEGER, guid TEXT
+        );
+        CREATE TABLE media_items (id INTEGER PRIMARY KEY, metadata_item_id INTEGER);
+        CREATE TABLE media_parts (
+            id INTEGER PRIMARY KEY, media_item_id INTEGER, file TEXT, size INTEGER
+        );
+        CREATE TABLE guids (
+            id INTEGER PRIMARY KEY, metadata_item_id INTEGER, guid TEXT
+        );
+        INSERT INTO metadata_items VALUES
+            (501, 1, NULL, 'Lantern Cut', 1999, 1700000000, 'plex://movie/abc'),
+            (601, 2, NULL, 'Notes Cut', 1998, 1700000000, 'plex://show/def'),
+            (701, 4, 601, 'Episode', 1998, 1700000000, '');
+        INSERT INTO media_items VALUES (11, 501), (21, 701);
+        INSERT INTO media_parts VALUES
+            (1, 11, '/plex/movies/Paper Lantern (2019)/paper-lantern.mkv', 8000),
+            (2, 21, '/plex/tv/Harbour Notes/Season 1/e1.mkv', 4000);
+        INSERT INTO guids VALUES
+            (1, 501, 'com.plexapp.agents.themoviedb://4242?lang=en'),
+            (2, 601, 'com.plexapp.agents.thetvdb://9001?lang=en');
+    """)
+    db.commit()
+    db.close()
+
+
+def test_plex_agent_guids_and_paths_match_without_metadata(live_env, tmp_path, monkeypatch):
+    cfg, store, mon, fake, _conf = live_env
+    plex = str(tmp_path / "plex.db")
+    _plex_agent_db(plex)
+    cfg.plex_db_path = plex
+    cfg.library_path_map = [("/plex/movies", "/data/movies"), ("/plex/tv", "/data/tv")]
+
+    class Mismatch(FakeServices):
+        def _tautulli(self, parts):
+            query = parse_qs(parts.query)
+            cmd = query.get("cmd", [""])[0]
+            if cmd == "get_library_media_info" and query.get("section_id") == ["1"]:
+                rows = [{"rating_key": "501", "title": "Lantern Cut", "year": "1999",
+                         "added_at": "1700000000", "thumb": "/library/metadata/501/thumb/1"}]
+                return FakeResponse(_ok({"data": rows, "recordsFiltered": 1}))
+            if cmd == "get_library_media_info" and query.get("section_id") == ["2"]:
+                rows = [{"rating_key": "601", "title": "Notes Cut", "year": "1998",
+                         "added_at": "1700000000", "thumb": "/library/metadata/601/thumb/1"}]
+                return FakeResponse(_ok({"data": rows, "recordsFiltered": 1}))
+            if cmd == "get_metadata":
+                raise AssertionError("guid and path matching should not need metadata")
+            return super()._tautulli(parts)
+
+    mismatch = Mismatch()
+    monkeypatch.setattr("urllib.request.urlopen", mismatch.urlopen)
+    assert library.sync(cfg, store, full=True)["ok"]
+    assert not any("cmd=get_metadata" in call["url"] for call in mismatch.calls)
+    movies = store.library_state()["movies"]
+    series = store.library_state()["series"]
+    assert movies[0]["_plex_key"] == "501"
+    assert series[0]["_plex_key"] == "601"
+    assert movies[0]["_thumb"]
+    client = _auth_client(cfg, store, mon)
+    page = client.get("/headroom/reclaim")
+    body = page.data.decode("utf-8")
+    assert "Paper Lantern" in body
+    assert "Harbour Notes" in body
+    assert "Lantern Cut" not in body

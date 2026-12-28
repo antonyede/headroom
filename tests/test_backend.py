@@ -194,13 +194,15 @@ class FakeServices:
                 "media_info": [{"parts": [{"file": "/data/tv/Harbour Notes/Season 1/e1.mkv"}]}],
             }))
         if cmd == "pms_image_proxy":
-            return FakeResponse(b"poster-bytes", content_type="image/jpeg")
+            return FakeResponse(b"\xff\xd8poster-bytes", content_type="image/jpeg")
         raise AssertionError("unexpected tautulli cmd " + cmd)
 
     def _sonarr(self, method, parts, body):
         path = parts.path
         if method == "GET" and path.endswith("/api/v3/series"):
             return FakeResponse([self.series])
+        if method == "GET" and "/api/v3/mediacover/" in path:
+            return FakeResponse(b"\xff\xd8sonarr-cover", content_type="image/jpeg")
         if method == "GET" and path.endswith("/api/v3/series/21"):
             return FakeResponse(self.series)
         if method == "GET" and path.endswith("/api/v3/episodefile"):
@@ -221,6 +223,8 @@ class FakeServices:
         path = parts.path
         if method == "GET" and path.endswith("/api/v3/movie"):
             return FakeResponse([MOVIE])
+        if method == "GET" and "/api/v3/mediacover/" in path:
+            return FakeResponse(b"\xff\xd8radarr-cover", content_type="image/jpeg")
         if method == "GET" and path.endswith("/api/v3/moviefile"):
             return FakeResponse([MOVIE["movieFile"]])
         if method == "DELETE" and path.endswith("/api/v3/movie/11"):
@@ -314,6 +318,12 @@ def _csrf(client):
     return body[start:body.index('"', start)]
 
 
+def test_agent_guids_normalise_to_manager_ids():
+    assert match.parse_guid("com.plexapp.agents.themoviedb://4242?lang=en") == ("tmdb", "4242")
+    assert match.parse_guid("com.plexapp.agents.thetvdb://9001?lang=en") == ("tvdb", "9001")
+    assert match.parse_guid("imdb://4242") == ("imdb", "tt4242")
+
+
 def test_guid_match_beats_path_and_path_is_the_fallback():
     movies = [MOVIE]
     meta = {"guids": ["tmdb://4242"], "media_info": [{"parts": [{"file": "/elsewhere/x.mkv"}]}]}
@@ -358,13 +368,13 @@ def test_live_library_matches_and_ranks(live_env):
     assert any(call["headers"].get("x-api-key") == SONARR_KEY for call in fake.calls)
     art = client.get("/headroom/art/movie-11")
     assert art.status_code == 200
-    assert art.data == b"poster-bytes"
+    assert art.data == b"\xff\xd8poster-bytes"
     assert "max-age=604800" in art.headers.get("Cache-Control", "")
     assert TAUTULLI_KEY not in art.data.decode("latin1")
     posters = [call for call in fake.calls if "pms_image_proxy" in call["url"]]
     assert len(posters) == 1
     again = client.get("/headroom/art/movie-11")
-    assert again.data == b"poster-bytes"
+    assert again.data == b"\xff\xd8poster-bytes"
     assert len([call for call in fake.calls if "pms_image_proxy" in call["url"]]) == 1
 
 
@@ -903,6 +913,126 @@ def test_metadata_budget_spreads_unmatched_lookups(live_env, monkeypatch):
     assert hourly["ok"]
     meta = [call for call in fake.calls if "get_metadata" in call["url"]]
     assert len(meta) == 1
+
+
+class CoverOnly(FakeServices):
+    def __init__(self):
+        super().__init__()
+        self.movie = dict(MOVIE, id=12, title="Copper Kite", year=2020, tmdbId=5252,
+                          path="/data/movies/Copper Kite (2020)",
+                          movieFile=dict(MOVIE["movieFile"], path="/data/movies/Copper Kite (2020)/kite.mkv"))
+        self.movie["images"] = [{
+            "coverType": "poster",
+            "url": "/MediaCover/12/poster.jpg",
+            "remoteUrl": "https://image.example/poster.jpg",
+        }]
+        self.series = json.loads(json.dumps(SERIES))
+        self.series["seasons"][0]["images"] = [{
+            "coverType": "poster",
+            "url": "/MediaCover/21/season-1-poster.jpg",
+            "remoteUrl": "https://image.example/season.jpg",
+        }]
+        self.fail_cover = False
+        self.fail_proxy = False
+
+    def urlopen(self, req, timeout=30):
+        url = req.full_url if hasattr(req, "full_url") else req.get_full_url()
+        if url.startswith("https://image.example/"):
+            self.calls.append({"url": url, "method": "GET", "headers": {}, "body": None})
+            return FakeResponse(b"\xff\xd8remote-cover", content_type="image/jpeg")
+        return super().urlopen(req, timeout)
+
+    def _radarr(self, method, parts):
+        if method == "GET" and parts.path.endswith("/api/v3/movie"):
+            return FakeResponse([MOVIE, self.movie])
+        if method == "GET" and "/api/v3/mediacover/" in parts.path:
+            if self.fail_cover:
+                return FakeResponse({"message": "missing"}, status=404)
+            assert parts.path.endswith("/poster-500.jpg") or "season-" in parts.path or parts.path.endswith("/poster.jpg")
+            return FakeResponse(b"\xff\xd8radarr-cover", content_type="image/jpeg")
+        return super()._radarr(method, parts)
+
+    def _sonarr(self, method, parts, body):
+        if method == "GET" and parts.path.endswith("/api/v3/series"):
+            return FakeResponse([self.series])
+        if method == "GET" and "/api/v3/mediacover/" in parts.path and self.fail_cover:
+            return FakeResponse({"message": "missing"}, status=404)
+        return super()._sonarr(method, parts, body)
+
+    def _tautulli(self, parts):
+        query = parse_qs(parts.query)
+        cmd = query.get("cmd", [""])[0]
+        if cmd == "get_library_media_info" and query.get("section_id") == ["1"]:
+            rows = [{"rating_key": "501", "title": "Paper Lantern", "year": "2019",
+                     "added_at": "1700000000", "thumb": "",
+                     "last_played": 1700001000, "play_count": 1}]
+            return FakeResponse(_ok({"data": rows, "recordsFiltered": 1}))
+        if cmd == "pms_image_proxy" and self.fail_proxy:
+            return FakeResponse({"message": "missing"}, status=404)
+        return super()._tautulli(parts)
+
+
+def test_poster_falls_back_to_the_manager_cover(live_env, monkeypatch):
+    cfg, store, mon, _fake, _conf = live_env
+    fake = CoverOnly()
+    monkeypatch.setattr("urllib.request.urlopen", fake.urlopen)
+    assert library.sync(cfg, store, full=True)["ok"]
+    assert not any("/mediacover/" in call["url"] for call in fake.calls)
+    client = _auth_client(cfg, store, mon)
+    art = client.get("/headroom/art/movie-12")
+    assert art.status_code == 200
+    assert art.data == b"\xff\xd8radarr-cover"
+    assert RADARR_KEY not in art.data.decode("latin1")
+    covers = [call for call in fake.calls if "/mediacover/" in call["url"]]
+    assert len(covers) == 1
+    assert covers[0]["headers"].get("x-api-key") == RADARR_KEY
+    again = client.get("/headroom/art/movie-12")
+    assert again.data == b"\xff\xd8radarr-cover"
+    assert len([call for call in fake.calls if "/mediacover/" in call["url"]]) == 1
+
+
+def test_poster_uses_remote_url_after_local_covers_fail(live_env, monkeypatch):
+    cfg, store, mon, _fake, _conf = live_env
+    fake = CoverOnly()
+    fake.fail_cover = True
+    monkeypatch.setattr("urllib.request.urlopen", fake.urlopen)
+    assert library.sync(cfg, store, full=True)["ok"]
+    client = _auth_client(cfg, store, mon)
+    art = client.get("/headroom/art/movie-12")
+    assert art.data == b"\xff\xd8remote-cover"
+    assert any(call["url"] == "https://image.example/poster.jpg" for call in fake.calls)
+
+
+def test_missing_poster_is_not_refetched_for_a_day(live_env, monkeypatch):
+    cfg, store, mon, _fake, _conf = live_env
+    fake = CoverOnly()
+    fake.fail_cover = True
+    fake.movie["images"] = []
+    monkeypatch.setattr("urllib.request.urlopen", fake.urlopen)
+    assert library.sync(cfg, store, full=True)["ok"]
+    client = _auth_client(cfg, store, mon)
+    first = client.get("/headroom/art/movie-12")
+    assert first.status_code == 200
+    assert first.headers.get("Content-Type", "").startswith("image/svg")
+    misses = [call for call in fake.calls if "/mediacover/" in call["url"]]
+    assert misses
+    fake.calls.clear()
+    second = client.get("/headroom/art/movie-12")
+    assert second.status_code == 200
+    assert not any("/mediacover/" in call["url"] for call in fake.calls)
+
+
+def test_season_poster_uses_the_season_cover(live_env, monkeypatch):
+    cfg, store, mon, _fake, _conf = live_env
+    fake = CoverOnly()
+    monkeypatch.setattr("urllib.request.urlopen", fake.urlopen)
+    assert library.sync(cfg, store, full=True)["ok"]
+    client = _auth_client(cfg, store, mon)
+    art = client.get("/headroom/art/season-21-1")
+    assert art.data == b"\xff\xd8sonarr-cover"
+    covers = [call["url"] for call in fake.calls if "/mediacover/" in call["url"]]
+    assert covers and "season-1-poster.jpg" in covers[0]
+    assert SONARR_KEY not in art.data.decode("latin1")
 
 
 def test_hourly_survives_a_missing_quota_command(live_env):

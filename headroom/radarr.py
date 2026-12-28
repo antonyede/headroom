@@ -14,6 +14,9 @@ class Radarr(ArrClient):
     def movies(self) -> List[Dict]:
         return list(self.get("/api/v3/movie") or [])
 
+    def poster(self, movie_id: int, filename: str = "poster-500.jpg") -> tuple:
+        return self.get_bytes("/api/v3/mediacover/%d/%s" % (int(movie_id), filename))
+
     def movie_files(self) -> List[Dict]:
         return list(self.get("/api/v3/moviefile") or [])
 

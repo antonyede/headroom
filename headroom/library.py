@@ -12,6 +12,7 @@ import logging
 import os
 import threading
 import time
+import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import localdb, match, servarr, transmission
@@ -220,6 +221,15 @@ def _marks(movies: List[Dict], series: List[Dict], store) -> Dict[str, Any]:
     }
 
 
+def _same_matches(before: List[Dict], after: List[Dict]) -> bool:
+    def marks(rows):
+        return sorted(
+            (int(row["id"]), str(row.get("_thumb") or ""), str(row.get("_plex_key") or ""))
+            for row in rows
+        )
+    return marks(before) == marks(after)
+
+
 def _unchanged(state: Dict, movies: List[Dict], series: List[Dict], latest: str) -> bool:
     marks = _marks(movies, series, None)
     return (
@@ -257,6 +267,9 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
         shows_media = _payload_rows(payloads, "get_library_media_info_shows.json")
         meta_before = servarr.call_count()
         if movies_media or shows_media:
+            movies_media, shows_media, plex_source, plex_items = _enrich_from_plex(
+                cfg, movies_media, shows_media)
+            store.save_library_state(plex_source=plex_source)
             payloads, movies, series = _assemble(
                 cfg, store, tautulli, movies, series, movies_media, shows_media,
                 _payload_rows(payloads, "get_users_table.json"),
@@ -264,6 +277,7 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
                 history_done,
                 (payloads or {}).get("torrents.json"),
                 (payloads or {}).get("_torrents"),
+                plex_items,
             )
             state["payloads"] = payloads
         elif page and payloads and payloads.get("get_history.json"):
@@ -277,6 +291,8 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
         unchanged = (
             bool(state.get("movies") is not None)
             and _unchanged(state, movies, series, latest)
+            and _same_matches(state.get("movies") or [], movies)
+            and _same_matches(state.get("series") or [], series)
             and not page
             and meta_calls == 0
         )
@@ -441,12 +457,12 @@ def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], L
             shows_media.extend(tautulli.library_media(section))
 
     users = _load_users(cfg, tautulli)
-    movies_media, shows_media, plex_source = _enrich_from_plex(cfg, movies_media, shows_media)
+    movies_media, shows_media, plex_source, plex_items = _enrich_from_plex(cfg, movies_media, shows_media)
     _fresh, history_done = _pull_history(cfg, store, tautulli, incremental_only=bool((store.library_state() or {}).get("history_complete")))
     store.save_library_state(plex_source=plex_source)
     torrents, torrent_rows = _torrent_flags(cfg, movies, series)
     return _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
-                     users, libraries, history_done, torrents, torrent_rows)
+                     users, libraries, history_done, torrents, torrent_rows, plex_items)
 
 
 def _payload_rows(payloads, name: str) -> List[Dict]:
@@ -459,7 +475,8 @@ def _payload_rows(payloads, name: str) -> List[Dict]:
 
 
 def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
-              users, libraries, history_done, torrents=None, torrent_rows=None):
+              users, libraries, history_done, torrents=None, torrent_rows=None,
+              plex_items=None):
     mappings = cfg.library_path_map
     history = store.history_rows()
     budget = {"left": cfg.library_metadata_budget}
@@ -476,7 +493,7 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
             continue
         plex_for_movie[int(hit["id"])] = row
         hit["_plex_key"] = str(row.get("rating_key") or "")
-        hit["_thumb"] = thumb
+        hit["_thumb"] = thumb or _plex_thumb(row)
 
     plex_for_show = {}
     for row in shows_media:
@@ -486,7 +503,10 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
             continue
         plex_for_show[int(hit["id"])] = row
         hit["_plex_key"] = str(row.get("rating_key") or "")
-        hit["_thumb"] = thumb
+        hit["_thumb"] = thumb or _plex_thumb(row)
+
+    _attach_plex_items(plex_items, movies, series, movie_by_id, movie_by_path,
+                       show_by_id, show_by_path, mappings, plex_for_movie, plex_for_show)
 
     movie_title = {}
     for movie in movies:
@@ -567,29 +587,87 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
     return payloads, movies, series
 
 
+def _plex_thumb(row: Dict) -> str:
+    thumb = str(row.get("thumb") or "")
+    if thumb:
+        return thumb
+    key = str(row.get("rating_key") or "")
+    if key:
+        return "/library/metadata/%s/thumb" % key
+    return ""
+
+
+def _guid_hit(row: Dict, by_id: Dict) -> Optional[Dict]:
+    meta = {"guids": list(row.get("guids") or []), "guid": row.get("guid") or ""}
+    for guid_kind, ident in match.guids_from_metadata(meta).items():
+        hit = by_id.get((guid_kind, ident))
+        if hit is not None:
+            return hit
+    return None
+
+
+def _path_hit(row: Dict, kind: str, by_path: Dict, mappings) -> Optional[Dict]:
+    paths = _row_paths(row)
+    if kind == "movie":
+        return match.match_movie_path(paths, by_path, mappings)
+    return match.match_show_path(paths, by_path, mappings)
+
+
+def _attach_plex_items(plex_items, movies, series, movie_by_id, movie_by_path,
+                       show_by_id, show_by_path, mappings, plex_for_movie, plex_for_show):
+    """Match Plex database rows that Tautulli did not already attach."""
+    if not plex_items:
+        return
+    taken_movies = set(plex_for_movie)
+    taken_shows = set(plex_for_show)
+    for item in plex_items.values():
+        kind_id = item.get("metadata_type")
+        if kind_id in (1, "1", "movie"):
+            kind, by_id, by_path, taken, bucket, managers = (
+                "movie", movie_by_id, movie_by_path, taken_movies, plex_for_movie, movies)
+        elif kind_id in (2, "2", "show"):
+            kind, by_id, by_path, taken, bucket, managers = (
+                "show", show_by_id, show_by_path, taken_shows, plex_for_show, series)
+        else:
+            continue
+        row = {
+            "rating_key": item.get("rating_key"),
+            "title": item.get("title"),
+            "year": item.get("year"),
+            "guids": item.get("guids") or [],
+            "guid": item.get("guid") or "",
+            "files": item.get("files") or [],
+            "file": (item.get("files") or [""])[0],
+            "thumb": "",
+        }
+        hit = _guid_hit(row, by_id) or _path_hit(row, kind, by_path, mappings)
+        if hit is None or int(hit["id"]) in taken:
+            continue
+        manager = next((entry for entry in managers if int(entry["id"]) == int(hit["id"])), None)
+        if manager is None:
+            continue
+        taken.add(int(hit["id"]))
+        bucket[int(hit["id"])] = row
+        manager["_plex_key"] = str(item.get("rating_key") or "")
+        manager["_thumb"] = _plex_thumb(row)
+
+
 def _match_row(store, tautulli, row, kind, items, by_id, by_path, mappings, budget, cfg):
     key = str(row.get("rating_key") or "")
     stamp = str(row.get("updated_at") or row.get("added_at") or "")
     cached = store.plex_meta(key) if key else None
-    title_hit, ambiguous = match.match_title_year(row.get("title") or "", row.get("year"), items)
-    paths = _row_paths(row)
     cached_meta = cached.get("meta") if cached else None
+    paths = _row_paths(row)
     if cached_meta and not cached_meta.get("missing"):
         paths = paths or match.metadata_paths(cached_meta)
-    path_hit = (match.match_movie_path(paths, by_path, mappings) if kind == "movie"
-                else match.match_show_path(paths, by_path, mappings))
-    hit = title_hit or path_hit
+    work = dict(row)
+    work["files"] = paths
+    guid_hit = _guid_hit(work, by_id)
+    path_hit = _path_hit(work, kind, by_path, mappings)
+    title_hit, ambiguous = match.match_title_year(row.get("title") or "", row.get("year"), items)
+    hit = guid_hit or path_hit or (title_hit if not ambiguous else None)
     meta = cached_meta if cached_meta and not cached_meta.get("missing") else None
-    if row.get("guids"):
-        meta = dict(meta or {})
-        meta["guids"] = list(row.get("guids") or [])
-        for guid_kind, ident in match.guids_from_metadata(meta).items():
-            guid_hit = by_id.get((guid_kind, ident))
-            if guid_hit is not None:
-                hit = guid_hit
-                ambiguous = False
-                break
-    need_meta = hit is None or ambiguous
+    need_meta = hit is None
     if need_meta and key and _metadata_due(cached, cfg):
         if budget["left"] > 0:
             budget["left"] -= 1
@@ -601,19 +679,15 @@ def _match_row(store, tautulli, row, kind, items, by_id, by_path, mappings, budg
             else:
                 meta = fetched
                 store.save_plex_meta(key, stamp, fetched.get("thumb") or row.get("thumb") or "", fetched)
-                paths = paths or match.metadata_paths(fetched)
-                path_hit = path_hit or (match.match_movie_path(paths, by_path, mappings) if kind == "movie"
-                                        else match.match_show_path(paths, by_path, mappings))
-    guid_hit = None
-    if meta:
-        for guid_kind, ident in match.guids_from_metadata(meta).items():
-            guid_hit = by_id.get((guid_kind, ident))
-            if guid_hit is not None:
-                break
-    if guid_hit is not None and (hit is None or ambiguous or (path_hit is not None and path_hit is not guid_hit)):
-        hit = guid_hit
-    elif hit is None:
-        hit = path_hit or guid_hit
+                fetched_row = dict(work)
+                fetched_row["guids"] = list(fetched.get("guids") or [])
+                fetched_row["guid"] = fetched.get("guid") or ""
+                fetched_row["files"] = paths or match.metadata_paths(fetched)
+                guid_hit = guid_hit or _guid_hit(fetched_row, by_id)
+                path_hit = path_hit or _path_hit(fetched_row, kind, by_path, mappings)
+                hit = guid_hit or path_hit or title_hit
+    if hit is None:
+        hit = guid_hit or path_hit or title_hit
     thumb = ""
     if meta:
         thumb = meta.get("thumb") or ""
@@ -720,15 +794,15 @@ def _load_users(cfg, tautulli) -> List[Dict]:
 def _enrich_from_plex(cfg, movies_media, shows_media):
     path = localdb.detect_plex(cfg.plex_db_path)
     if not path:
-        return movies_media, shows_media, "Tautulli media rows"
+        return movies_media, shows_media, "Tautulli media rows", {}
     try:
         items = localdb.read_plex_items(path)
     except localdb.LocalDbError as exc:
         log.warning("Plex database unavailable, matching by title and year: %s", exc)
-        return movies_media, shows_media, "title and year"
+        return movies_media, shows_media, "title and year", {}
     movies_media = [localdb.enrich_media_row(row, items) for row in movies_media]
     shows_media = [localdb.enrich_media_row(row, items) for row in shows_media]
-    return movies_media, shows_media, "Plex database"
+    return movies_media, shows_media, "Plex database", items
 
 
 def load_item_history(cfg, store, rating_key: str, show: bool = False) -> List[Dict]:
@@ -849,13 +923,18 @@ def _paths_hit(paths: List[str], torrents: List[Dict]) -> bool:
     return False
 
 
+POSTER_MISS_SECONDS = 86400
+POSTER_MAX_BYTES = 8 * 1024 * 1024
+
+
 def poster_bytes(cfg: Config, store, entry_id: str) -> Optional[Tuple[bytes, str]]:
-    """Return a cached poster, fetching Tautulli only on a cache miss."""
+    """Return a poster, trying Plex, then the manager cover, then a remote URL."""
     folder = os.path.join(cfg.data_dir, "posters")
     os.makedirs(folder, exist_ok=True)
     safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in entry_id)
     body_path = os.path.join(folder, safe + ".img")
     type_path = os.path.join(folder, safe + ".type")
+    miss_path = os.path.join(folder, safe + ".miss")
     if os.path.isfile(body_path):
         with open(body_path, "rb") as fh:
             body = fh.read()
@@ -864,21 +943,153 @@ def poster_bytes(cfg: Config, store, entry_id: str) -> Optional[Tuple[bytes, str
             with open(type_path, encoding="utf-8") as fh:
                 content_type = fh.read().strip() or content_type
         return body, content_type
+    if os.path.isfile(miss_path):
+        try:
+            missed_at = int(open(miss_path, encoding="utf-8").read().strip() or "0")
+        except (OSError, ValueError):
+            missed_at = 0
+        if time.time() - missed_at < POSTER_MISS_SECONDS:
+            return None
     try:
         index = cached_index(cfg, store)
     except LibraryError:
         return None
+    for fetch in _poster_fetches(cfg, index, entry_id):
+        try:
+            body, content_type = fetch()
+        except (ServiceError, OSError, ValueError):
+            continue
+        kind = _image_type(body, content_type)
+        if not kind or len(body) > POSTER_MAX_BYTES:
+            continue
+        with open(body_path, "wb") as fh:
+            fh.write(body)
+        with open(type_path, "w", encoding="utf-8") as fh:
+            fh.write(kind)
+        if os.path.isfile(miss_path):
+            os.remove(miss_path)
+        return body, kind
+    with open(miss_path, "w", encoding="utf-8") as fh:
+        fh.write(str(int(time.time())))
+    return None
+
+
+def _image_type(body: bytes, header: str) -> str:
+    if not body:
+        return ""
+    if body.startswith(b"\x89PNG"):
+        return "image/png"
+    if body.startswith(b"\xff\xd8"):
+        return "image/jpeg"
+    if body.startswith(b"GIF8"):
+        return "image/gif"
+    if body.startswith(b"RIFF") and body[8:12] == b"WEBP":
+        return "image/webp"
+    kind = (header or "").split(";")[0].strip().lower()
+    if kind.startswith("image/") and not body.lstrip().startswith(b"<"):
+        return kind
+    return ""
+
+
+def _poster_image(images) -> Dict[str, Any]:
+    for image in images or []:
+        if str(image.get("coverType") or "").lower() == "poster":
+            return image
+    return {}
+
+
+def _poster_fetches(cfg: Config, index: Dict[str, Any], entry_id: str):
+    fetches = []
     thumb = (index.get("thumbs") or {}).get(entry_id)
-    if not thumb and entry_id.startswith("season-"):
-        thumb = (index.get("thumbs") or {}).get("show-" + entry_id.split("-")[1])
-    if not thumb:
-        return None
-    body, content_type = Tautulli(cfg.tautulli_url, cfg.tautulli_api_key).poster(thumb)
-    with open(body_path, "wb") as fh:
-        fh.write(body)
-    with open(type_path, "w", encoding="utf-8") as fh:
-        fh.write(content_type)
-    return body, content_type
+    show_id = None
+    season_number = None
+    if entry_id.startswith("season-"):
+        bits = entry_id.split("-")
+        if len(bits) == 3 and bits[1].isdigit() and bits[2].isdigit():
+            show_id = int(bits[1])
+            season_number = int(bits[2])
+    if thumb:
+        fetches.append(lambda thumb=thumb: Tautulli(cfg.tautulli_url, cfg.tautulli_api_key).poster(thumb))
+    if entry_id.startswith("movie-") and entry_id[6:].isdigit():
+        movie = (index.get("movies") or {}).get(int(entry_id[6:]))
+        if movie:
+            fetches.extend(_manager_fetches(cfg, "radarr", movie, None))
+    elif entry_id.startswith("show-") and entry_id[5:].isdigit():
+        show = (index.get("series") or {}).get(int(entry_id[5:]))
+        if show:
+            fetches.extend(_manager_fetches(cfg, "sonarr", show, None))
+    elif show_id is not None:
+        show = (index.get("series") or {}).get(show_id)
+        if show:
+            season = None
+            for row in show.get("seasons") or []:
+                if int(row.get("seasonNumber") or 0) == season_number:
+                    season = row
+                    break
+            if season and _poster_image(season.get("images")):
+                fetches.extend(_manager_fetches(cfg, "sonarr", show, season))
+            show_thumb = (index.get("thumbs") or {}).get("show-%s" % show_id)
+            if show_thumb and show_thumb != thumb:
+                fetches.append(lambda show_thumb=show_thumb: Tautulli(
+                    cfg.tautulli_url, cfg.tautulli_api_key).poster(show_thumb))
+            fetches.extend(_manager_fetches(cfg, "sonarr", show, None))
+    return fetches
+
+
+def _manager_fetches(cfg: Config, manager: str, item: Dict, season: Optional[Dict]):
+    fetches = []
+    item_id = int(item["id"])
+    image = _poster_image((season or item).get("images"))
+    filename = "poster-500.jpg"
+    if season is not None:
+        filename = _cover_filename(image.get("url") or "") or ""
+        if not filename:
+            return fetches
+    if manager == "radarr":
+        client = Radarr(cfg.radarr_url, cfg.radarr_api_key)
+    else:
+        client = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key)
+    fetches.append(lambda client=client, item_id=item_id, filename=filename: client.poster(item_id, filename))
+    cover_url = str(image.get("url") or "")
+    remote = str(image.get("remoteUrl") or "")
+    if cover_url and cover_url != remote:
+        fetches.append(lambda cover_url=cover_url, manager=manager: _fetch_cover_url(cfg, manager, cover_url))
+    if remote:
+        fetches.append(lambda remote=remote: _fetch_remote(remote))
+    return fetches
+
+
+def _cover_filename(url: str) -> str:
+    path = urllib.parse.urlsplit(url).path
+    name = os.path.basename(path)
+    if name.lower().endswith((".jpg", ".jpeg", ".png", ".gif", ".webp")):
+        return name
+    return ""
+
+
+def _fetch_cover_url(cfg: Config, manager: str, url: str) -> Tuple[bytes, str]:
+    parts = urllib.parse.urlsplit(url)
+    path = parts.path or url
+    marker = "/MediaCover/"
+    at = path.find(marker)
+    if at >= 0:
+        rest = path[at + len(marker):]
+        bits = rest.split("/", 1)
+        if len(bits) == 2 and bits[0].isdigit():
+            filename = os.path.basename(bits[1])
+            if manager == "radarr":
+                return Radarr(cfg.radarr_url, cfg.radarr_api_key).poster(int(bits[0]), filename)
+            return Sonarr(cfg.sonarr_url, cfg.sonarr_api_key).poster(int(bits[0]), filename)
+    if parts.scheme in ("http", "https"):
+        return _fetch_remote(url)
+    raise ValueError("poster url is not usable")
+
+
+def _fetch_remote(url: str) -> Tuple[bytes, str]:
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError("remote poster must be http or https")
+    return servarr.request_bytes("Poster", url, timeout=20)
 
 
 def keeps_path(cfg: Config) -> str:

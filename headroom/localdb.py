@@ -15,6 +15,8 @@ import tempfile
 import urllib.parse
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from . import match
+
 log = logging.getLogger("headroom.localdb")
 
 BUSY_MS = 200
@@ -414,40 +416,7 @@ def _roll_show_files(items: Dict[str, Dict[str, Any]]) -> None:
 
 
 def _guid_tokens(value: str) -> List[str]:
-    text = str(value or "")
-    found = []
-    lowered = text.lower()
-    for kind in ("imdb", "tmdb", "tvdb"):
-        marker = kind + "://"
-        start = 0
-        while True:
-            at = lowered.find(marker, start)
-            if at < 0:
-                break
-            rest = text[at + len(marker):]
-            ident = []
-            for ch in rest:
-                if ch.isalnum():
-                    ident.append(ch)
-                else:
-                    break
-            if ident:
-                found.append("%s://%s" % (kind, "".join(ident)))
-            start = at + len(marker)
-        # Plex agent guids look like com.plexapp.agents.imdb://tt123
-        agent = "agents.%s://" % kind
-        at = lowered.find(agent)
-        if at >= 0:
-            rest = text[at + len(agent):]
-            ident = []
-            for ch in rest:
-                if ch.isalnum():
-                    ident.append(ch)
-                else:
-                    break
-            if ident:
-                found.append("%s://%s" % (kind, "".join(ident)))
-    return found
+    return match.guid_tokens(value)
 
 
 def enrich_media_row(row: Dict[str, Any], plex_items: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
