@@ -48,7 +48,7 @@
       <div class="item-detail" id="big-{{ item.id }}" hidden>
         {% if item.summary %}<p class="index-line">{{ item.summary }}</p>{% endif %}
         <h3>Watch history</h3>
-        <div data-item-history data-id="{{ item.id }}" data-pending="{{ '1' if item.history_pending else '0' }}"
+        <div data-item-history data-id="{{ item.id }}" data-pending="{{ '1' if item.history_pending or item.watchers else '0' }}"
              data-url="{{ url_for('preview.api_item_history') }}">
         {{ watch_history(item) }}
         </div>

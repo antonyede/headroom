@@ -207,6 +207,12 @@ def _library_lists(cfg: Config, store: Store, now: int) -> Tuple[List[Dict], Lis
 
 
 def _file_events(store: Store) -> List[Tuple[int, str, int]]:
+    meta = store.library_meta() if store is not None else None
+    stored = ((meta or {}).get("view") or {}).get("category_events")
+    if isinstance(stored, list) and stored:
+        events = [(int(row[0]), str(row[1]), int(row[2])) for row in stored if len(row) >= 3]
+        events.sort(key=lambda item: item[0])
+        return events
     state = store.library_state() if store is not None else None
     payloads = (state or {}).get("payloads") or {}
     stored = payloads.get("category_events.json")

@@ -371,7 +371,8 @@ def test_live_library_matches_and_ranks(live_env):
     art = client.get("/headroom/art/movie-11")
     assert art.status_code == 200
     assert art.data == b"\xff\xd8poster-bytes"
-    assert "max-age=604800" in art.headers.get("Cache-Control", "")
+    assert "max-age=2592000" in art.headers.get("Cache-Control", "")
+    assert art.headers.get("ETag")
     assert TAUTULLI_KEY not in art.data.decode("latin1")
     posters = [call for call in fake.calls if "pms_image_proxy" in call["url"]]
     assert len(posters) == 1

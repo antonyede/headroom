@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import secrets
 
@@ -298,21 +299,48 @@ def _live_directories(path):
     }
 
 
-@bp.route("/api/library/item-history")
-def api_item_history():
-    if library.source_of(_cfg()) != "live":
-        return jsonify({"watchers": []})
-    item_id = str(request.args.get("id") or "")
-    _prepare()
-    library_view = model.build_library()
-    entry = next((row for row in library_view["entries"] if row["id"] == item_id), None)
+def _history_entry(item_id):
+    view = model._RUNTIME.get("view")
+    if view and view.get("entries") is not None and model._RUNTIME.get("payloads") is None:
+        entries = view.get("entries") or []
+    else:
+        entries = model.build_library()["entries"]
+    entry = next((row for row in entries if row["id"] == item_id), None)
     show = entry.get("kind") == "show" if entry else False
     if entry is None and item_id.startswith("season-"):
-        for row in library_view["entries"]:
+        for row in entries:
             if any(season.get("id") == item_id for season in row.get("seasons") or []):
                 entry = row
                 show = True
                 break
+    return entry, show
+
+
+@bp.route("/api/library/item-detail")
+def api_item_detail():
+    item_id = str(request.args.get("id") or "")
+    context = _context("reclaim")
+    entry = next((row for row in context["entries"] if row["id"] == item_id), None)
+    if entry is None:
+        abort(404)
+    return render_template("preview/_detail.html", e=entry)
+
+
+@bp.route("/api/library/item-history")
+def api_item_history():
+    item_id = str(request.args.get("id") or "")
+    _prepare()
+    if library.source_of(_cfg()) != "live":
+        entry, show = _history_entry(item_id)
+        if entry is None:
+            return jsonify({"error": "Unknown title."}), 404
+        if item_id.startswith("season-"):
+            library_view = model.build_library()
+            for row in library_view.get("oversized_src") or []:
+                if row.get("id") == item_id:
+                    return jsonify({"watchers": row.get("watchers") or []})
+        return jsonify({"watchers": entry.get("watchers") or []})
+    entry, show = _history_entry(item_id)
     if entry is None:
         return jsonify({"error": "Unknown title."}), 404
     rating_key = str((entry.get("links_src") or {}).get("rating_key") or "")
@@ -322,7 +350,8 @@ def api_item_history():
         rows = library.load_item_history(_cfg(), _store(), rating_key, show=show)
     except ServiceError as exc:
         return jsonify({"error": str(exc)}), 502
-    inactive = model._inactive_names()
+    view = model._RUNTIME.get("view") or {}
+    inactive = set(view.get("inactive_names") or [])
     watchers = model._watchers(rows, inactive, "show" if show else "movie")
     return jsonify({"watchers": watchers})
 
@@ -363,7 +392,7 @@ def api_plan():
         request.args.get("keep"), "keep" in request.args)
     if err:
         return jsonify({"error": err}), 400
-    entries = model.build_library()["entries"]
+    entries = model.library_entries()
     _apply_keeps(entries)
     return jsonify(model.plan(target, exclude, entries=entries, keep_ids=keep_ids))
 
@@ -390,7 +419,7 @@ def api_keep():
     if not item_id:
         return jsonify({"error": "id is required"}), 400
     _prepare()
-    entries = model.build_library()["entries"]
+    entries = model.library_entries()
     _apply_keeps(entries)
     kept = [entry["id"] for entry in entries if entry.get("kept")]
     if body.get("kept"):
@@ -421,7 +450,7 @@ def api_remove_plan():
         return jsonify({"error": error}), 502
     try:
         selection = removal.normalise_selection((request.get_json(silent=True) or {}).get("items"))
-        entries = model.build_library()["entries"]
+        entries = model.library_entries()
         _apply_keeps(entries)
         # plan() rebuilds the library; kept flags from the file must already be saved.
         planned = removal.plan(_cfg(), selection, _store())
@@ -452,8 +481,28 @@ def api_remove():
     return jsonify(result)
 
 
+def _cached_art(body, content_type):
+    etag = '"%s"' % hashlib.sha1(body if isinstance(body, bytes) else body.encode("utf-8")).hexdigest()
+    headers = {
+        "Content-Type": content_type,
+        "Cache-Control": "private, max-age=2592000",
+        "ETag": etag,
+    }
+    if request.headers.get("If-None-Match") == etag:
+        return "", 304, headers
+    return body, 200, headers
+
+
 @bp.route("/art/<entry_id>")
 def art(entry_id):
+    if library.source_of(_cfg()) == "live":
+        try:
+            cached = library.poster_bytes(_cfg(), _store(), entry_id)
+        except ServiceError:
+            cached = None
+        if cached:
+            body, content_type = cached
+            return _cached_art(body, content_type)
     mode, error = _prepare()
     if mode == "live" and not error:
         try:
@@ -462,16 +511,12 @@ def art(entry_id):
             cached = None
         if cached:
             body, content_type = cached
-            return body, 200, {
-                "Content-Type": content_type,
-                "Cache-Control": "private, max-age=604800",
-            }
+            return _cached_art(body, content_type)
     spec = model.art_spec(entry_id)
     if spec is None:
         abort(404)
-    return render_template("preview/poster.svg", **spec), 200, {
-        "Content-Type": "image/svg+xml",
-    }
+    body = render_template("preview/poster.svg", **spec)
+    return _cached_art(body, "image/svg+xml")
 
 
 @bp.app_template_filter("size")
