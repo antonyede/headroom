@@ -273,6 +273,7 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
     state = store.library_state() or {}
     try:
         movies = Radarr(cfg.radarr_url, cfg.radarr_api_key).movies()
+        _reuse_collections(movies, state.get("movies") or [])
         series = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key).series()
         tautulli = Tautulli(cfg.tautulli_url, cfg.tautulli_api_key)
         page, history_done = _pull_history(cfg, store, tautulli, incremental_only=bool(state.get("history_complete")))
@@ -379,6 +380,7 @@ def targeted(cfg: Config, store, source: str) -> Dict[str, Any]:
         series = list(state.get("series") or [])
         if source == "radarr":
             movies = Radarr(cfg.radarr_url, cfg.radarr_api_key).movies()
+            _reuse_collections(movies, state.get("movies") or [])
         elif source == "sonarr":
             series = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key).series()
         else:
@@ -463,6 +465,7 @@ def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], L
     for movie in movies:
         if movie.get("movieFile") and not movie.get("hasFile"):
             movie["hasFile"] = True
+    _fill_collections(radarr, movies)
     series = sonarr.series()
 
     libraries = tautulli.libraries()
@@ -605,6 +608,8 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
         "directories.json": {"ts": int(time.time()), "total": 0, "root_path": "",
                              "root": {"bytes": 0, "children": {}}},
         "plex_movies.json": _untracked_movies(movies, plex_items, plex_for_movie, plex_sections),
+        "episodes.json": _episode_rows(series, plex_items, plex_for_show),
+        "look.json": _look_payload(cfg, plex_sections, torrent_rows),
     }
     space_view = _space_breakdown(
         cfg, movies, series, plex_sections, payloads["plex_movies.json"], int(quota.get("used") or 0))
@@ -709,6 +714,213 @@ def _manager_plex_hit(manager, plex_rows, by_guid, by_path, mappings, kind, fiel
     if title_hit is not None and not ambiguous and title_hit["rating_key"] not in taken:
         return title_hit
     return None
+
+
+def _collection_title(movie: Dict) -> str:
+    collection = movie.get("collection") or {}
+    if isinstance(collection, dict):
+        return str(collection.get("title") or collection.get("name") or "").strip()
+    return str(collection or "").strip()
+
+
+def _reuse_collections(movies: List[Dict], previous: List[Dict]) -> None:
+    known = {int(movie["id"]): movie.get("collection") for movie in previous if movie.get("id") is not None}
+    for movie in movies:
+        if _collection_title(movie):
+            continue
+        stored = known.get(int(movie["id"]))
+        if stored:
+            movie["collection"] = stored
+
+
+def _fill_collections(radarr: Radarr, movies: List[Dict]) -> None:
+    """Use collection data already on each movie. One extra Radarr call only if none have it."""
+    if any(_collection_title(movie) for movie in movies):
+        return
+    try:
+        collections = radarr.collections()
+    except ServiceError:
+        return
+    by_tmdb = {}
+    for collection in collections:
+        title = str(collection.get("title") or "").strip()
+        if not title:
+            continue
+        for item in collection.get("movies") or []:
+            tmdb = item.get("tmdbId") if isinstance(item, dict) else item
+            if tmdb not in (None, "", 0, "0"):
+                by_tmdb[str(tmdb)] = title
+        tmdb = collection.get("tmdbId")
+        if tmdb not in (None, "", 0, "0") and str(tmdb) not in by_tmdb:
+            by_tmdb[str(tmdb)] = title
+    for movie in movies:
+        title = by_tmdb.get(str(movie.get("tmdbId") or ""))
+        if title:
+            movie["collection"] = {"title": title, "tmdbId": movie.get("collection", {}).get("tmdbId")
+                                   if isinstance(movie.get("collection"), dict) else None}
+
+
+def _episode_rows(series, plex_items, plex_for_show) -> List[Dict]:
+    """Episode sizes from the local Plex library. No extra Sonarr calls."""
+    if not plex_items:
+        return []
+    show_key = {}
+    for show in series:
+        plex = plex_for_show.get(int(show["id"])) or {}
+        key = str(plex.get("rating_key") or "")
+        if key:
+            show_key[key] = int(show["id"])
+    seasons = {}
+    for item in plex_items.values():
+        if item.get("metadata_type") in (3, "3"):
+            seasons[str(item.get("rating_key"))] = item
+    rows = []
+    for item in plex_items.values():
+        if item.get("metadata_type") not in (4, "4"):
+            continue
+        season = seasons.get(str(item.get("parent_id") or ""))
+        if not season:
+            continue
+        show_id = show_key.get(str(season.get("parent_id") or ""))
+        if not show_id:
+            continue
+        number = season.get("index") or 0
+        episode = item.get("index") or 0
+        try:
+            number = int(number)
+            episode = int(episode)
+        except (TypeError, ValueError):
+            continue
+        if number <= 0 or episode <= 0:
+            continue
+        rows.append({
+            "id": "episode-%s-%s-%s" % (show_id, number, episode),
+            "show_id": show_id,
+            "season": number,
+            "episode": episode,
+            "title": item.get("title") or ("Episode %d" % episode),
+            "bytes": int(item.get("size") or 0),
+        })
+    rows.sort(key=lambda row: (row["show_id"], row["season"], row["episode"]))
+    return rows
+
+
+def _look_payload(cfg, plex_sections, torrent_rows=None) -> Dict[str, Any]:
+    roots = []
+    for section in plex_sections or []:
+        if _section_kind(section) == "music":
+            roots.extend(section.get("roots") or [])
+    music = _music_artists(roots)
+    incomplete = _incomplete_files(cfg, torrent_rows)
+    return {"incomplete": incomplete, "music": music}
+
+
+def _music_artists(roots: List[str]) -> Dict[str, Any]:
+    artists = []
+    files = 0
+    total = 0
+    audio = (".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".alac")
+    for root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for name in names:
+            folder = os.path.join(root, name)
+            if not os.path.isdir(folder) or os.path.islink(folder):
+                continue
+            artist_bytes = 0
+            artist_files = 0
+            for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+                dirnames[:] = [child for child in dirnames if not os.path.islink(os.path.join(dirpath, child))]
+                for filename in filenames:
+                    if not filename.lower().endswith(audio):
+                        continue
+                    full = os.path.join(dirpath, filename)
+                    try:
+                        artist_bytes += os.path.getsize(full)
+                    except OSError:
+                        continue
+                    artist_files += 1
+            if artist_files:
+                artists.append({"name": name, "bytes": artist_bytes, "files": artist_files})
+                files += artist_files
+                total += artist_bytes
+    artists.sort(key=lambda row: -row["bytes"])
+    return {"bytes": total, "files": files, "artists": artists}
+
+
+def _incomplete_files(cfg, torrent_rows=None) -> List[Dict]:
+    roots = []
+    scan = os.path.expanduser(cfg.scan_path or "")
+    for root in list(space.download_roots(scan)) + ([scan] if scan else []):
+        if root and os.path.isdir(root) and root not in roots:
+            roots.append(root)
+    active = _claimed_download_paths(torrent_rows)
+    found = []
+    seen = set()
+    suffixes = (".part", ".cyberducksegment")
+    for root in roots:
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames[:] = [name for name in dirnames if not name.startswith(".")
+                           and not os.path.islink(os.path.join(dirpath, name))]
+            for name in filenames:
+                lower = name.lower()
+                if not lower.endswith(suffixes):
+                    continue
+                full = os.path.realpath(os.path.join(dirpath, name))
+                if full in seen or _path_claimed(full, active):
+                    continue
+                seen.add(full)
+                try:
+                    size = os.path.getsize(full)
+                except OSError:
+                    continue
+                found.append({
+                    "id": "partial-%d" % (len(found) + 1),
+                    "name": name,
+                    "path": full,
+                    "bytes": size,
+                })
+    found.sort(key=lambda row: -row["bytes"])
+    for index, row in enumerate(found, 1):
+        row["id"] = "partial-%d" % index
+    return found
+
+
+def _claimed_download_paths(torrent_rows) -> List[str]:
+    """Paths owned by torrents already read during this sync. No extra RPC."""
+    paths = []
+    for torrent in torrent_rows or []:
+        for path in torrent.get("paths") or []:
+            if path:
+                paths.append(match.norm_path(path))
+                paths.append(match.norm_path(path) + ".part")
+    return paths
+
+
+def _active_download_paths(cfg) -> List[str]:
+    """Used at delete time, when the stored torrent list may be stale."""
+    client = _torrent_client(cfg)
+    if client is None:
+        return []
+    try:
+        rows = transmission.list_torrents(client)
+    except transmission.TransmissionError:
+        return []
+    return _claimed_download_paths(rows)
+
+
+def _path_claimed(path: str, claimed: List[str]) -> bool:
+    target = match.norm_path(path)
+    for other in claimed:
+        if not other:
+            continue
+        if target == other or target.startswith(other + os.sep) or other.startswith(target + os.sep):
+            return True
+    return False
 
 
 def _section_kind(section: Dict) -> str:

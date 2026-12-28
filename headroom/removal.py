@@ -293,6 +293,76 @@ def _episode_files(sonarr: Sonarr, series_id: int) -> List[Dict]:
 _FIXTURE_REMOVED = set()  # type: set
 
 
+def _partial_index(cfg: Config, store=None) -> Dict[str, Dict]:
+    model_look = model.build_look()
+    if library.source_of(cfg) == "live" and store is not None:
+        payloads = (store.library_state() or {}).get("payloads") or {}
+        stored = payloads.get("look.json") or {}
+        items = list(stored.get("incomplete") or [])
+    else:
+        items = list((model_look.get("incomplete") or {}).get("items") or [])
+    return {str(item.get("id")): item for item in items if item.get("id")}
+
+
+def plan_partials(cfg: Config, raw_ids: Any, store=None) -> Dict:
+    if not isinstance(raw_ids, list) or not raw_ids:
+        raise RemovalError("Select at least one file")
+    index = _partial_index(cfg, store)
+    items = []
+    total = 0
+    for raw in raw_ids:
+        item = index.get(str(raw))
+        if item is None or str(raw) in _FIXTURE_REMOVED:
+            raise RemovalError("Unknown leftover file")
+        items.append({
+            "id": item["id"], "name": item.get("name") or item.get("path"),
+            "path": item.get("path") or "", "bytes": int(item.get("bytes") or 0),
+        })
+        total += int(item.get("bytes") or 0)
+    return {
+        "items": items, "bytes": total, "count": len(items),
+        "actions": [{"service": "Files", "action": "delete",
+                     "detail": "Delete leftover partial downloads. Active torrents are left alone."}],
+        "fixture": library.source_of(cfg) == "fixture",
+    }
+
+
+def delete_partials(cfg: Config, raw_ids: Any, store=None) -> Dict:
+    planned = plan_partials(cfg, raw_ids, store)
+    if library.source_of(cfg) == "fixture":
+        _FIXTURE_REMOVED.update(item["id"] for item in planned["items"])
+        return {"ok": True, "bytes": planned["bytes"], "count": planned["count"], "fixture": True}
+    roots = _partial_roots(cfg)
+    active = library._active_download_paths(cfg)
+    deleted = []
+    for item in planned["items"]:
+        path = os.path.realpath(item["path"])
+        name = os.path.basename(path).lower()
+        if not (name.endswith(".part") or name.endswith(".cyberducksegment")):
+            raise RemovalError("Refusing to delete a file that is not a partial download", 409)
+        if not roots or not any(space.paths_under([path], [root]) for root in roots):
+            raise RemovalError("Refusing to delete a file outside the download folders", 409)
+        if library._path_claimed(path, active):
+            raise RemovalError("%s is still downloading" % item["name"], 409)
+        if os.path.isfile(path):
+            os.remove(path)
+        deleted.append(item["id"])
+    library.invalidate()
+    try:
+        library.sync(cfg, store, full=False, force=True)
+    except Exception:
+        pass
+    return {"ok": True, "bytes": planned["bytes"], "count": len(deleted), "fixture": False}
+
+
+def _partial_roots(cfg: Config) -> List[str]:
+    scan = os.path.expanduser(cfg.scan_path or "")
+    roots = list(space.download_roots(scan))
+    if scan and os.path.isdir(scan) and scan not in roots:
+        roots.append(scan)
+    return roots
+
+
 def fixture_removed() -> set:
     return set(_FIXTURE_REMOVED)
 

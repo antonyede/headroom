@@ -223,6 +223,8 @@ class FakeServices:
         path = parts.path
         if method == "GET" and path.endswith("/api/v3/movie"):
             return FakeResponse([MOVIE])
+        if method == "GET" and path.endswith("/api/v3/collection"):
+            return FakeResponse([])
         if method == "GET" and "/api/v3/mediacover/" in path:
             return FakeResponse(b"\xff\xd8radarr-cover", content_type="image/jpeg")
         if method == "GET" and path.endswith("/api/v3/moviefile"):
@@ -622,6 +624,8 @@ class LargeLibrary(FakeServices):
     def _radarr(self, method, parts):
         if method == "GET" and parts.path.endswith("/api/v3/movie"):
             return FakeResponse(self.movies)
+        if method == "GET" and parts.path.endswith("/api/v3/collection"):
+            return FakeResponse([])
         raise AssertionError("unexpected radarr " + method + " " + parts.path)
 
 

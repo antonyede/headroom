@@ -78,6 +78,20 @@ def _optional_rows(name: str) -> List[Dict]:
     return list(rows) if isinstance(rows, list) else []
 
 
+def _optional_payload(name: str, default: Any) -> Any:
+    payloads = _RUNTIME["payloads"]
+    if payloads is not None:
+        value = payloads.get(name)
+        return default if value is None else value
+    path = os.path.join(FIXTURES_DIR, name)
+    if name not in _CACHE:
+        if not os.path.isfile(path):
+            return default
+        with open(path, encoding="utf-8") as fh:
+            _CACHE[name] = json.load(fh)
+    return _CACHE[name]
+
+
 def parse_ts(value: Any) -> Optional[int]:
     if value in (None, "", 0, "0"):
         return None
@@ -476,6 +490,7 @@ def build_library() -> Dict:
                 "last_watched_ts": s_last, "added_ts": added,
                 "torrent": season_id in torrents,
                 "quality": qinfo.get("quality") or ("WEB-DL %s" % res),
+                "codec": qinfo.get("codec") or "",
                 "_airing": airing, "_plays": s_count, "_resolution": res,
                 "_runtime_min": runtime * files,
                 "_favourite": s_favourite,
@@ -614,6 +629,7 @@ def build_library() -> Dict:
             "_plays": play_count, "_favourite": False, "_inactive_only": False,
         })
 
+    _attach_attrs(entries)
     ranked = [e for e in entries if e["status"] == "ranked"]
     ranked.sort(key=lambda e: (-(e["index"] or 0), e["id"]))
     for number, entry in enumerate(ranked, 1):
@@ -781,7 +797,10 @@ def _season_note(season: Dict, active: List[Dict]) -> str:
 def _public_season(season: Dict) -> Dict:
     keys = ("id", "number", "bytes", "episodes", "role", "default", "selectable",
             "new", "note", "last_watched_ts", "added_ts", "torrent")
-    return {key: season[key] for key in keys}
+    row = {key: season[key] for key in keys}
+    row["codec"] = season.get("codec") or ""
+    row["quality"] = season.get("quality") or ""
+    return row
 
 
 def public_entry(entry: Dict) -> Dict:
@@ -896,6 +915,297 @@ def build_summary(entries: Optional[List[Dict]] = None,
     return summary
 
 
+def codec_family(value: Any) -> str:
+    text = str(value or "").strip().lower().replace(".", "").replace("-", "").replace(" ", "")
+    if text in ("h264", "x264", "avc", "avc1", "v_mpeg4/iso/avc"):
+        return "H.264"
+    if text in ("h265", "x265", "hevc", "hvc1", "hev1"):
+        return "HEVC"
+    if "av1" in text:
+        return "AV1"
+    if "vp9" in text:
+        return "VP9"
+    if "mpeg2" in text:
+        return "MPEG-2"
+    if not text:
+        return "Unknown"
+    return str(value).strip().upper()
+
+
+def decade_label(year: Any) -> str:
+    try:
+        number = int(year or 0)
+    except (TypeError, ValueError):
+        number = 0
+    if number < 1900:
+        return "Unknown"
+    return "%d0s" % (number // 10)
+
+
+def _first_genre(value: Any) -> str:
+    if isinstance(value, list) and value:
+        first = value[0]
+        if isinstance(first, dict):
+            return str(first.get("name") or first.get("title") or "").strip() or "Unknown"
+        return str(first).strip() or "Unknown"
+    text = str(value or "").strip()
+    return text or "Unknown"
+
+
+def _collection_name(movie: Dict) -> str:
+    collection = movie.get("collection") or {}
+    if isinstance(collection, dict):
+        return str(collection.get("title") or collection.get("name") or "").strip()
+    return str(collection or "").strip()
+
+
+def _attach_attrs(entries: List[Dict]) -> None:
+    movies = {int(row["id"]): row for row in _load("radarr_movies.json")}
+    shows = {int(row["id"]): row for row in _load("sonarr_series.json")}
+    extra = _optional_payload("library_attrs.json", {}) or {}
+    movie_extra = extra.get("movies") or {}
+    show_extra = extra.get("shows") or {}
+    history = _rows("get_history.json")
+    movie_plays = {}
+    show_plays = {}
+    for row in history:
+        if row.get("media_type") == "movie":
+            movie_plays.setdefault(str(row.get("rating_key") or ""), []).append(row)
+            movie_plays.setdefault(_norm(row.get("title") or "") + "|" + str(row.get("year") or ""), []).append(row)
+        elif row.get("media_type") == "episode":
+            show_plays.setdefault(str(row.get("grandparent_rating_key") or ""), []).append(row)
+            show_plays.setdefault(_norm(row.get("grandparent_title") or ""), []).append(row)
+    for entry in entries:
+        plays = []
+        if entry["kind"] == "movie" and str(entry["id"]).startswith("movie-"):
+            raw = movies.get(int(entry["id"].split("-", 1)[1])) or {}
+            hint = movie_extra.get(str(raw.get("id") or "")) or {}
+            entry["collection"] = _collection_name(raw) or str(hint.get("collection") or "")
+            entry["genre"] = _first_genre(raw.get("genres") or hint.get("genres"))
+            entry["studio"] = str(raw.get("studio") or hint.get("studio") or "").strip()
+            entry["network"] = entry["studio"] or "Movie"
+            key = str((entry.get("links_src") or {}).get("rating_key") or "")
+            plays = movie_plays.get(key) or movie_plays.get(
+                _norm(entry["title"]) + "|" + str(entry.get("year") or "")) or []
+        elif entry["kind"] == "show":
+            raw = shows.get(int(entry["id"].split("-", 1)[1])) or {}
+            hint = show_extra.get(str(raw.get("id") or "")) or {}
+            entry["collection"] = ""
+            entry["genre"] = _first_genre(raw.get("genres") or hint.get("genres"))
+            entry["studio"] = ""
+            entry["network"] = str(raw.get("network") or hint.get("network") or "").strip() or "Unknown"
+            key = str((entry.get("links_src") or {}).get("rating_key") or "")
+            plays = show_plays.get(key) or show_plays.get(_norm(entry["title"])) or []
+        else:
+            entry["collection"] = ""
+            entry["genre"] = "Unknown"
+            entry["studio"] = ""
+            entry["network"] = "Movie"
+        entry["decade"] = decade_label(entry.get("year"))
+        entry["codec_family"] = codec_family(entry.get("codec"))
+        entry["watched"] = _watched_status(entry, plays)
+        entry["who"] = _primary_watcher(plays)
+        if entry["kind"] == "show":
+            codecs = []
+            for season in entry.get("seasons") or []:
+                season_codec = codec_family(season.get("codec") or entry.get("codec"))
+                season["codec_family"] = season_codec
+                codecs.append(season_codec)
+            if codecs and all(item == codecs[0] for item in codecs):
+                entry["codec_family"] = codecs[0]
+            elif codecs:
+                entry["codec_family"] = "Mixed"
+
+
+def _watched_status(entry: Dict, plays: List[Dict]) -> str:
+    if entry.get("never") or not plays and not entry.get("last_watched_ts"):
+        return "never"
+    if entry["kind"] == "movie":
+        if any(_complete(row) for row in plays) or entry.get("last_watched_ts"):
+            if plays and not any(_complete(row) for row in plays):
+                return "partly"
+            return "watched"
+        return "partly"
+    seasons = entry.get("seasons") or []
+    if seasons and all(season.get("last_watched_ts") for season in seasons):
+        return "watched"
+    return "partly"
+
+
+def _primary_watcher(plays: List[Dict]) -> str:
+    counts = {}
+    for row in plays:
+        name = row.get("friendly_name") or row.get("user") or ""
+        if name:
+            counts[name] = counts.get(name, 0) + 1
+    if not counts:
+        return "Nobody"
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[0][0]
+
+
+def _leaf(entry: Dict) -> Dict:
+    return {
+        "id": entry["id"], "name": entry["title"], "bytes": entry["bytes"],
+        "tone": entry.get("watched") or "never",
+        "quality": entry.get("quality") or "Unknown",
+        "codec": entry.get("codec_family") or "Unknown",
+        "decade": entry.get("decade") or "Unknown",
+        "genre": entry.get("genre") or "Unknown",
+        "network": entry.get("network") or "Unknown",
+        "who": entry.get("who") or "Nobody",
+        "watched": entry.get("watched") or "never",
+    }
+
+
+def _episode_children(show: Dict, season: Dict) -> List[Dict]:
+    stored = [row for row in _optional_rows("episodes.json")
+              if int(row.get("show_id") or 0) == int(str(show["id"]).split("-", 1)[1])
+              and int(row.get("season") or 0) == int(season["number"])]
+    if not stored:
+        payload = _optional_payload("episodes.json", [])
+        if isinstance(payload, list):
+            stored = [row for row in payload
+                      if int(row.get("show_id") or 0) == int(str(show["id"]).split("-", 1)[1])
+                      and int(row.get("season") or 0) == int(season["number"])]
+    if stored:
+        return [{"id": row["id"], "name": row.get("title") or ("Episode %s" % row.get("episode")),
+                 "bytes": int(row.get("bytes") or 0)} for row in stored if int(row.get("bytes") or 0)]
+    count = int(season.get("episodes") or 0)
+    if count <= 0:
+        return []
+    each = int(season["bytes"]) // count
+    rest = int(season["bytes"]) - each * count
+    children = []
+    for number in range(1, count + 1):
+        size = each + (rest if number == count else 0)
+        children.append({
+            "id": "episode-%s-%s-%s" % (str(show["id"]).split("-", 1)[1], season["number"], number),
+            "name": "Episode %d" % number,
+            "bytes": size,
+        })
+    return children
+
+
+def _group_children(entries: List[Dict], field: str, labels: Optional[Dict[str, str]] = None) -> List[Dict]:
+    buckets = {}
+    for entry in entries:
+        if entry["kind"] not in ("movie", "show"):
+            continue
+        key = str(entry.get(field) or "Unknown")
+        buckets.setdefault(key, []).append(entry)
+    children = []
+    for key, rows in buckets.items():
+        children.append({
+            "key": "%s-%s" % (field, key),
+            "name": (labels or {}).get(key, key),
+            "bytes": sum(row["bytes"] for row in rows),
+            "tone": key,
+            "children": [_leaf(row) for row in sorted(rows, key=lambda row: -row["bytes"])],
+        })
+    children.sort(key=lambda row: -row["bytes"])
+    return children
+
+
+WATCHED_LABELS = {"watched": "Watched", "partly": "Partly watched", "never": "Never watched"}
+
+
+def build_views(entries: Optional[List[Dict]] = None) -> Dict[str, List[Dict]]:
+    if entries is None:
+        entries = build_library()["entries"]
+    views = {
+        "watched": _group_children(entries, "watched", WATCHED_LABELS),
+        "who": _group_children(entries, "who"),
+        "quality": _group_children(entries, "quality"),
+        "codec": _group_children(entries, "codec_family"),
+        "decade": _group_children(entries, "decade"),
+        "genre": _group_children(entries, "genre"),
+        "network": _group_children(entries, "network"),
+    }
+    summary = build_summary(entries, [])
+    extras = []
+    for key, label in (("music", "Music"), ("other", "Other"),
+                       ("downloads", "Downloads"), ("junk", "Junk & caches")):
+        size = next((row["bytes"] for row in summary["categories"] if row["key"] == key), 0)
+        if size:
+            extras.append({"key": key, "name": label, "bytes": size, "tone": key})
+    for rows in views.values():
+        rows.extend(extras)
+    return views
+
+
+def build_look(entries: Optional[List[Dict]] = None) -> Dict[str, Any]:
+    if entries is None:
+        entries = build_library()["entries"]
+    stored = _optional_payload("look.json", {}) or {}
+    incomplete = list(stored.get("incomplete") or [])
+    music = stored.get("music") or {}
+    h264 = []
+    uhd = []
+    for entry in entries:
+        if entry["kind"] == "movie":
+            family = entry.get("codec_family") or codec_family(entry.get("codec"))
+            if family == "H.264":
+                h264.append(_look_item(entry, entry["bytes"] // 2))
+            if str(entry.get("_resolution") or "").startswith("2160") or "2160" in str(entry.get("quality") or ""):
+                uhd.append(_look_item(entry, 0))
+        elif entry["kind"] == "show":
+            for season in entry.get("seasons") or []:
+                family = season.get("codec_family") or codec_family(season.get("codec"))
+                quality = season.get("quality") or ""
+                row = {
+                    "id": season["id"], "kind": "season", "title": entry["title"],
+                    "subtitle": "Season %d" % season["number"],
+                    "bytes": season["bytes"], "quality": quality,
+                    "codec": family, "links": [],
+                    "links_src": entry.get("links_src") or {},
+                }
+                if family == "H.264":
+                    row["saving_bytes"] = season["bytes"] // 2
+                    h264.append(row)
+                if "2160" in quality:
+                    uhd.append(row)
+    never = [entry for entry in entries if entry.get("never") and entry.get("status") == "ranked"
+             and not entry.get("kept")]
+    h264.sort(key=lambda row: -row["bytes"])
+    uhd.sort(key=lambda row: -row["bytes"])
+    return {
+        "incomplete": {
+            "count": len(incomplete),
+            "bytes": sum(int(row.get("bytes") or 0) for row in incomplete),
+            "items": incomplete,
+        },
+        "h264": {
+            "count": len(h264),
+            "bytes": sum(int(row["bytes"]) for row in h264),
+            "saving_bytes": sum(int(row.get("saving_bytes") or 0) for row in h264),
+            "items": h264,
+        },
+        "music": {
+            "count": int(music.get("files") or 0),
+            "bytes": int(music.get("bytes") or 0),
+            "items": list(music.get("artists") or []),
+        },
+        "uhd": {
+            "count": len(uhd),
+            "bytes": sum(int(row["bytes"]) for row in uhd),
+            "items": uhd,
+        },
+        "never": {
+            "count": len(never),
+            "bytes": sum(int(entry.get("reclaim_bytes") or 0) for entry in never),
+        },
+    }
+
+
+def _look_item(entry: Dict, saving: int) -> Dict:
+    return {
+        "id": entry["id"], "kind": entry["kind"], "title": entry["title"],
+        "subtitle": str(entry.get("year") or ""), "bytes": entry["bytes"],
+        "quality": entry.get("quality") or "", "codec": entry.get("codec_family") or "",
+        "saving_bytes": saving, "links_src": entry.get("links_src") or {},
+    }
+
+
 def build_tree(entries: Optional[List[Dict]] = None) -> Dict:
     if entries is None:
         entries = build_library()["entries"]
@@ -904,35 +1214,68 @@ def build_tree(entries: Optional[List[Dict]] = None) -> Dict:
     shows = [e for e in entries if e["kind"] == "show"]
     summary = build_summary(entries, [])
     cats = {c["key"]: c["bytes"] for c in summary["categories"]}
-    return {
+    managed = [e for e in movies if e.get("manager") != "Plex"]
+    collections = {}
+    standalone = []
+    for entry in managed:
+        name = str(entry.get("collection") or "").strip()
+        if name:
+            collections.setdefault(name, []).append(entry)
+        else:
+            standalone.append(entry)
+    movie_children = []
+    for name, rows in collections.items():
+        movie_children.append({
+            "key": "collection-" + name, "name": name,
+            "bytes": sum(row["bytes"] for row in rows),
+            "children": [_leaf(row) for row in sorted(rows, key=lambda row: -row["bytes"])],
+        })
+    if standalone:
+        movie_children.append({
+            "key": "movies-standalone", "name": "Standalone",
+            "bytes": sum(row["bytes"] for row in standalone),
+            "children": [_leaf(row) for row in sorted(standalone, key=lambda row: -row["bytes"])],
+        })
+    untracked = [e for e in movies if e.get("manager") == "Plex"]
+    if untracked:
+        movie_children.append({
+            "key": "movies-untracked", "name": "Movies not in Radarr",
+            "bytes": sum(row["bytes"] for row in untracked),
+            "children": [_leaf(row) for row in sorted(untracked, key=lambda row: -row["bytes"])],
+        })
+    movie_children.sort(key=lambda row: -row["bytes"])
+    look = _optional_payload("look.json", {}) or {}
+    artists = ((look.get("music") or {}).get("artists") or [])
+    music_node = {"key": "music", "name": "Music", "bytes": cats.get("music") or 0}
+    if artists and music_node["bytes"]:
+        music_node["reveal"] = "drill"
+        music_node["children"] = [
+            {"key": "artist-" + row["name"], "name": row["name"], "bytes": int(row.get("bytes") or 0)}
+            for row in artists
+        ]
+    tree = {
         "name": "Used", "bytes": quota["used"], "total": quota["total"],
         "free": quota["free"],
         "children": [
-            {"key": "movies", "name": "Movies", "bytes": cats["movies"],
-             "children": [
-                 {"key": "movies-managed", "name": "In Radarr",
-                  "bytes": sum(e["bytes"] for e in movies if e.get("manager") != "Plex"),
-                  "children": [{"id": e["id"], "name": e["title"], "bytes": e["bytes"]}
-                               for e in sorted(movies, key=lambda e: -e["bytes"])
-                               if e.get("manager") != "Plex"]},
-                 {"key": "movies-untracked", "name": "Movies not in Radarr",
-                  "bytes": sum(e["bytes"] for e in movies if e.get("manager") == "Plex"),
-                  "children": [{"id": e["id"], "name": e["title"], "bytes": e["bytes"]}
-                               for e in sorted(movies, key=lambda e: -e["bytes"])
-                               if e.get("manager") == "Plex"]},
-             ]},
+            {"key": "movies", "name": "Movies", "bytes": cats["movies"], "children": movie_children},
             {"key": "tv", "name": "TV Shows", "bytes": cats["tv"],
              "children": [{
                  "id": e["id"], "name": e["title"], "bytes": e["bytes"],
-                 "children": [{"id": s["id"], "name": "Season %d" % s["number"],
-                               "bytes": s["bytes"]} for s in e["seasons"]],
+                 "children": [{
+                     "id": s["id"], "name": "Season %d" % s["number"],
+                     "bytes": s["bytes"],
+                     "children": _episode_children(e, s),
+                 } for s in e["seasons"]],
              } for e in sorted(shows, key=lambda e: -e["bytes"])]},
-            {"key": "music", "name": "Music", "bytes": cats.get("music") or 0},
+            music_node,
             {"key": "other", "name": "Other", "bytes": cats.get("other") or 0},
             {"key": "downloads", "name": "Downloads", "bytes": cats.get("downloads") or 0},
             {"key": "junk", "name": "Junk & caches", "bytes": cats.get("junk") or 0},
         ],
+        "views": build_views(entries),
+        "default_view": "watched",
     }
+    return tree
 
 
 def plan(target_bytes: int, exclude_ids: Optional[List[str]] = None,
@@ -1180,7 +1523,14 @@ def page_data(state: str = "ready") -> Dict:
         "summary": build_summary(library["entries"], oversized, empty=empty),
         "tree": build_tree(library["entries"]) if not empty else {
             "name": "Used", "bytes": quota["used"], "total": quota["total"],
-            "free": quota["free"], "children": [],
+            "free": quota["free"], "children": [], "views": {}, "default_view": "watched",
+        },
+        "look": build_look(library["entries"]) if not empty else {
+            "incomplete": {"count": 0, "bytes": 0, "items": []},
+            "h264": {"count": 0, "bytes": 0, "saving_bytes": 0, "items": []},
+            "music": {"count": 0, "bytes": 0, "items": []},
+            "uhd": {"count": 0, "bytes": 0, "items": []},
+            "never": {"count": 0, "bytes": 0},
         },
         "report": build_report(empty=empty),
         "scan": build_scan(),

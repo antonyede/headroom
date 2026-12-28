@@ -29,7 +29,21 @@
 
 {% if state == 'ready' %}
 <section class="card" id="space" aria-labelledby="space-title">
-  <h2 id="space-title" class="card-title">Where it goes</h2>
+  <div class="card-head">
+    <h2 id="space-title" class="card-title">Where it goes</h2>
+    <fieldset class="segmented colour-by" data-colour>
+      <legend class="sr-only">Colour by</legend>
+      <label><input type="radio" name="colour" value="library"><span>Library</span></label>
+      <label><input type="radio" name="colour" value="watched" checked><span>Watched</span></label>
+      <label><input type="radio" name="colour" value="who"><span>Who watched</span></label>
+      <label><input type="radio" name="colour" value="quality"><span>Quality</span></label>
+      <label><input type="radio" name="colour" value="codec"><span>Codec</span></label>
+      <label><input type="radio" name="colour" value="decade"><span>Decade</span></label>
+      <label><input type="radio" name="colour" value="genre"><span>Genre</span></label>
+      <label><input type="radio" name="colour" value="network"><span>Network</span></label>
+    </fieldset>
+  </div>
+  <ul class="chart-key" data-space-legend></ul>
   <div class="space-grid" data-space>
     <div class="sunburst" data-sunburst>
       <svg viewBox="-100 -100 200 200" aria-hidden="true" focusable="false"></svg>
@@ -122,16 +136,59 @@
   {% endif %}
 </section>
 {% if state == 'ready' %}
-<section aria-labelledby="more-title">
-  <h2 id="more-title" class="group-title">Also worth a look</h2>
+<section class="card also" aria-labelledby="more-title">
+  <h2 id="more-title" class="card-title">Also worth a look</h2>
   <ul class="group">
+    {% if look.never.count %}
     <li>
       <a class="row" href="{{ url_for('preview.reclaim', view='never') }}">
         <span class="tile tile-plain">{{ icon('never') }}</span>
-        <span class="row-text"><span class="row-title">Never watched</span></span>
+        <span class="row-text"><span class="row-title">Never watched</span><span class="row-sub">{{ look.never.count }} titles</span></span>
+        <span class="row-value">{{ look.never.bytes|size }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
+    {% endif %}
+    {% if look.incomplete.count %}
+    <li>
+      <a class="row" href="{{ url_for('preview.look', kind='incomplete') }}">
+        <span class="tile tile-plain">{{ icon('other') }}</span>
+        <span class="row-text"><span class="row-title">Incomplete downloads</span><span class="row-sub">{{ look.incomplete.count }} files</span></span>
+        <span class="row-value">{{ look.incomplete.bytes|size }}</span>
+        {{ icon('chevron', 'row-chevron') }}
+      </a>
+    </li>
+    {% endif %}
+    {% if look.h264.count %}
+    <li>
+      <a class="row" href="{{ url_for('preview.look', kind='h264') }}">
+        <span class="tile tile-plain">{{ icon('movie') }}</span>
+        <span class="row-text"><span class="row-title">Older format (H.264)</span><span class="row-sub">{{ look.h264.count }} titles · estimate</span></span>
+        <span class="row-value">{{ look.h264.bytes|size }}</span>
+        {{ icon('chevron', 'row-chevron') }}
+      </a>
+    </li>
+    {% endif %}
+    {% if look.music.bytes %}
+    <li>
+      <a class="row" href="{{ url_for('preview.look', kind='music') }}">
+        <span class="tile tile-plain">{{ icon('storage') }}</span>
+        <span class="row-text"><span class="row-title">Music</span><span class="row-sub">{{ look.music.count }} files</span></span>
+        <span class="row-value">{{ look.music.bytes|size }}</span>
+        {{ icon('chevron', 'row-chevron') }}
+      </a>
+    </li>
+    {% endif %}
+    {% if look.uhd.count %}
+    <li>
+      <a class="row" href="{{ url_for('preview.look', kind='uhd') }}">
+        <span class="tile tile-plain">{{ icon('oversized') }}</span>
+        <span class="row-text"><span class="row-title">4K</span><span class="row-sub">{{ look.uhd.count }} titles</span></span>
+        <span class="row-value">{{ look.uhd.bytes|size }}</span>
+        {{ icon('chevron', 'row-chevron') }}
+      </a>
+    </li>
+    {% endif %}
     {% if summary.oversized_count %}
     <li>
       <a class="row" href="{{ url_for('preview.oversized') }}">

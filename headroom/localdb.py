@@ -282,6 +282,7 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
         guid_col = _pick(cols, "guid")
         parent_col = _pick(cols, "parent_id", "parentId")
         section_col = _pick(cols, "library_section_id", "librarySectionID", "librarySectionId")
+        index_col = _pick(cols, "index", "media_index", "mediaIndex")
         select = ["%s AS id" % id_col]
         if type_col:
             select.append("%s AS metadata_type" % type_col)
@@ -297,6 +298,8 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
             select.append("%s AS parent_id" % parent_col)
         if section_col:
             select.append("%s AS library_section_id" % section_col)
+        if index_col:
+            select.append("%s AS item_index" % index_col)
         items = {}
         for raw in conn.execute("SELECT %s FROM metadata_items" % ", ".join(select)):
             item = dict(raw)
@@ -310,6 +313,7 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
                 "metadata_type": item.get("metadata_type"),
                 "parent_id": item.get("parent_id"),
                 "library_section_id": item.get("library_section_id"),
+                "index": item.get("item_index"),
                 "files": [],
                 "size": 0,
                 "guids": [],

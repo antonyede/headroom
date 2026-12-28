@@ -964,14 +964,19 @@
 
   /* ---------- sunburst ---------- */
 
-  var CAT_VAR = { movies: "--cat-movies", tv: "--cat-tv", music: "--cat-music", other: "--cat-other", downloads: "--cat-downloads", junk: "--cat-junk", "movies-managed": "--cat-movies", "movies-untracked": "--cat-movies" };
+  var CAT_VAR = { movies: "--cat-movies", tv: "--cat-tv", music: "--cat-music", other: "--cat-other", downloads: "--cat-downloads", junk: "--cat-junk", "movies-managed": "--cat-movies", "movies-untracked": "--cat-movies", "movies-standalone": "--cat-movies" };
+  var VIEW_LABEL = { library: "Library", watched: "Watched status", who: "Who watched", quality: "Quality", codec: "Codec", decade: "Decade", genre: "Genre", network: "Network" };
 
   function initSunburst() {
-    var box = $("[data-sunburst]"), tree = readJson("tree-data", null);
-    if (!box || !tree) return;
+    var box = $("[data-sunburst]"), source = readJson("tree-data", null);
+    if (!box || !source) return;
     var svg = $("svg", box), center = $("[data-up]", box);
     var listEl = $("[data-space-list]"), crumbs = $("[data-space-crumbs]");
+    var legend = $("[data-space-legend]");
     var trail = [], arcs = {}, rowsById = {};
+    var view = source.default_view || "watched";
+    var libraryKids = null;
+    var tree = source;
 
     // Drop what has been "deleted" and re-total the folders above it.
     function prune(node) {
@@ -980,23 +985,83 @@
       node.bytes = sum(node.children, "bytes");
       return node.bytes ? node : null;
     }
-    var freed = removedBytes();
-    tree.children = tree.children.map(prune).filter(Boolean);
-    tree.bytes = sum(tree.children, "bytes");
-    tree.free = tree.total - tree.bytes;
-    if (!freed) tree.free = Math.max(tree.free, 0);
-    tree.name = "All storage";
+    function prepare(node) {
+      var freed = removedBytes();
+      node.children = (node.children || []).map(prune).filter(Boolean);
+      node.bytes = sum(node.children, "bytes");
+      node.free = node.total - node.bytes;
+      if (!freed) node.free = Math.max(node.free, 0);
+      node.name = "All storage";
+      return node;
+    }
+    source.views = source.views || {};
+    Object.keys(source.views).forEach(function (key) {
+      source.views[key] = (source.views[key] || []).map(prune).filter(Boolean);
+    });
+    prepare(source);
+    libraryKids = source.children.slice();
+
+    function applyView(next) {
+      view = next || "watched";
+      trail = [];
+      if (view === "library" || !source.views[view]) {
+        tree.children = libraryKids;
+      } else {
+        tree.children = source.views[view];
+      }
+      tree.bytes = sum(tree.children, "bytes");
+      tree.free = Math.max((tree.total || 0) - tree.bytes, 0);
+      drawLegend();
+      draw();
+    }
 
     function idOf(n) { return n.id || n.key; }
+    function kidsOf(n) {
+      if (n.reveal === "drill" && current() !== n) return [];
+      return n.children || [];
+    }
     function ordered(n) {
-      var kids = (n.children || []).slice();
-      if (/^show-/.test(n.id || "")) return kids;
+      var kids = kidsOf(n).filter(function (child) { return child.bytes > 0; });
+      if (/^show-/.test(n.id || "") || /^season-/.test(n.id || "")) return kids;
       return kids.sort(function (a, b) { return b.bytes - a.bytes; });
     }
     function current() { return trail.length ? trail[trail.length - 1] : tree; }
-    function color(category, depth, i) {
+    function toneColor(key, i) {
+      var known = { watched: "#34c759", partly: "#ff9f0a", never: "#8e8e93", Nobody: "#8e8e93", Unknown: "#8e8e93" };
+      if (known[key]) return known[key];
+      var hash = 0;
+      String(key || i).split("").forEach(function (ch) { hash = (hash * 33 + ch.charCodeAt(0)) % 360; });
+      return "hsl(" + hash + " 52% 46%)";
+    }
+    function color(category, depth, i, node) {
+      if (view !== "library") {
+        var tone = (node && (node.tone || node.watched)) || category;
+        return toneColor(tone, i);
+      }
       var strength = depth === 1 ? 100 : depth === 2 ? 84 - (i % 3) * 14 : 58 - (i % 3) * 10;
-      return "color-mix(in srgb, var(" + CAT_VAR[category] + ") " + strength + "%, var(--surface))";
+      var token = CAT_VAR[category] || "--cat-other";
+      return "color-mix(in srgb, var(" + token + ") " + strength + "%, var(--surface))";
+    }
+    function drawLegend() {
+      if (!legend) return;
+      legend.textContent = "";
+      var rows = view === "library"
+        ? [["Movies", "var(--cat-movies)", "movies"], ["TV Shows", "var(--cat-tv)", "tv"], ["Music", "var(--cat-music)", "music"], ["Other", "var(--cat-other)", "other"]]
+            .filter(function (row) {
+              return (tree.children || []).some(function (child) { return child.key === row[2] && child.bytes > 0; });
+            })
+            .map(function (row) { return [row[0], row[1]]; })
+        : (tree.children || []).slice(0, 8).map(function (child, i) { return [child.name, toneColor(child.tone || child.name, i)]; });
+      rows.forEach(function (row) {
+        var li = el("li");
+        var sw = el("i", "swatch");
+        sw.style.background = row[1];
+        li.appendChild(sw);
+        li.appendChild(document.createTextNode(row[0]));
+        legend.appendChild(li);
+      });
+      var note = el("li", "legend-note", VIEW_LABEL[view] || view);
+      legend.appendChild(note);
     }
 
     function sector(a0, a1, r0, r1) {
@@ -1035,7 +1100,7 @@
     }
 
     function ring(node, a0, a1, depth, category, path) {
-      if (depth > RINGS.length || !node.children) return;
+      if (depth > RINGS.length || !kidsOf(node).length) return;
       var denom = depth === 1 && node === tree ? (tree.total || tree.bytes) : node.bytes;
       var scale = denom ? (a1 - a0) / denom : 0;
       var angle = a0, small = 0, smallStart = 0;
@@ -1050,12 +1115,13 @@
         }
         var radii = RINGS[depth - 1];
         var p = svgEl("path", { d: sector(angle, angle + span, radii[0], radii[1]) }, svg);
-        p.style.fill = color(cat, depth, i);
+        p.style.fill = color(cat, depth, i, child);
+        p.setAttribute("data-tip", child.name + " · " + fmtSize(child.bytes));
         var id = idOf(child), childPath = path.concat(child);
         arcs[id] = p;
         p.addEventListener("pointerenter", function () { hot(id, child); });
         p.addEventListener("click", function () {
-          if (child.children) go(childPath); else hot(id, child);
+          if (kidsOf(child).length || (child.children && child.reveal === "drill")) go(childPath); else hot(id, child);
         });
         ring(child, angle, angle + span, depth + 1, cat, childPath);
         angle += span;
@@ -1079,7 +1145,7 @@
         var used = tree.total ? tree.bytes / tree.total * Math.PI * 2 : Math.PI * 2;
         if (tree.free > 0) svgEl("path", { d: sector(used, Math.PI * 2, RINGS[0][0], RINGS[0][1]), "class": "free-arc" }, svg);
       }
-      ring(node, 0, Math.PI * 2, 1, trail.length ? trail[0].key : "", trail);
+      ring(node, 0, Math.PI * 2, 1, trail.length ? (trail[0].key || trail[0].tone) : "", trail);
       center.disabled = !trail.length;
       rest();
 
@@ -1107,11 +1173,11 @@
         var sw = el("i", "swatch");
         sw.setAttribute("aria-hidden", "true");
         sw.style.background = child.key === "free" ? "var(--track)" :
-          color(trail.length ? trail[0].key : child.key, trail.length + 1 > 3 ? 3 : trail.length ? 2 : 1, i);
+          color(trail.length ? (trail[0].key || trail[0].tone) : (child.key || child.tone), trail.length + 1 > 3 ? 3 : trail.length ? 2 : 1, i, child);
         row.appendChild(sw);
         row.appendChild(el("span", "name", child.name));
         row.appendChild(el("span", "size", fmtSize(child.bytes)));
-        if (child.children) {
+        if (child.children && child.children.length) {
           row.type = "button";
           row.appendChild(icon("chevron", "row-chevron"));
           row.addEventListener("click", function () { go(trail.concat(child), true); });
@@ -1126,7 +1192,51 @@
 
     svg.addEventListener("pointerleave", function () { hot(""); });
     center.addEventListener("click", function () { go(trail.slice(0, -1), false); });
-    draw();
+    var colour = $("[data-colour]");
+    if (colour) {
+      colour.addEventListener("change", function () {
+        var picked = colour.querySelector("input:checked");
+        applyView(picked ? picked.value : "watched");
+      });
+    }
+    applyView(view);
+  }
+
+  function initLook() {
+    var button = $("[data-partial-review]");
+    if (!button) return;
+    var status = $("[data-partial-status]");
+    button.addEventListener("click", function () {
+      var ids = $$("[data-partial]:checked").map(function (input) { return input.value; });
+      if (!ids.length) {
+        if (status) status.textContent = "Select at least one file.";
+        return;
+      }
+      if (!canDelete()) {
+        if (status) status.textContent = document.body.getAttribute("data-delete-tip") || "Deletion is off.";
+        return;
+      }
+      button.disabled = true;
+      postJson(button.getAttribute("data-plan"), { ids: ids })
+        .then(function (plan) {
+          var names = (plan.items || []).map(function (item) { return item.name; }).join(", ");
+          var ok = window.confirm("Delete " + plan.count + " leftover file" + (plan.count === 1 ? "" : "s") +
+            " (" + fmtSize(plan.bytes) + ")? This cannot be undone.\n" + names);
+          if (!ok) {
+            button.disabled = false;
+            return null;
+          }
+          return postJson(button.getAttribute("data-delete"), { ids: ids });
+        })
+        .then(function (result) {
+          if (!result) return;
+          window.location.reload();
+        })
+        .catch(function (err) {
+          button.disabled = false;
+          if (status) status.textContent = err.message || "Could not delete those files.";
+        });
+    });
   }
 
   /* ---------- usage over time ---------- */
@@ -1453,7 +1563,10 @@
 
   initShell();
   initRefresh();
-  if (page === "overview") initOverview();
+  if (page === "overview") {
+    initOverview();
+    initLook();
+  }
   if (page === "reclaim") initReclaim();
   if (page === "oversized") initOversized();
   if (page === "storage") {

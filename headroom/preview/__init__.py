@@ -77,6 +77,25 @@ def _prepare():
         return library.source_of(cfg), str(exc)
 
 
+def _decorate_look(look, links):
+    look = json_copy(look)
+    for key in ("h264", "uhd"):
+        items = []
+        for item in (look.get(key) or {}).get("items") or []:
+            row = dict(item)
+            kind = "show" if str(row.get("id") or "").startswith("season-") else row.get("kind") or "movie"
+            row["links"] = model.entry_links({"kind": kind, "links_src": row.get("links_src") or {}}, links)
+            items.append(row)
+        if key in look:
+            look[key]["items"] = items
+    return look
+
+
+def json_copy(value):
+    import json
+    return json.loads(json.dumps(value))
+
+
 def _apply_keeps(entries):
     stored = library.load_keeps(_cfg())
     library.apply_keeps(entries, stored)
@@ -126,6 +145,7 @@ def _context(active):
                 "junk": [], "files": [], "duplicates": [],
             },
             "scan": {"ts": model.clock(), "total": 0},
+            "look": model.build_look([]),
         }
         # Quota can still be shown when the library services are down.
         store = _store()
@@ -142,6 +162,10 @@ def _context(active):
     else:
         data = model.page_data(state if not error else "ready")
         data = _live_storage(data)
+    if "look" not in data:
+        data["look"] = model.build_look(data.get("entries") or [])
+    if data.get("tree") is not None and "views" not in data["tree"] and data.get("entries"):
+        data["tree"] = model.build_tree(data["entries"])
     links = model.link_settings(_cfg())
     entries, oversized = model.decorate(
         data["entries"], data["oversized"], links, _poster_url)
@@ -160,6 +184,7 @@ def _context(active):
         "oversized": oversized,
         "summary": data["summary"],
         "tree": data["tree"],
+        "look": _decorate_look(data.get("look") or model.build_look([]), links),
         "report": data["report"],
         "scan": data["scan"],
         "source": mode,
@@ -191,6 +216,54 @@ def oversized():
 @bp.route("/storage")
 def storage():
     return render_template(PAGES["storage"], **_context("storage"))
+
+
+LOOK_VIEWS = {
+    "incomplete": "Incomplete downloads",
+    "h264": "Older format",
+    "music": "Music",
+    "uhd": "4K",
+}
+
+
+@bp.route("/look/<kind>")
+def look(kind):
+    if kind not in LOOK_VIEWS:
+        abort(404)
+    context = _context("overview")
+    context["look_kind"] = kind
+    context["look_title"] = LOOK_VIEWS[kind]
+    return render_template("preview/look.html", **context)
+
+
+@bp.route("/api/look/incomplete/plan", methods=["POST"])
+def api_incomplete_plan():
+    denied = _require_delete()
+    if denied:
+        return denied
+    _mode, error = _prepare()
+    if error:
+        return jsonify({"error": error}), 502
+    try:
+        planned = removal.plan_partials(_cfg(), (request.get_json(silent=True) or {}).get("ids"), _store())
+    except removal.RemovalError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+    return jsonify(planned)
+
+
+@bp.route("/api/look/incomplete", methods=["POST"])
+def api_incomplete_delete():
+    denied = _require_delete()
+    if denied:
+        return denied
+    _mode, error = _prepare()
+    if error:
+        return jsonify({"error": error}), 502
+    try:
+        result = removal.delete_partials(_cfg(), (request.get_json(silent=True) or {}).get("ids"), _store())
+    except removal.RemovalError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+    return jsonify(result)
 
 
 @bp.route("/api/library/directories")
