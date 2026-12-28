@@ -17,9 +17,12 @@ changed over time, and which directories use the most space.
 - Shows how much deleting each folder would really free. Files that Sonarr
   and Radarr hardlink into your library only free space once every copy is
   gone, so a 500 GiB downloads folder can free almost nothing.
-- Reports space you could free: leftover downloads that no Transmission
-  torrent uses, cache, log and trash folders, the largest files, and likely
-  duplicates. It only reports. It never deletes anything.
+- Ranks films and shows by the space a removal would free, times how long
+  they have sat unwatched. Favourites count half.
+- Deletes a chosen film or seasons through Radarr and Sonarr, and removes the
+  matching Transmission torrent. Deletion needs a password in the config.
+- Reports leftover downloads, cache folders, large files and likely duplicates
+  on the Files page. That page only reports.
 - Runs without root or Docker. It needs only Flask and Waitress, and keeps all
   its files in your home directory.
 - Runs as a user-level systemd service. It can sit behind Ultra.cc's Nginx at a
@@ -76,14 +79,19 @@ service after changing it: `systemctl --user restart headroom`.
 | | `duplicate_min_size_mb` | `100` | Minimum size for the duplicate check. `0` turns it off. |
 | | `junk_defaults` | `true` | Report the built-in cache, log and trash folders. |
 | | `junk` | empty | Extra folders to report, as comma-separated patterns relative to `[directories] path`. |
-| `transmission` | `enabled` | `false` | Look for leftover downloads. |
+| `tautulli` | `url` / `api_key` | empty | Tautulli base URL and API key. On Ultra.cc the URL looks like `https://<user>.<server>.usbx.me/tautulli`. |
+| `sonarr` | `url` / `api_key` | empty | Sonarr v4 base URL and API key. The key is sent as `X-Api-Key`. |
+| `radarr` | `url` / `api_key` | empty | Radarr 7 base URL and API key. The key is sent as `X-Api-Key`. |
+| `library` | `source` | `auto` | `live` reads those services, `fixture` uses sample data, `auto` picks live only when all three are configured. |
+| | `cache_seconds` | `180` | How long a library read is reused. |
+| `transmission` | `enabled` | `false` | Look for leftover downloads, and remove a torrent when its title is deleted. |
 | | `url` | empty | RPC URL, e.g. `http://127.0.0.1:12346/transmission/rpc`. Empty reads the port from `~/.config/transmission-daemon/settings.json`. |
 | | `username` / `password` | empty | Transmission web UI login. |
 | | `download_dirs` | empty | Extra comma-separated folders to check for leftovers. |
 | `storage` | `data_dir` | `~/.local/share/headroom` | Location of the SQLite database and log files. |
-| `auth` | `username` / `password_hash` | empty | Optional HTTP Basic auth. Generate the hash with `--hash-password`. |
-| `links` | `radarr_url` / `sonarr_url` / `plex_url` / `tautulli_url` / `transmission_url` | empty | Optional app addresses for the design preview. Each must start with `http://` or `https://`. Do not put API keys or tokens in them. |
-| | `plex_server_id` | empty | Plex server id used in preview Plex links. |
+| `auth` | `username` / `password_hash` | empty | HTTP Basic auth. Deletion stays disabled until `password_hash` is set. Generate the hash with `--hash-password`. |
+| `links` | `plex_url` / `transmission_url` | empty | Optional addresses for the Open in menu. Radarr, Sonarr and Tautulli links use the service URLs above. |
+| | `plex_server_id` | empty | Plex server id used in Plex links. |
 
 ## Operation
 
@@ -108,13 +116,20 @@ tail -f ~/.local/share/headroom/headroom.log
 
 | Path | Purpose |
 |---|---|
-| `/` | Dashboard |
+| `/` | Overview: quota, the ranked list and usage over time |
+| `/reclaim` | The full ranked list, keep list and removal |
+| `/oversized` | Files that are large for their length and rarely watched |
+| `/storage` | Folder sizes and the scan report |
 | `/api/status` | Latest reading, warning level, 24h and 7d change |
-| `/api/history?range=24h\|7d\|30d\|1y` | Readings for the chart, reduced to at most about 400 points |
-| `/api/directories?path=files/tv` | Largest sub-folders of a folder from the latest scan, with `freeable` bytes. `path` is relative to the scan root; omit it for the top level. |
-| `/api/reclaim` | The "Space you could free" report from the latest scan |
+| `/api/history?range=24h\|7d\|30d\|1y` | Quota readings, reduced to at most about 400 points |
+| `/api/library/history?range=90d` | Usage chart for the overview |
+| `/api/directories?path=files/tv` | Largest sub-folders from the latest scan |
+| `/api/plan?target_gb=300` | Titles that meet a space target, walking the ranked list |
+| `/api/remove/plan` | `POST` a dry run of a removal. Needs the CSRF token. |
+| `/api/remove` | `POST` to carry out that removal. Needs the CSRF token and a configured password. |
 | `/api/rescan` | `POST` with header `X-Headroom: 1` to start a scan now |
 | `/healthz` | Liveness check. Needs no login. |
+| `/preview/` | Redirects to `/` |
 
 **Backups.** All history is in `~/.local/share/headroom/headroom.db`. To back it
 up while Headroom is running:
@@ -143,7 +158,7 @@ up while Headroom is running:
   "frees" only for folders that contain every link. Folder sizes still count
   each file once, like `du`, so they add up.
 - **Leftover downloads.** Before each scan, Headroom reads Transmission's
-  torrent list over RPC (`session-get` and `torrent-get` only). An entry in a
+  torrent list over RPC. An entry in a
   download folder is reported if no torrent's data is at that path (with or
   without `.part`) and it is not itself another download folder. Entries
   changed after the list was read are skipped, so a torrent added mid-scan
@@ -151,9 +166,9 @@ up while Headroom is running:
 - **Base URL.** A small WSGI middleware moves the `base_url` prefix into
   `SCRIPT_NAME`. The page uses relative URLs. This means the same instance works
   both behind Nginx at `/headroom/` and directly at `http://host:port/`.
-- **Front end.** The front end is one HTML page, about 300 lines of plain
-  JavaScript and an inline SVG chart. It has no CDN or build step, refreshes
-  every 60 seconds, and follows the system light or dark setting.
+- **Front end.** The pages are server-rendered HTML with plain JavaScript and
+  inline SVG. There is no CDN or build step. The layout follows the system
+  light or dark setting.
 
 ## Troubleshooting
 
@@ -179,27 +194,29 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pytest
 
 The tests use a fake `quota` script, so they run on any Linux machine.
 
-## Design preview
+## Ranking and removal
 
-Open `/headroom/preview/` (or `/preview/` when no base URL is set) to see a
-design preview of a later Headroom layout. It uses sample data only: nothing
-is read from Tautulli, Sonarr or Radarr, and nothing is deleted. Add
-`?state=loading`, `?state=empty` or `?state=error` to preview those screens.
-The new design is intended to replace `/` once approved; the swap happens
-with the backend work.
-
-The preview ranks films and shows by one index: the space the default action
+Headroom ranks films and shows by one index: the space the default action
 would free, times the months since anyone watched it, or since it was added if
 nobody has. A favourite counts half. A film is a favourite after a second play
 or a second viewer. A show is a favourite when two people watched it or an
-episode was replayed. Nothing else changes the index. Ratings do not affect it. Anything added in the last 90 days stays off the ranked
+episode was replayed. Anything added in the last 90 days stays off the ranked
 list. For a show, the default action removes every season before the current
-one, and any season can still be ticked by hand. A kept title stays ranked
-and stays out of the plan until it is unkept. `GET /preview/api/plan?target_gb=300`
-walks that ranked list from the top until the space target is met, and
-`keep=` replaces the sample keep list. `GET /preview/api/history?range=90d`
-returns category history. Poster images come from `/preview/art/<id>` and
-are generated placeholders.
+one, and any season can still be ticked by hand. A space target may overshoot
+slightly. Keep applies to the whole title.
+
+Plex items are matched to Sonarr and Radarr by TVDB, TMDB or IMDB id, then by
+path. A film is deleted in Radarr with its files, and excluded so it is not
+grabbed again. Chosen seasons are unmonitored in Sonarr and their episode
+files are deleted. Removing every season deletes the series and adds an
+import-list exclusion. The matching Transmission torrent is removed with its
+data. There is no undo. The confirmation shows the server's dry run first.
+
+Deletion is refused until `[auth] password_hash` is set. API keys are never
+written to the page, the JSON, or the log.
+
+With `[library] source = fixture`, the same screens use sample data and do
+not contact Tautulli, Sonarr or Radarr.
 
 ## Project layout
 
@@ -214,8 +231,11 @@ headroom/            application package
   transmission.py    reads Transmission's torrent list, finds leftovers
   monitor.py         background polling and scan threads
   storage.py         SQLite persistence
-  preview/           design-preview fixtures and view model
-  templates/, static/  the dashboard
+  tautulli.py, sonarr.py, radarr.py  service clients
+  library.py         live library read, matching and cache
+  removal.py         removal dry run and delete
+  preview/           view model and sample fixtures
+  templates/, static/  the web interface
 config.example.ini   annotated configuration
 install.sh           Ultra.cc installer (venv, config, systemd unit)
 update.sh            updater with rollback; --enable-auto for hourly updates

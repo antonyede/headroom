@@ -24,6 +24,23 @@ ABANDON_DAYS = 90
 PLAN_CAP_GB = 2000
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 _CACHE = {}  # type: Dict[str, Any]
+_RUNTIME = {"payloads": None, "now": None}  # type: Dict[str, Any]
+
+
+def clock() -> int:
+    if _RUNTIME["now"] is not None:
+        return int(_RUNTIME["now"])
+    return NOW
+
+
+def use_runtime(payloads: Optional[Dict[str, Any]], now: Optional[int]) -> None:
+    _RUNTIME["payloads"] = payloads
+    _RUNTIME["now"] = now
+    _CACHE.clear()
+
+
+def clear_runtime() -> None:
+    use_runtime(None, None)
 
 DEFAULT_LINKS = {
     "radarr_url": "https://radarr.example",
@@ -36,6 +53,11 @@ DEFAULT_LINKS = {
 
 
 def _load(name: str) -> Any:
+    payloads = _RUNTIME["payloads"]
+    if payloads is not None:
+        if name not in payloads:
+            raise KeyError("live library snapshot is missing %s" % name)
+        return payloads[name]
     if name not in _CACHE:
         with open(os.path.join(FIXTURES_DIR, name), encoding="utf-8") as fh:
             _CACHE[name] = json.load(fh)
@@ -140,7 +162,7 @@ def _inactive_names() -> set:
     for row in _rows("get_users_table.json"):
         seen = parse_ts(row.get("last_seen"))
         name = row.get("friendly_name") or row.get("username") or ""
-        if name and (seen is None or seen < NOW - INACTIVE_DAYS * DAY):
+        if name and (seen is None or seen < clock() - INACTIVE_DAYS * DAY):
             names.add(name)
     return names
 
@@ -151,11 +173,11 @@ def _torrent_ids() -> set:
 
 
 def _in_grace(added_ts: int) -> bool:
-    return int(added_ts) > NOW - GRACE_DAYS * DAY
+    return int(added_ts) > clock() - GRACE_DAYS * DAY
 
 
 def months_idle(basis_ts: int) -> float:
-    return round(max(0.0, (NOW - int(basis_ts)) / (MONTH_DAYS * DAY)), 1)
+    return round(max(0.0, (clock() - int(basis_ts)) / (MONTH_DAYS * DAY)), 1)
 
 
 def reclaim_index(reclaim_bytes: int, months: float, favourite: bool) -> int:
@@ -322,7 +344,7 @@ def build_library() -> Dict:
         plays = movie_plays.get(key) or []
         last, play_count, names = _play_stats(plays)
         watchers = _watchers(plays, inactive, "movie")
-        added = parse_ts(media.get("added_at")) or parse_ts(movie.get("added")) or NOW
+        added = parse_ts(media.get("added_at")) or parse_ts(movie.get("added")) or clock()
         size = int(file_info.get("size") or movie.get("sizeOnDisk") or 0)
         runtime = int(movie.get("runtime") or 0)
         never = last is None
@@ -375,7 +397,7 @@ def build_library() -> Dict:
         watchers = _watchers(plays, inactive, "show")
         show_status = "continuing" if series.get("status") == "continuing" else "ended"
         media_show = show_media.get(_norm(title)) or {}
-        added_show = parse_ts(media_show.get("added_at")) or parse_ts(series.get("added")) or NOW
+        added_show = parse_ts(media_show.get("added_at")) or parse_ts(series.get("added")) or clock()
         never = last is None
         inactive_only = bool(watchers) and all(w["inactive"] for w in watchers)
         was_favourite = _show_favourite(plays, len(watchers))
@@ -541,7 +563,7 @@ def _abandon_count(plays: List[Dict]) -> int:
 def _abandoned(plays: List[Dict], last: Optional[int], on_disk_episodes: int) -> bool:
     if not plays or last is None:
         return False
-    if last > NOW - ABANDON_DAYS * DAY:
+    if last > clock() - ABANDON_DAYS * DAY:
         return False
     episodes = set()
     for row in plays:
@@ -558,7 +580,7 @@ def _active_viewers(plays: List[Dict], inactive: set) -> List[Dict]:
         ts = parse_ts(row.get("date")) or 0
         if not name or name in inactive:
             continue
-        if ts < NOW - ACTIVE_DAYS * DAY:
+        if ts < clock() - ACTIVE_DAYS * DAY:
             continue
         try:
             season = int(row.get("parent_media_index"))
@@ -605,7 +627,7 @@ def _assign_roles(seasons: List[Dict], plays: List[Dict], active: List[Dict],
         ts = parse_ts(row.get("date"))
         if ts is not None:
             last_play = ts if last_play is None else max(last_play, ts)
-    idle = last_play is None or last_play < NOW - ACTIVE_DAYS * DAY
+    idle = last_play is None or last_play < clock() - ACTIVE_DAYS * DAY
     lapsed = (show_status == "ended" and idle) or abandoned or never or inactive_only
 
     if lapsed or not active:
@@ -859,8 +881,17 @@ def link_settings(cfg: Any = None) -> Dict[str, str]:
     links = dict(DEFAULT_LINKS)
     if cfg is None:
         return links
-    for key in DEFAULT_LINKS:
-        value = getattr(cfg, key, "") or ""
+    # Service base URLs win, so the Open in menu follows the same addresses
+    # Headroom uses to read the library.
+    mapping = {
+        "radarr_url": getattr(cfg, "radarr_url", "") or "",
+        "sonarr_url": getattr(cfg, "sonarr_url", "") or "",
+        "tautulli_url": getattr(cfg, "tautulli_url", "") or "",
+        "plex_url": getattr(cfg, "plex_url", "") or "",
+        "plex_server_id": getattr(cfg, "plex_server_id", "") or "",
+        "transmission_url": getattr(cfg, "transmission_url", "") or "",
+    }
+    for key, value in mapping.items():
         if value:
             links[key] = value.rstrip("/")
     return links
@@ -922,9 +953,9 @@ def build_quota() -> Dict:
     return {
         "used": used, "total": total, "free": max(total - used, 0),
         "percent": round(percent, 1) if percent is not None else 0.0,
-        "change_24h": _change_from(points, used_now, NOW - 86400),
-        "change_7d": _change_from(points, used_now, NOW - 7 * 86400),
-        "ts": NOW, "_percent_raw": percent,
+        "change_24h": _change_from(points, used_now, clock() - 86400),
+        "change_7d": _change_from(points, used_now, clock() - 7 * 86400),
+        "ts": clock(), "_percent_raw": percent,
     }
 
 
@@ -1027,7 +1058,7 @@ def page_data(state: str = "ready") -> Dict:
     entries = [] if empty else library["entries"]
     over = [] if empty else oversized
     return {
-        "now": NOW, "quota_raw": quota, "percent_raw": percent,
+        "now": clock(), "quota_raw": quota, "percent_raw": percent,
         "entries": entries,
         "oversized": over,
         "summary": build_summary(library["entries"], oversized, empty=empty),
@@ -1073,9 +1104,11 @@ def format_size(value: Optional[int]) -> str:
     return "%s%s %s" % (sign, text, unit)
 
 
-def format_ago(ts: Optional[int], now: int = NOW) -> str:
+def format_ago(ts: Optional[int], now: Optional[int] = None) -> str:
     if ts is None:
         return "never"
+    if now is None:
+        now = clock()
     days = max(0, now - int(ts)) // 86400
     if days <= 0:
         return "today"

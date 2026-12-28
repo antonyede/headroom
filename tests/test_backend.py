@@ -1,0 +1,451 @@
+import json
+import stat
+import textwrap
+from io import BytesIO
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from werkzeug.security import generate_password_hash
+
+from headroom import library, match, removal
+from headroom.app import create_app
+from headroom.config import load_config
+from headroom.monitor import Monitor
+from headroom.preview import model
+from headroom.redact import scrub, scrub_url
+from headroom.storage import Store
+
+FAKE_QUOTA = """#!/bin/sh
+cat <<'OUT'
+Disk quotas for user test (uid 1000):
+     Filesystem   space   quota   limit   grace   files   quota   limit   grace
+      /dev/sda1    850G   1000G   1000G            10       0       0
+OUT
+"""
+
+TAUTULLI_KEY = "tautulli-test-key"
+SONARR_KEY = "sonarr-test-key"
+RADARR_KEY = "radarr-test-key"
+
+
+class FakeResponse:
+    def __init__(self, payload, status=200, content_type="application/json"):
+        self._payload = payload
+        self.status = status
+        self.headers = {"Content-Type": content_type}
+
+    def read(self):
+        if isinstance(self._payload, (bytes, bytearray)):
+            return bytes(self._payload)
+        return json.dumps(self._payload).encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def _ok(data):
+    return {"response": {"result": "success", "message": None, "data": data}}
+
+
+MOVIE = {
+    "id": 11, "title": "Paper Lantern", "year": 2019, "tmdbId": 4242,
+    "imdbId": "tt4242", "path": "/data/movies/Paper Lantern (2019)",
+    "hasFile": True, "monitored": True, "runtime": 110,
+    "added": "2024-01-01T00:00:00Z", "sizeOnDisk": 8 * 1024 ** 3,
+    "movieFile": {
+        "id": 91, "size": 8 * 1024 ** 3,
+        "path": "/data/movies/Paper Lantern (2019)/paper-lantern.mkv",
+        "quality": {"quality": {"name": "Bluray-1080p", "source": "bluray",
+                                "resolution": 1080}},
+        "mediaInfo": {"videoCodec": "x264", "resolution": "1920x1080"},
+    },
+}
+SERIES = {
+    "id": 21, "title": "Harbour Notes", "year": 2018, "tvdbId": 9001,
+    "imdbId": "tt9001", "titleSlug": "harbour-notes",
+    "path": "/data/tv/Harbour Notes", "monitored": True, "status": "ended",
+    "runtime": 45, "added": "2024-01-01T00:00:00Z",
+    "seasons": [
+        {"seasonNumber": 1, "monitored": True,
+         "statistics": {"episodeFileCount": 2, "episodeCount": 2,
+                        "totalEpisodeCount": 2, "sizeOnDisk": 4 * 1024 ** 3}},
+        {"seasonNumber": 2, "monitored": True,
+         "statistics": {"episodeFileCount": 2, "episodeCount": 2,
+                        "totalEpisodeCount": 2, "sizeOnDisk": 4 * 1024 ** 3}},
+    ],
+}
+EPISODES = [
+    {"id": 201, "seriesId": 21, "seasonNumber": 1,
+     "path": "/data/tv/Harbour Notes/Season 1/e1.mkv",
+     "quality": {"quality": {"name": "WEBDL-1080p", "source": "webdl", "resolution": 1080}},
+     "mediaInfo": {"videoCodec": "x265"}},
+    {"id": 202, "seriesId": 21, "seasonNumber": 2,
+     "path": "/data/tv/Harbour Notes/Season 2/e1.mkv",
+     "quality": {"quality": {"name": "WEBDL-1080p", "source": "webdl", "resolution": 1080}},
+     "mediaInfo": {"videoCodec": "x265"}},
+]
+
+
+class FakeServices:
+    def __init__(self):
+        self.calls = []
+        self.down = set()
+        self.series = json.loads(json.dumps(SERIES))
+
+    def urlopen(self, req, timeout=30):
+        url = req.full_url if hasattr(req, "full_url") else req.get_full_url()
+        method = req.get_method()
+        headers = {k.lower(): v for k, v in req.header_items()}
+        body = req.data
+        self.calls.append({"url": url, "method": method, "headers": headers, "body": body})
+        parts = urlsplit(url)
+        host = parts.path
+        if "tautulli" in parts.netloc or parts.path.endswith("/api/v2") or "/api/v2" in parts.path:
+            if "tautulli" in self.down:
+                raise OSError("tautulli down")
+            return self._tautulli(parts)
+        if "sonarr" in parts.netloc or "/sonarr/" in parts.path:
+            if "sonarr" in self.down:
+                raise OSError("sonarr down")
+            assert headers.get("x-api-key") == SONARR_KEY
+            return self._sonarr(method, parts, body)
+        if "radarr" in parts.netloc or "/radarr/" in parts.path:
+            if "radarr" in self.down:
+                raise OSError("radarr down")
+            assert headers.get("x-api-key") == RADARR_KEY
+            return self._radarr(method, parts)
+        if "transmission" in parts.path or parts.path.endswith("/rpc"):
+            return self._transmission(body)
+        raise AssertionError("unexpected url " + url)
+
+    def _tautulli(self, parts):
+        query = parse_qs(parts.query)
+        assert query.get("apikey") == [TAUTULLI_KEY]
+        cmd = query.get("cmd", [""])[0]
+        if cmd == "get_libraries":
+            return FakeResponse(_ok([
+                {"section_id": "1", "section_type": "movie"},
+                {"section_id": "2", "section_type": "show"},
+            ]))
+        if cmd == "get_library_media_info":
+            section = query.get("section_id", [""])[0]
+            media_type = query.get("media_type", [""])[0]
+            if section == "1":
+                rows = [{"rating_key": "501", "title": "Paper Lantern", "year": "2019",
+                         "added_at": "1700000000", "video_resolution": "1080",
+                         "video_codec": "h264"}]
+            elif media_type == "season":
+                rows = [
+                    {"rating_key": "701", "parent_rating_key": "601", "media_index": "1",
+                     "added_at": "1700000000", "video_resolution": "1080", "video_codec": "hevc"},
+                    {"rating_key": "702", "parent_rating_key": "601", "media_index": "2",
+                     "added_at": "1700000000", "video_resolution": "1080", "video_codec": "hevc"},
+                ]
+            else:
+                rows = [{"rating_key": "601", "title": "Harbour Notes", "year": "2018",
+                         "added_at": "1700000000"}]
+            return FakeResponse(_ok({"data": rows, "recordsFiltered": len(rows)}))
+        if cmd == "get_history":
+            rows = [{
+                "date": 1700001000, "user": "mira", "friendly_name": "Mira",
+                "media_type": "movie", "rating_key": 501, "title": "Paper Lantern",
+                "year": 2019, "percent_complete": 100, "watched_status": 1,
+            }]
+            return FakeResponse(_ok({"data": rows, "recordsFiltered": 1}))
+        if cmd == "get_users":
+            return FakeResponse(_ok([
+                {"user_id": 1, "username": "mira", "friendly_name": "Mira",
+                 "last_seen": 1800000000},
+            ]))
+        if cmd == "get_metadata":
+            key = query.get("rating_key", [""])[0]
+            if key == "501":
+                return FakeResponse(_ok({
+                    "rating_key": "501", "guid": "plex://movie/abc",
+                    "guids": ["tmdb://4242", "imdb://tt4242"],
+                    "thumb": "/library/metadata/501/thumb/1",
+                    "media_info": [{"parts": [{"file": MOVIE["movieFile"]["path"]}]}],
+                }))
+            return FakeResponse(_ok({
+                "rating_key": "601", "guid": "plex://show/def",
+                "guids": [{"id": "tvdb://9001"}],
+                "thumb": "/library/metadata/601/thumb/1",
+                "media_info": [{"parts": [{"file": "/data/tv/Harbour Notes/Season 1/e1.mkv"}]}],
+            }))
+        if cmd == "pms_image_proxy":
+            return FakeResponse(b"poster-bytes", content_type="image/jpeg")
+        raise AssertionError("unexpected tautulli cmd " + cmd)
+
+    def _sonarr(self, method, parts, body):
+        path = parts.path
+        if method == "GET" and path.endswith("/api/v3/series"):
+            return FakeResponse([self.series])
+        if method == "GET" and path.endswith("/api/v3/series/21"):
+            return FakeResponse(self.series)
+        if method == "GET" and path.endswith("/api/v3/episodefile"):
+            return FakeResponse(EPISODES)
+        if method == "PUT" and path.endswith("/api/v3/series/21"):
+            self.series = json.loads(body.decode("utf-8"))
+            return FakeResponse(self.series)
+        if method == "DELETE" and "/api/v3/episodefile/" in path:
+            return FakeResponse({})
+        if method == "DELETE" and path.endswith("/api/v3/series/21"):
+            query = parse_qs(parts.query)
+            assert query.get("deleteFiles") == ["true"]
+            assert query.get("addImportListExclusion") == ["true"]
+            return FakeResponse({})
+        raise AssertionError("unexpected sonarr " + method + " " + path)
+
+    def _radarr(self, method, parts):
+        path = parts.path
+        if method == "GET" and path.endswith("/api/v3/movie"):
+            return FakeResponse([MOVIE])
+        if method == "GET" and path.endswith("/api/v3/moviefile"):
+            return FakeResponse([MOVIE["movieFile"]])
+        if method == "DELETE" and path.endswith("/api/v3/movie/11"):
+            query = parse_qs(parts.query)
+            assert query.get("deleteFiles") == ["true"]
+            assert query.get("addImportExclusion") == ["true"]
+            return FakeResponse({})
+        raise AssertionError("unexpected radarr " + method + " " + path)
+
+    def _transmission(self, body):
+        payload = json.loads(body.decode("utf-8"))
+        method = payload["method"]
+        if method == "torrent-get":
+            return FakeResponse({"result": "success", "arguments": {"torrents": [{
+                "id": 7, "hashString": "abc123", "name": "Paper Lantern (2019)",
+                "downloadDir": "/data/movies",
+                "files": [{"name": "Paper Lantern (2019)/paper-lantern.mkv"}],
+            }, {
+                "id": 8, "hashString": "def456", "name": "Harbour Notes S1",
+                "downloadDir": "/data/tv",
+                "files": [{"name": "Harbour Notes/Season 1/e1.mkv"}],
+            }]}})
+        if method == "torrent-remove":
+            assert payload["arguments"]["delete-local-data"] is True
+            return FakeResponse({"result": "success", "arguments": {}})
+        if method == "session-get":
+            return FakeResponse({"result": "success", "arguments": {
+                "download-dir": "/data/downloads"}})
+        raise AssertionError("unexpected transmission " + method)
+
+
+@pytest.fixture
+def live_env(tmp_path, monkeypatch):
+    script = tmp_path / "fakequota"
+    script.write_text(FAKE_QUOTA)
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    conf = tmp_path / "config.ini"
+    conf.write_text(textwrap.dedent("""
+        [server]
+        port = 12345
+        base_url = headroom/
+        [monitor]
+        quota_command = %s
+        [directories]
+        path = %s
+        [storage]
+        data_dir = %s
+        [library]
+        source = live
+        [tautulli]
+        url = https://box.example/tautulli
+        api_key = %s
+        [sonarr]
+        url = https://box.example/sonarr
+        api_key = %s
+        [radarr]
+        url = https://box.example/radarr
+        api_key = %s
+        [transmission]
+        enabled = true
+        url = http://127.0.0.1:9091/transmission/rpc
+        [auth]
+        username = me
+        password_hash = %s
+    """ % (script, tmp_path, tmp_path / "data", TAUTULLI_KEY, SONARR_KEY, RADARR_KEY,
+           generate_password_hash("pw"))))
+    cfg = load_config(str(conf))
+    store = Store(cfg.db_path)
+    store.add_reading(850 * 1024 ** 3, 1000 * 1024 ** 3)
+    mon = Monitor(cfg, store)
+    fake = FakeServices()
+    monkeypatch.setattr("urllib.request.urlopen", fake.urlopen)
+    library.invalidate()
+    removal.reset_fixture_removed()
+    model.clear_runtime()
+    return cfg, store, mon, fake, conf
+
+
+def _auth_client(cfg, store, mon):
+    client = create_app(cfg, store, mon).test_client()
+    client.environ_base["HTTP_AUTHORIZATION"] = "Basic bWU6cHc="
+    return client
+
+
+def _csrf(client):
+    page = client.get("/headroom/reclaim")
+    assert page.status_code == 200
+    marker = 'data-csrf="'
+    body = page.data.decode("utf-8")
+    start = body.index(marker) + len(marker)
+    return body[start:body.index('"', start)]
+
+
+def test_guid_match_beats_path_and_path_is_the_fallback():
+    movies = [MOVIE]
+    meta = {"guids": ["tmdb://4242"], "media_info": [{"parts": [{"file": "/elsewhere/x.mkv"}]}]}
+    assert match.match_movie(meta, movies)["id"] == 11
+    path_only = {"guids": [], "media_info": [{"parts": [
+        {"file": "/data/movies/Paper Lantern (2019)/paper-lantern.mkv"}]}]}
+    assert match.match_movie(path_only, movies)["id"] == 11
+    shows = [SERIES]
+    show_meta = {"guids": ["tvdb://9001"]}
+    assert match.match_show(show_meta, shows)["id"] == 21
+    show_path = {"media_info": [{"parts": [
+        {"file": "/data/tv/Harbour Notes/Season 1/e1.mkv"}]}]}
+    assert match.match_show(show_path, shows)["id"] == 21
+
+
+def test_live_library_matches_and_ranks(live_env):
+    cfg, store, mon, fake, _conf = live_env
+    client = _auth_client(cfg, store, mon)
+    page = client.get("/headroom/reclaim")
+    assert page.status_code == 200
+    body = page.data.decode("utf-8")
+    assert "Paper Lantern" in body
+    assert "Harbour Notes" in body
+    assert TAUTULLI_KEY not in body
+    assert SONARR_KEY not in body
+    assert RADARR_KEY not in body
+    assert any("cmd=get_history" in call["url"] and "grouping=0" in call["url"]
+               for call in fake.calls)
+    assert any(call["headers"].get("x-api-key") == SONARR_KEY for call in fake.calls)
+    art = client.get("/headroom/art/movie-11")
+    assert art.status_code == 200
+    assert art.data == b"poster-bytes"
+    assert TAUTULLI_KEY not in art.data.decode("latin1")
+
+
+def test_service_down_is_shown_without_the_key(live_env):
+    cfg, store, mon, fake, _conf = live_env
+    fake.down.add("tautulli")
+    client = _auth_client(cfg, store, mon)
+    page = client.get("/headroom/")
+    assert page.status_code == 200
+    body = page.data.decode("utf-8")
+    assert 'data-state="error"' in body
+    assert "Tautulli" in body
+    assert TAUTULLI_KEY not in body
+    api = client.get("/headroom/api/plan?target_gb=10")
+    assert api.status_code == 502
+    assert TAUTULLI_KEY not in api.get_data(as_text=True)
+
+
+def test_keys_are_redacted():
+    raw = "https://box.example/tautulli/api/v2?apikey=%s&cmd=get_users" % TAUTULLI_KEY
+    assert TAUTULLI_KEY not in scrub_url(raw, (TAUTULLI_KEY,))
+    assert TAUTULLI_KEY not in scrub("key " + TAUTULLI_KEY, (TAUTULLI_KEY,))
+
+
+def test_delete_refused_without_password(live_env):
+    cfg, store, mon, _fake, _conf = live_env
+    cfg.password_hash = ""
+    cfg.username = ""
+    client = create_app(cfg, store, mon).test_client()
+    page = client.get("/headroom/reclaim")
+    assert page.status_code == 200
+    assert b"data-can-delete=\"0\"" in page.data
+    assert b"Set a password" in page.data
+    denied = client.post("/headroom/api/remove", json={"items": [{"id": "movie-11"}]})
+    assert denied.status_code == 403
+    plan = client.post("/headroom/api/remove/plan", json={"items": [{"id": "movie-11"}]})
+    assert plan.status_code == 403
+
+
+def test_movie_delete_excludes_and_removes_torrent(live_env):
+    cfg, store, mon, fake, _conf = live_env
+    client = _auth_client(cfg, store, mon)
+    token = _csrf(client)
+    headers = {"X-CSRF-Token": token}
+    planned = client.post("/headroom/api/remove/plan",
+                          json={"items": [{"id": "movie-11"}]}, headers=headers)
+    assert planned.status_code == 200
+    body = planned.get_json()
+    assert body["count"] == 1
+    assert any(action["service"] == "Radarr" for action in body["actions"])
+    done = client.post("/headroom/api/remove",
+                       json={"items": [{"id": "movie-11"}]}, headers=headers)
+    assert done.status_code == 200
+    deletes = [call for call in fake.calls
+               if call["method"] == "DELETE" and "/api/v3/movie/11" in call["url"]]
+    assert deletes
+    assert "deleteFiles=true" in deletes[0]["url"]
+    assert "addImportExclusion=true" in deletes[0]["url"]
+    removed = [call for call in fake.calls
+               if call["body"] and b"torrent-remove" in call["body"]]
+    assert removed
+    assert RADARR_KEY not in done.get_data(as_text=True)
+
+
+def test_season_unmonitor_and_episode_delete(live_env):
+    cfg, store, mon, fake, _conf = live_env
+    client = _auth_client(cfg, store, mon)
+    token = _csrf(client)
+    headers = {"X-CSRF-Token": token}
+    done = client.post(
+        "/headroom/api/remove",
+        json={"items": [{"id": "show-21", "seasons": ["season-21-1"]}]},
+        headers=headers,
+    )
+    assert done.status_code == 200, done.get_data(as_text=True)
+    puts = [call for call in fake.calls if call["method"] == "PUT"]
+    assert puts
+    updated = json.loads(puts[-1]["body"].decode("utf-8"))
+    seasons = {s["seasonNumber"]: s["monitored"] for s in updated["seasons"]}
+    assert seasons[1] is False
+    assert seasons[2] is True
+    deleted = [call["url"] for call in fake.calls
+               if call["method"] == "DELETE" and "episodefile" in call["url"]]
+    assert any(url.endswith("/api/v3/episodefile/201") for url in deleted)
+    assert not any(url.endswith("/api/v3/episodefile/202") for url in deleted)
+    assert not any(call["method"] == "DELETE" and call["url"].endswith("/api/v3/series/21")
+                   for call in fake.calls)
+
+
+def test_whole_show_delete_uses_import_exclusion(live_env):
+    cfg, store, mon, fake, _conf = live_env
+    client = _auth_client(cfg, store, mon)
+    token = _csrf(client)
+    done = client.post(
+        "/headroom/api/remove",
+        json={"items": [{"id": "show-21",
+                         "seasons": ["season-21-1", "season-21-2"]}]},
+        headers={"X-CSRF-Token": token},
+    )
+    assert done.status_code == 200, done.get_data(as_text=True)
+    deletes = [call["url"] for call in fake.calls
+               if call["method"] == "DELETE" and "/api/v3/series/21" in call["url"]]
+    assert deletes
+    assert "deleteFiles=true" in deletes[0]
+    assert "addImportListExclusion=true" in deletes[0]
+
+
+def test_preview_redirects_to_the_main_app(live_env):
+    cfg, store, mon, _fake, _conf = live_env
+    # Redirects do not need the live services.
+    client = _auth_client(cfg, store, mon)
+    resp = client.get("/headroom/preview/reclaim")
+    assert resp.status_code == 302
+    assert resp.headers["Location"].endswith("/reclaim")
+
+
+def test_healthz_stays_open(live_env):
+    cfg, store, mon, _fake, _conf = live_env
+    client = create_app(cfg, store, mon).test_client()
+    assert client.get("/healthz").status_code == 200
+    assert client.get("/headroom/").status_code == 401

@@ -16,7 +16,7 @@
   {{ skeleton_rows(5) }}
 {% elif state == 'error' %}
   <section class="card">
-    {{ state_panel('error', 'Couldn’t compare sizes', 'Radarr and Sonarr didn’t respond. Nothing has been changed.',
+    {{ state_panel('error', 'Couldn’t compare sizes', service_error or 'Radarr and Sonarr didn’t respond. Nothing has been changed.',
                    'Try again', url_for('preview.oversized')) }}
   </section>
 {% elif not oversized %}

@@ -37,7 +37,7 @@
     {{ skeleton_rows(4) }}
   {% elif state == 'error' %}
     {{ state_panel('error', 'Watch history is unavailable',
-                   'Headroom couldn’t reach Tautulli, so it can’t rank anything. Disk usage above is still up to date.',
+                   service_error or 'Headroom couldn’t reach Tautulli, so it can’t rank anything. Disk usage above is still up to date.',
                    'Try again', url_for('preview.overview')) }}
   {% elif not ranked %}
     {{ state_panel('empty', 'Nothing to rank', 'Everything on disk is new, current or kept.', glyph='check') }}

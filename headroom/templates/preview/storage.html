@@ -35,7 +35,7 @@
   {{ skeleton_rows(5) }}
 {% elif state == 'error' %}
   <section class="card">
-    {{ state_panel('error', 'The last scan failed', 'The directory scan timed out. Nothing has been changed.',
+    {{ state_panel('error', 'The last scan failed', service_error or 'The directory scan timed out. Nothing has been changed.',
                    'Try again', url_for('preview.storage')) }}
   </section>
 {% elif state == 'empty' %}

@@ -1,5 +1,4 @@
-/* Headroom design preview: progressive enhancement only, no dependencies.
-   Nothing here talks to Sonarr, Radarr or Tautulli; "removals" only hide things in this browser. */
+/* Headroom library UI: progressive enhancement only, no dependencies. */
 (function () {
   "use strict";
 
@@ -35,6 +34,24 @@
     return node ? JSON.parse(node.textContent) : dflt;
   }
   function setText(sel, text) { $$(sel).forEach(function (e) { e.textContent = text; }); }
+  function csrf() { return document.body.getAttribute("data-csrf") || ""; }
+  function canDelete() { return document.body.getAttribute("data-can-delete") === "1"; }
+  function postJson(url, body) {
+    return fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf() },
+      body: JSON.stringify(body || {})
+    }).then(function (resp) {
+      return resp.json().catch(function () { return {}; }).then(function (data) {
+        if (!resp.ok) {
+          var err = new Error(data.error || "Request failed");
+          err.status = resp.status;
+          throw err;
+        }
+        return data;
+      });
+    });
+  }
 
   // Same rules as the `size` template filter.
   function trim(s) { return s.indexOf(".") < 0 ? s : s.replace(/0+$/, "").replace(/\.$/, ""); }
@@ -578,6 +595,7 @@
       var index = visible.indexOf(r);
       store.kept[r.id] = value;
       save();
+      postJson("api/keep", { id: r.id, kept: value }).catch(function () {});
       hideTip();
       render();
       // The row may have left the list: keep keyboard focus where the user was.
@@ -590,6 +608,17 @@
     /* review, confirm, delete */
 
     var confirmBtn = $("[data-confirm]", sheet), backBtn = $("[data-back]", sheet);
+
+    function selectionPayload(sel) {
+      return sel.map(function (r) {
+        var seasons = [];
+        if (r.e.kind === "show") {
+          var picked = chosen[r.id] || picks(r.e);
+          seasons = Object.keys(picked);
+        }
+        return { id: r.id, seasons: seasons };
+      });
+    }
 
     function step(name) {
       $$("[data-step]", sheet).forEach(function (s) {
@@ -662,7 +691,7 @@
         recent.map(function (r) { return r.e.title; }).join(", ") + ".";
     }
 
-    function renderConfirm() {
+    function renderConfirm(planned) {
       var sel = selection(), one = sel.length === 1;
       var first = sel[0];
       var title = !one ? "Permanently delete " + sel.length + " items?" :
@@ -678,6 +707,11 @@
         ". This frees "));
       text.appendChild(el("strong", "", fmtSize(selectionBytes())));
       text.appendChild(document.createTextNode(" and can’t be undone."));
+      if (planned && planned.actions && planned.actions.length) {
+        text.appendChild(document.createTextNode(" " + planned.actions.map(function (a) {
+          return a.detail;
+        }).join(" ")));
+      }
       var inUse = sel.filter(function (r) {
         return units(r.e).some(function (u) { return u.role === "current" || u.role === "future"; });
       });
@@ -691,7 +725,6 @@
       sel.slice(0, 4).forEach(function (r) { names.appendChild(el("li", "", named(r))); });
       if (sel.length > 4) names.appendChild(el("li", "more", "and " + (sel.length - 4) + " more"));
       $("[data-sheet-error]").hidden = true;
-      $("[data-sheet-error-manager]").textContent = managersOf(sel)[0];
       confirmBtn.textContent = one ? "Delete" : "Delete " + sel.length + " items";
     }
 
@@ -702,6 +735,7 @@
     }
 
     $("[data-review]").addEventListener("click", function () {
+      if (!canDelete()) return;
       step("review");
       setBusy(false);
       renderSheet();
@@ -711,9 +745,17 @@
       $("[data-step=review] [data-sheet-close]", sheet).focus();
     });
     $("[data-continue]", sheet).addEventListener("click", function () {
-      renderConfirm();
-      step("confirm");
-      backBtn.focus();
+      var button = $("[data-continue]", sheet);
+      button.disabled = true;
+      postJson("api/remove/plan", { items: selectionPayload(selection()) }).then(function (planned) {
+        button.disabled = false;
+        renderConfirm(planned);
+        step("confirm");
+        backBtn.focus();
+      }).catch(function (err) {
+        button.disabled = false;
+        showToast(err.message || "Couldn’t prepare the removal");
+      });
     });
     backBtn.addEventListener("click", function () {
       step("review");
@@ -744,17 +786,8 @@
       confirmBtn.textContent = "";
       confirmBtn.appendChild(el("span", "spinner"));
       confirmBtn.appendChild(document.createTextNode("Deleting…"));
-      setTimeout(function () {
-        setBusy(false);
-        if (failNext) {
-          failNext = false;
-          $("[data-sheet-error]").hidden = false;
-          confirmBtn.textContent = "Try again";
-          confirmBtn.focus();
-          return;
-        }
+      function finish(freed) {
         doomed.forEach(function (u) { store.removed[u.id] = { bytes: u.bytes, kind: u.kind }; });
-        var freed = sum(doomed, "bytes");
         used -= freed;
         save();
         sel.forEach(function (r) {
@@ -773,7 +806,29 @@
           Math.round(used / total * 100) + "% full.";
         step("done");
         $("#done-title").focus();
-      }, 900);
+      }
+      if (failNext) {
+        setTimeout(function () {
+          setBusy(false);
+          failNext = false;
+          $("[data-sheet-error]").hidden = false;
+          confirmBtn.textContent = "Try again";
+          confirmBtn.focus();
+        }, 400);
+        return;
+      }
+      postJson("api/remove", { items: selectionPayload(sel) }).then(function (result) {
+        setBusy(false);
+        finish(result.bytes || sum(doomed, "bytes"));
+      }).catch(function (err) {
+        setBusy(false);
+        var box = $("[data-sheet-error]");
+        box.hidden = false;
+        var text = $("[data-sheet-error-text]", box);
+        if (text) text.textContent = err.message || "Couldn’t finish the removal.";
+        confirmBtn.textContent = "Try again";
+        confirmBtn.focus();
+      });
     });
 
     render();
@@ -1274,11 +1329,17 @@
       button.appendChild(el("span", "spinner"));
       button.appendChild(document.createTextNode("Scanning…"));
       label.textContent = "Scanning at low priority…";
-      setTimeout(function () {
-        button.disabled = false;
-        button.textContent = "Rescan";
-        label.textContent = "Scanned just now";
-      }, 1600);
+      fetch("api/rescan", { method: "POST", headers: { "X-Headroom": "1" } })
+        .then(function () {
+          button.disabled = false;
+          button.textContent = "Rescan";
+          label.textContent = "Scan started";
+        })
+        .catch(function () {
+          button.disabled = false;
+          button.textContent = "Rescan";
+          label.textContent = "Couldn’t start a scan";
+        });
     });
   }
 

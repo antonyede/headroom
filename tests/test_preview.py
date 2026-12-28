@@ -23,8 +23,8 @@ OUT
 CAST = {"Nora", "Theo", "Priya", "Sam", "Wren"}
 FIXTURES = Path(model.FIXTURES_DIR)
 TEMPLATES = Path(__file__).resolve().parents[1] / "headroom" / "templates" / "preview"
-PAGES = ("/headroom/preview/", "/headroom/preview/reclaim",
-         "/headroom/preview/oversized", "/headroom/preview/storage")
+PAGES = ("/headroom/", "/headroom/reclaim",
+         "/headroom/oversized", "/headroom/storage")
 UNUSED_ENTRY_FIELDS = (
     "why", "summary", "badges", "score", "unlikelihood", "seeding", "rating", "viewers",
 )
@@ -88,7 +88,7 @@ def test_preview_state_variants(env):
         pytest.skip("preview templates are not in the tree yet")
     client = _client(env)
     for state in ("ready", "loading", "empty", "error", "nope"):
-        resp = client.get("/headroom/preview/?state=" + state)
+        resp = client.get("/headroom/?state=" + state)
         assert resp.status_code == 200
         body = resp.data.decode("utf-8")
         expected = "ready" if state == "nope" else state
@@ -99,11 +99,11 @@ def test_preview_auth_applies(env):
     cfg, store, mon, _conf = env
     cfg.username, cfg.password_hash = "me", generate_password_hash("pw")
     client = create_app(cfg, store, mon).test_client()
-    assert client.get("/preview/").status_code == 401
-    assert client.get("/preview/api/history").status_code == 401
-    assert client.get("/preview/api/plan?target_gb=300").status_code == 401
-    assert client.get("/preview/art/movie-101").status_code == 401
-    ok = client.get("/preview/", headers={"Authorization": "Basic bWU6cHc="})
+    assert client.get("/").status_code == 401
+    assert client.get("/api/library/history").status_code == 401
+    assert client.get("/api/plan?target_gb=300").status_code == 401
+    assert client.get("/art/movie-101").status_code == 401
+    ok = client.get("/", headers={"Authorization": "Basic bWU6cHc="})
     if _templates_ready():
         assert ok.status_code == 200
     else:
@@ -112,13 +112,13 @@ def test_preview_auth_applies(env):
 
 def test_preview_api_shapes(env):
     client = _client(env)
-    dirs = client.get("/headroom/preview/api/directories").get_json()
+    dirs = client.get("/headroom/api/library/directories").get_json()
     assert set(dirs) >= {"scan", "enabled", "scanning", "error", "interval"}
     listing = dirs["scan"]["listing"]
     assert set(listing) >= {"path", "bytes", "freeable", "directories", "loose", "rest"}
     assert listing["directories"]
 
-    hist = client.get("/headroom/preview/api/history").get_json()
+    hist = client.get("/headroom/api/library/history").get_json()
     assert hist["range"] == "90d"
     assert 30 <= len(hist["points"]) <= 120
     last = hist["points"][-1]
@@ -132,11 +132,11 @@ def test_preview_api_shapes(env):
     assert last[1] + last[2] + last[3] == model.build_quota()["used"]
     for rng, bounds in (("7d", (30, 120)), ("30d", (30, 120)),
                         ("90d", (30, 120)), ("1y", (30, 120))):
-        points = client.get("/headroom/preview/api/history?range=" + rng).get_json()["points"]
+        points = client.get("/headroom/api/library/history?range=" + rng).get_json()["points"]
         assert bounds[0] <= len(points) <= bounds[1]
         assert points[-1][1:] == last[1:]
     # A clean-up dip is visible in the year series.
-    year = client.get("/headroom/preview/api/history?range=1y").get_json()["points"]
+    year = client.get("/headroom/api/library/history?range=1y").get_json()["points"]
     used = [p[1] + p[2] + p[3] for p in year]
     assert min(used[len(used) // 2:]) < max(used[:len(used) // 2])
 
@@ -423,16 +423,16 @@ def test_plan_is_a_prefix_of_the_ranking(env):
     assert result["picked"][0] not in excluded["picked"]
 
     client = _client(env)
-    ok = client.get("/headroom/preview/api/plan?target_gb=300")
+    ok = client.get("/headroom/api/plan?target_gb=300")
     assert ok.status_code == 200
     body = ok.get_json()
     assert set(body) >= {"target_bytes", "picked", "bytes", "met", "available_bytes"}
     assert body["target_bytes"] == target
     assert body["picked"] == result["picked"]
     for bad in ("", "0", "-4", "nope", "2001"):
-        resp = client.get("/headroom/preview/api/plan?target_gb=" + bad)
+        resp = client.get("/headroom/api/plan?target_gb=" + bad)
         assert resp.status_code == 400
-    missing = client.get("/headroom/preview/api/plan")
+    missing = client.get("/headroom/api/plan")
     assert missing.status_code == 400
     short = model.plan(1900 * model.GiB, entries=entries)
     assert short["met"] is False
@@ -465,7 +465,7 @@ def test_entries_contract_and_links(env):
     client = _client(env)
     if not _templates_ready():
         pytest.skip("preview templates are not in the tree yet")
-    body = client.get("/headroom/preview/reclaim").data.decode("utf-8")
+    body = client.get("/headroom/reclaim").data.decode("utf-8")
     assert "Copper Lanterns" in body
     entries = model.build_library()["entries"]
     ranked = [e for e in entries if e["status"] == "ranked"]
@@ -527,14 +527,14 @@ def test_poster_art_route(env):
     if not (TEMPLATES / "poster.svg").is_file():
         pytest.skip("poster template is not in the tree yet")
     client = _client(env)
-    resp = client.get("/headroom/preview/art/movie-101")
+    resp = client.get("/headroom/art/movie-101")
     assert resp.status_code == 200
     assert resp.mimetype == "image/svg+xml"
     assert b"<svg" in resp.data
     assert b"Glass Harbor" in resp.data
-    season = client.get("/headroom/preview/art/season-301-1")
+    season = client.get("/headroom/art/season-301-1")
     assert season.status_code == 200
-    missing = client.get("/headroom/preview/art/movie-999")
+    missing = client.get("/headroom/art/movie-999")
     assert missing.status_code == 404
     spec = model.art_spec("movie-101")
     assert 0 <= spec["hue"] <= 359
@@ -625,10 +625,10 @@ def test_preview_uses_configured_thresholds(env):
         pytest.skip("preview templates are not in the tree yet")
     cfg, store, mon, _conf = env
     cfg.warning, cfg.high, cfg.critical = 90.0, 95.0, 99.0
-    body = create_app(cfg, store, mon).test_client().get("/headroom/preview/").data.decode("utf-8")
+    body = create_app(cfg, store, mon).test_client().get("/headroom/").data.decode("utf-8")
     assert "chip-warning" not in body
     cfg.warning, cfg.high, cfg.critical = 80.0, 90.0, 95.0
-    body = create_app(cfg, store, mon).test_client().get("/headroom/preview/").data.decode("utf-8")
+    body = create_app(cfg, store, mon).test_client().get("/headroom/").data.decode("utf-8")
     assert "chip-warning" in body
 
 
@@ -677,9 +677,9 @@ def test_keep_ids_replace_fixture_list(env):
     cleared = model.plan(target, entries=entries, keep_ids=[])
     assert cleared["available_bytes"] >= default["available_bytes"]
     client = _client(env)
-    body = client.get("/headroom/preview/api/plan?target_gb=300&keep=show-302").get_json()
+    body = client.get("/headroom/api/plan?target_gb=300&keep=show-302").get_json()
     assert "show-302" not in body["picked"]
-    empty = client.get("/headroom/preview/api/plan?target_gb=300&keep=").get_json()
+    empty = client.get("/headroom/api/plan?target_gb=300&keep=").get_json()
     assert empty["met"] is True
 
 

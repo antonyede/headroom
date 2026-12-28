@@ -8,9 +8,9 @@
 
 {% macro preview_menu(active, state) %}
 <details class="preview-menu">
-  <summary><span class="preview-dot" aria-hidden="true"></span>Design preview</summary>
+  <summary><span class="preview-dot" aria-hidden="true"></span>Sample data</summary>
   <div class="preview-panel">
-    <p>Sample data only. Nothing is read from your server and nothing is deleted.</p>
+    <p>Sample data only. Nothing is read from your server. Deletion stays in this session.</p>
     <p class="preview-label">Show this screen as</p>
     <ul>
       {% for key, label in [('ready', 'Normal'), ('loading', 'Loading'), ('empty', 'Empty'), ('error', 'Error')] %}
@@ -19,7 +19,6 @@
       {% if active == 'reclaim' %}<li><a href="?fail=1">Removal fails</a></li>{% endif %}
     </ul>
     <button type="button" class="link-btn" data-reset-preview>Reset sample data</button>
-    <a class="link-btn" href="{{ url_for('index') }}">Open current dashboard</a>
   </div>
 </details>
 {% endmacro %}

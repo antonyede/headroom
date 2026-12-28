@@ -111,11 +111,39 @@ password_hash = scrypt:32768:8:1$...
 
 Then restart Headroom: `systemctl --user restart headroom`.
 
-## 6b. (Optional) Find leftover downloads in Transmission
+## 6b. Connect Tautulli, Sonarr and Radarr
+
+Headroom reads watch history from Tautulli and the library from Sonarr and
+Radarr. On Ultra.cc those apps are published under your slot URL:
+
+```ini
+[tautulli]
+url = https://<user>.<server>.usbx.me/tautulli
+api_key = your-tautulli-api-key
+
+[sonarr]
+url = https://<user>.<server>.usbx.me/sonarr
+api_key = your-sonarr-api-key
+
+[radarr]
+url = https://<user>.<server>.usbx.me/radarr
+api_key = your-radarr-api-key
+```
+
+The Open in menu uses those same base URLs. API keys stay in this file.
+Headroom does not show them on the page or write them to the log.
+
+A password is required before anything can be deleted. Set `[auth]` as in
+the previous section, then restart Headroom.
+
+To try the screens with sample data and no service calls, set
+`[library] source = fixture`.
+
+## 6c. (Optional) Transmission
 
 Headroom can compare Transmission's download folders with its torrent list and
-show what no torrent uses any more. It only reads the list. It never removes
-anything. Add this to `~/.config/headroom/config.ini`:
+show what no torrent uses any more. When you delete a title, Headroom also
+removes the matching torrent. Add this to `~/.config/headroom/config.ini`:
 
 ```ini
 [transmission]
@@ -128,7 +156,7 @@ Leave `url` empty and Headroom reads the port from
 `~/.config/transmission-daemon/settings.json`. If that fails, find the port
 there (`rpc-port`) and set
 `url = http://127.0.0.1:<rpc-port>/transmission/rpc`. Then restart Headroom
-and press **Rescan now** on the dashboard.
+and press **Rescan** on the Files page.
 
 ## 7. Publish over HTTPS with Ultra.cc's Nginx
 

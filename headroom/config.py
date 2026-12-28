@@ -58,12 +58,19 @@ class Config:
     # [auth]
     username: str = ""
     password_hash: str = ""
-    # [links] optional addresses for the design preview menus.
-    radarr_url: str = ""
+    # [tautulli] [sonarr] [radarr] read-only library sources, also used to delete.
+    tautulli_url: str = ""
+    tautulli_api_key: str = ""
     sonarr_url: str = ""
+    sonarr_api_key: str = ""
+    radarr_url: str = ""
+    radarr_api_key: str = ""
+    # [library] fixture keeps the sample data; live reads the services above.
+    library_source: str = "auto"
+    library_cache_seconds: int = 180
+    # [links] optional addresses for Plex and Transmission menus.
     plex_url: str = ""
     plex_server_id: str = ""
-    tautulli_url: str = ""
     transmission_url: str = ""
     # Where the config was loaded from (informational only).
     source: Optional[str] = None
@@ -79,6 +86,17 @@ class Config:
     @property
     def auth_enabled(self) -> bool:
         return bool(self.username and self.password_hash)
+
+    @property
+    def delete_allowed(self) -> bool:
+        """Deletion stays off until a login password is configured."""
+        return bool(self.password_hash)
+
+    def secrets(self) -> List[str]:
+        return [s for s in (
+            self.tautulli_api_key, self.sonarr_api_key, self.radarr_api_key,
+            self.tr_password, self.password_hash,
+        ) if s]
 
 
 def _expand(path: str) -> str:
@@ -155,11 +173,16 @@ def load_config(path: Optional[str] = None) -> Config:
         data_dir=_expand(get("storage", "data_dir", d.data_dir)),
         username=get("auth", "username", d.username),
         password_hash=get("auth", "password_hash", d.password_hash),
-        radarr_url=get("links", "radarr_url", d.radarr_url),
-        sonarr_url=get("links", "sonarr_url", d.sonarr_url),
+        tautulli_url=(get("tautulli", "url", "") or get("links", "tautulli_url", "")).rstrip("/"),
+        tautulli_api_key=get("tautulli", "api_key", d.tautulli_api_key),
+        sonarr_url=(get("sonarr", "url", "") or get("links", "sonarr_url", "")).rstrip("/"),
+        sonarr_api_key=get("sonarr", "api_key", d.sonarr_api_key),
+        radarr_url=(get("radarr", "url", "") or get("links", "radarr_url", "")).rstrip("/"),
+        radarr_api_key=get("radarr", "api_key", d.radarr_api_key),
+        library_source=get("library", "source", d.library_source).lower(),
+        library_cache_seconds=get("library", "cache_seconds", d.library_cache_seconds, int),
         plex_url=get("links", "plex_url", d.plex_url),
         plex_server_id=get("links", "plex_server_id", d.plex_server_id),
-        tautulli_url=get("links", "tautulli_url", d.tautulli_url),
         transmission_url=get("links", "transmission_url", d.transmission_url),
         source=path,
     )
@@ -192,9 +215,23 @@ def validate(cfg: Config) -> None:
         raise ConfigError("[reclaim] duplicate_min_size_mb must be 0 (off) or more")
     if cfg.tr_url and not cfg.tr_url.startswith(("http://", "https://")):
         raise ConfigError("[transmission] url must start with http:// or https://")
-    for key in ("radarr_url", "sonarr_url", "plex_url", "tautulli_url", "transmission_url"):
+    for section, key in (("tautulli", "tautulli_url"), ("sonarr", "sonarr_url"),
+                         ("radarr", "radarr_url"), ("links", "plex_url"),
+                         ("links", "transmission_url")):
         value = getattr(cfg, key)
         if value and not value.startswith(("http://", "https://")):
-            raise ConfigError("[links] %s must start with http:// or https://" % key)
+            raise ConfigError("[%s] url must start with http:// or https://" % section)
+    if cfg.library_source not in ("auto", "live", "fixture"):
+        raise ConfigError("[library] source must be auto, live or fixture")
+    if cfg.library_cache_seconds < 30:
+        raise ConfigError("[library] cache_seconds must be at least 30")
+    if cfg.library_source == "live":
+        for section, url, key in (
+            ("tautulli", cfg.tautulli_url, cfg.tautulli_api_key),
+            ("sonarr", cfg.sonarr_url, cfg.sonarr_api_key),
+            ("radarr", cfg.radarr_url, cfg.radarr_api_key),
+        ):
+            if not url or not key:
+                raise ConfigError("[%s] url and api_key are required when library source is live" % section)
     if bool(cfg.username) != bool(cfg.password_hash):
         raise ConfigError("[auth] set both username and password_hash, or neither")

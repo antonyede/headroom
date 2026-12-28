@@ -13,7 +13,7 @@
 {% elif state == 'error' %}
   <section class="card">
     {{ state_panel('error', 'Couldn’t load your library',
-                   'Tautulli didn’t respond, so Headroom can’t tell what has been watched. Nothing has been changed.',
+                   service_error or 'Tautulli didn’t respond, so Headroom can’t tell what has been watched. Nothing has been changed.',
                    'Try again', url_for('preview.reclaim')) }}
   </section>
 {% elif not entries %}
@@ -75,7 +75,7 @@
 <div class="dock" data-dock role="region" aria-label="Selected items" hidden>
   <p aria-live="polite"><strong data-dock-count></strong><span data-dock-bytes></span></p>
   <button type="button" class="btn btn-quiet" data-clear>Clear</button>
-  <button type="button" class="btn btn-primary" data-review>Review…</button>
+  <button type="button" class="btn btn-primary" data-review{% if not can_delete %} disabled data-tip="{{ delete_tip }}"{% endif %}>Review…</button>
 </div>
 
 <dialog class="sheet" data-sheet aria-labelledby="sheet-title">
@@ -107,7 +107,7 @@
       <p class="warn-line" data-confirm-warn></p>
       <ul class="confirm-names" data-confirm-names></ul>
     </div>
-    <p class="sheet-error" role="alert" data-sheet-error hidden>{{ icon('alert') }}<span>Couldn’t reach <span data-sheet-error-manager>Radarr</span>, so nothing was deleted. Check that it’s running, then try again.</span></p>
+    <p class="sheet-error" role="alert" data-sheet-error hidden>{{ icon('alert') }}<span data-sheet-error-text>Couldn’t finish the removal. Check that Radarr, Sonarr and Transmission are running, then try again.</span></p>
     <footer class="sheet-actions">
       <button type="button" class="btn" data-back>Back</button>
       <button type="button" class="btn btn-danger" data-confirm></button>
