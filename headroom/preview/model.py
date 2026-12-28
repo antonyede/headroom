@@ -26,7 +26,7 @@ INACTIVE_DAYS = 182
 ABANDON_DAYS = 90
 PLAN_CAP_GB = 2000
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-WATCH_VERSION = 1
+WATCH_VERSION = 2
 _YEAR_TAIL = re.compile(r"\s*\((?:19|20)\d{2}\)\s*$")
 _CACHE = {}  # type: Dict[str, Any]
 _RUNTIME = {"payloads": None, "now": None, "view": None}  # type: Dict[str, Any]
@@ -174,9 +174,14 @@ def _norm(title: str) -> str:
     return " ".join((title or "").lower().split())
 
 
+_EDITION = re.compile(r"\s*\{edition-[^}]*\}\s*", re.I)
+
+
 def _play_title(title: str) -> str:
     """Title key for plays. A trailing (YYYY) is the year, not part of the name."""
-    return _norm(_YEAR_TAIL.sub("", str(title or "")))
+    text = _YEAR_TAIL.sub("", str(title or ""))
+    text = _EDITION.sub(" ", text)
+    return match.norm_title(text)
 
 
 def _guid_keys(value: Any) -> List[str]:
@@ -552,8 +557,13 @@ def build_library() -> Dict:
                 movie_plays.get(bare + "|" + year_text),
                 movie_plays.get(bare + "|") if not year_text else None,
             ], found, seen)
-            if not found and year_text:
-                _take_plays([movie_plays.get(bare + "|")], found, seen)
+            if not found and year_text.isdigit():
+                year_n = int(year_text)
+                _take_plays([
+                    movie_plays.get(bare + "|" + str(year_n - 1)),
+                    movie_plays.get(bare + "|" + str(year_n + 1)),
+                    movie_plays.get(bare + "|"),
+                ], found, seen)
         return found
 
     def show_plays_for(title, plex_key, extra_guids):
@@ -647,6 +657,7 @@ def build_library() -> Dict:
             "links_src": {
                 "tmdb": movie.get("tmdbId"),
                 "rating_key": plex_key or media.get("rating_key"),
+                "alias_keys": _alias_keys(plex_key or str(media.get("rating_key") or ""), aliases),
                 "torrent": torrent,
             },
             "_runtime_min": runtime, "_resolution": res,
@@ -809,6 +820,7 @@ def build_library() -> Dict:
             "links_src": {
                 "slug": series.get("titleSlug"),
                 "rating_key": plex_key or media_show.get("rating_key"),
+                "alias_keys": _alias_keys(plex_key or str(media_show.get("rating_key") or ""), aliases),
                 "torrent": torrent,
             },
             "show_status": show_status,
@@ -851,7 +863,11 @@ def build_library() -> Dict:
             "quality": "", "codec": "", "path": home_path(movie.get("path") or ""),
             "episodes": None,
             "poster_key": None if item_id in no_poster else item_id,
-            "links_src": {"rating_key": plex_key, "torrent": False},
+            "links_src": {
+                "rating_key": plex_key,
+                "alias_keys": _alias_keys(plex_key, aliases),
+                "torrent": False,
+            },
             "files": list(movie.get("files") or []),
             "section_id": movie.get("section_id") or "",
             "guids": list(movie.get("guids") or []),

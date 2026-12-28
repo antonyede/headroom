@@ -298,6 +298,79 @@ def test_poster_etag_and_long_cache(env):
     assert again.status_code == 304
 
 
+def test_duplicate_copies_alias_by_title_without_a_shared_id():
+    payloads = _payloads()
+    movie = _movie(payloads, 103)
+    movie["_plex_key"] = "294728"
+    watch = library._plex_watch_payload({
+        "294728": {
+            "rating_key": "294728", "metadata_type": 1, "title": "Copper Lanterns",
+            "year": 2018, "guid": "plex://movie/current", "guids": [], "watch": {},
+        },
+        "282886": {
+            "rating_key": "282886", "metadata_type": 1, "title": "Copper Lanterns",
+            "year": 2018, "guid": "local://282886", "guids": [], "watch": {},
+        },
+    })
+    assert "282886" in watch["aliases"]["294728"]
+    payloads["plex_watch.json"] = watch
+    _history(payloads).append(_play(
+        rating_key="282886", title="A Different Cut", year=1999, guid="local://282886",
+    ))
+    model.use_runtime(payloads, model.NOW)
+    try:
+        entry = _entry("movie-103")
+        assert entry["never"] is False
+        assert entry["watchers"][0]["name"] == "Mira"
+    finally:
+        model.clear_runtime()
+
+
+def test_title_match_ignores_punctuation_and_a_year_off_by_one():
+    payloads = _payloads()
+    movie = _movie(payloads, 103)
+    movie["title"] = "Copper Lanterns: Extended"
+    movie["year"] = 2018
+    movie["_plex_key"] = "9003"
+    _history(payloads).append(_play(
+        rating_key="111", title="Copper Lanterns Extended", year=2017,
+    ))
+    model.use_runtime(payloads, model.NOW)
+    try:
+        entry = _entry("movie-103")
+        assert entry["never"] is False
+        assert entry["watchers"][0]["name"] == "Mira"
+    finally:
+        model.clear_runtime()
+
+
+def test_plex_views_match_an_external_guid(tmp_path):
+    path = str(tmp_path / "plex.db")
+    db = sqlite3.connect(path)
+    db.executescript("""
+        CREATE TABLE metadata_items (
+            id INTEGER PRIMARY KEY, metadata_type INTEGER, parent_id INTEGER,
+            title TEXT, year INTEGER, added_at INTEGER, guid TEXT, "index" INTEGER
+        );
+        CREATE TABLE guids (
+            metadata_item_id INTEGER, guid TEXT
+        );
+        CREATE TABLE metadata_item_views (
+            id INTEGER PRIMARY KEY, guid TEXT, viewed_at INTEGER
+        );
+        INSERT INTO metadata_items VALUES
+            (21, 1, NULL, 'Secret Service', 2015, 1500000000, 'plex://movie/secret', 1);
+        INSERT INTO guids VALUES (21, 'imdb://tt2802144');
+        INSERT INTO metadata_item_views VALUES (1, 'imdb://tt2802144', 1600000300);
+    """)
+    db.commit()
+    db.close()
+    items = localdb.read_plex_items(path)
+    assert items["21"]["watch"]["view_rows"] == 1
+    assert items["21"]["watch"]["last_viewed_at"] == 1600000300
+    assert items["21"]["watch"]["partial"] is False
+
+
 def test_page_does_not_wait_for_a_running_sync(live_env):
     cfg, store, mon, fake, _conf = live_env
     assert library.sync(cfg, store, full=True)["ok"]

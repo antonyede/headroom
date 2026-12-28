@@ -87,7 +87,18 @@ CREATE TABLE IF NOT EXISTS library_state (
     history_max_id INTEGER,
     history_source TEXT,
     plex_source TEXT,
-    view TEXT
+    view TEXT,
+    has_payloads INTEGER NOT NULL DEFAULT 0
+);
+
+-- Large library JSON lives apart from the page-state row so a cold page
+-- read does not walk the payload, movie and series blobs.
+CREATE TABLE IF NOT EXISTS library_blobs (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    payloads TEXT,
+    movies TEXT,
+    series TEXT,
+    poster_index TEXT
 );
 
 CREATE TABLE IF NOT EXISTS plex_meta (
@@ -140,6 +151,7 @@ class Store:
         self._lock = threading.Lock()
         self._state_cache = None
         self._meta_cache = None
+        self._blob_cache = None
         with self._connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
             legacy = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
@@ -162,6 +174,7 @@ class Store:
                 ("history_max_id", "INTEGER"), ("history_source", "TEXT"),
                 ("plex_source", "TEXT"),
                 ("view", "TEXT"),
+                ("has_payloads", "INTEGER NOT NULL DEFAULT 0"),
             ):
                 if name not in state_cols:
                     db.execute("ALTER TABLE library_state ADD COLUMN %s %s" % (name, decl))
@@ -170,6 +183,7 @@ class Store:
                 for name in ("music", "downloads", "junk"):
                     if name not in cols:
                         db.execute("ALTER TABLE %s ADD COLUMN %s INTEGER NOT NULL DEFAULT 0" % (table, name))
+            self._migrate_library_blobs(db)
 
     @contextmanager
     def _connect(self):
@@ -352,38 +366,88 @@ class Store:
 
     # -- library sync cache -------------------------------------------------
 
+    def _migrate_library_blobs(self, db) -> None:
+        """Move payload blobs off the page-state row. Safe to run on every open."""
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS library_blobs ("
+            "id INTEGER PRIMARY KEY CHECK (id = 1), payloads TEXT, movies TEXT, "
+            "series TEXT, poster_index TEXT)"
+        )
+        cols = [r[1] for r in db.execute("PRAGMA table_info(library_state)")]
+        if "has_payloads" not in cols:
+            db.execute("ALTER TABLE library_state ADD COLUMN has_payloads INTEGER NOT NULL DEFAULT 0")
+        row = db.execute(
+            "SELECT payloads, movies, series FROM library_state WHERE id = 1"
+        ).fetchone()
+        if row and any(row):
+            existing = db.execute("SELECT id FROM library_blobs WHERE id = 1").fetchone()
+            if not existing:
+                db.execute(
+                    "INSERT INTO library_blobs (id, payloads, movies, series) VALUES (1, ?, ?, ?)",
+                    (row[0], row[1], row[2]),
+                )
+            db.execute(
+                "UPDATE library_state SET payloads = NULL, movies = NULL, series = NULL, "
+                "has_payloads = ? WHERE id = 1",
+                (1 if row[0] else 0,),
+            )
+            return
+        flag = db.execute("SELECT has_payloads FROM library_state WHERE id = 1").fetchone()
+        if flag and not flag[0]:
+            blob = db.execute(
+                "SELECT 1 FROM library_blobs WHERE id = 1 AND payloads IS NOT NULL"
+            ).fetchone()
+            if blob:
+                db.execute("UPDATE library_state SET has_payloads = 1 WHERE id = 1")
+
+    def _clear_library_cache(self) -> None:
+        self._state_cache = None
+        self._meta_cache = None
+        self._blob_cache = None
+
+    def _read_blobs(self) -> Dict:
+        if self._blob_cache is not None:
+            return self._blob_cache
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT payloads, movies, series, poster_index FROM library_blobs WHERE id = 1"
+            ).fetchone()
+        blobs = {
+            "payloads": json.loads(row[0]) if row and row[0] else None,
+            "movies": json.loads(row[1]) if row and row[1] else None,
+            "series": json.loads(row[2]) if row and row[2] else None,
+            "poster_index": json.loads(row[3]) if row and row[3] else None,
+        }
+        self._blob_cache = blobs
+        return blobs
+
+    def poster_index(self) -> Optional[Dict]:
+        blobs = self._blob_cache
+        if blobs is not None:
+            return blobs.get("poster_index")
+        with self._connect() as db:
+            row = db.execute("SELECT poster_index FROM library_blobs WHERE id = 1").fetchone()
+        if not row or not row[0]:
+            return None
+        return json.loads(row[0])
+
     def library_state(self) -> Optional[Dict]:
         if self._state_cache is not None:
             return self._state_cache
-        with self._connect() as db:
-            row = db.execute(
-                "SELECT payloads, movies, series, synced_at, full_at, kind, calls, "
-                "duration, error, failures, next_at, refresh_at, hourly_at, library_at, "
-                "daily_day, movie_count, movie_bytes, series_count, series_bytes, "
-                "history_latest, dirty, history_cursor, history_complete, "
-                "history_max_id, history_source, plex_source, view "
-                "FROM library_state WHERE id = 1"
-            ).fetchone()
-        if not row:
-            return None
-        state = {
-            "payloads": json.loads(row[0]) if row[0] else None,
-            "movies": json.loads(row[1]) if row[1] else None,
-            "series": json.loads(row[2]) if row[2] else None,
-            "synced_at": row[3], "full_at": row[4], "kind": row[5],
-            "calls": row[6], "duration": row[7], "error": row[8],
-            "failures": row[9] or 0, "next_at": row[10], "refresh_at": row[11],
-            "hourly_at": row[12], "library_at": row[13], "daily_day": row[14],
-            "movie_count": row[15], "movie_bytes": row[16],
-            "series_count": row[17], "series_bytes": row[18],
-            "history_latest": row[19], "dirty": row[20],
-            "history_cursor": row[21], "history_complete": row[22],
-            "history_max_id": row[23], "history_source": row[24], "plex_source": row[25],
-            "view": json.loads(row[26]) if row[26] else None,
-            "has_payloads": bool(row[0]),
-        }
+        meta = self.library_meta()
+        if meta is None:
+            blobs = self._read_blobs()
+            if not any(blobs.get(key) is not None for key in ("payloads", "movies", "series")):
+                return None
+            meta = self._empty_library_state()
+        blobs = self._read_blobs()
+        state = dict(meta)
+        state["payloads"] = blobs.get("payloads")
+        state["movies"] = blobs.get("movies")
+        state["series"] = blobs.get("series")
+        state["poster_index"] = blobs.get("poster_index")
+        state["has_payloads"] = state.get("payloads") is not None or bool(state.get("has_payloads"))
         self._state_cache = state
-        self._meta_cache = None
         return state
 
     def library_meta(self) -> Optional[Dict]:
@@ -400,7 +464,7 @@ class Store:
             return state
         with self._connect() as db:
             row = db.execute(
-                "SELECT payloads IS NOT NULL, synced_at, full_at, kind, calls, "
+                "SELECT has_payloads, synced_at, full_at, kind, calls, "
                 "duration, error, failures, next_at, refresh_at, hourly_at, library_at, "
                 "daily_day, movie_count, movie_bytes, series_count, series_bytes, "
                 "history_latest, dirty, history_cursor, history_complete, "
@@ -426,10 +490,8 @@ class Store:
         self._meta_cache = state
         return state
 
-    def save_library_state(self, **fields) -> None:
-        self._state_cache = None
-        self._meta_cache = None
-        current = self.library_state() or {
+    def _empty_library_state(self) -> Dict:
+        return {
             "payloads": None, "movies": None, "series": None, "synced_at": None,
             "full_at": None, "kind": None, "calls": None, "duration": None,
             "error": None, "failures": 0, "next_at": None, "refresh_at": None,
@@ -438,9 +500,19 @@ class Store:
             "series_bytes": None, "history_latest": None, "dirty": None,
             "history_cursor": 0, "history_complete": 0,
             "history_max_id": 0, "history_source": None, "plex_source": None,
-            "view": None,
+            "view": None, "has_payloads": 0, "poster_index": None,
         }
+
+    def save_library_state(self, **fields) -> None:
+        blob_updates = {}
+        for key in ("payloads", "movies", "series", "poster_index"):
+            if key in fields:
+                blob_updates[key] = fields.pop(key)
+        self._clear_library_cache()
+        current = self.library_meta() or self._empty_library_state()
         current.update(fields)
+        if "payloads" in blob_updates:
+            current["has_payloads"] = 1 if blob_updates["payloads"] is not None else 0
         with self._lock, self._connect() as db:
             db.execute(
                 "INSERT OR REPLACE INTO library_state "
@@ -448,12 +520,9 @@ class Store:
                 "duration, error, failures, next_at, refresh_at, hourly_at, library_at, "
                 "daily_day, movie_count, movie_bytes, series_count, series_bytes, "
                 "history_latest, dirty, history_cursor, history_complete, "
-                "history_max_id, history_source, plex_source, view) "
-                "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "history_max_id, history_source, plex_source, view, has_payloads) "
+                "VALUES (1, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    json.dumps(current["payloads"]) if current["payloads"] is not None else None,
-                    json.dumps(current["movies"]) if current["movies"] is not None else None,
-                    json.dumps(current["series"]) if current["series"] is not None else None,
                     current["synced_at"], current["full_at"], current["kind"],
                     current["calls"], current["duration"], current["error"],
                     int(current["failures"] or 0), current["next_at"], current["refresh_at"],
@@ -466,11 +535,27 @@ class Store:
                     int(current.get("history_max_id") or 0),
                     current.get("history_source"), current.get("plex_source"),
                     json.dumps(current["view"]) if current.get("view") is not None else None,
+                    int(current.get("has_payloads") or 0),
                 ),
             )
-        current["has_payloads"] = current.get("payloads") is not None
-        self._state_cache = current
-        self._meta_cache = None
+            if blob_updates:
+                row = db.execute(
+                    "SELECT payloads, movies, series, poster_index FROM library_blobs WHERE id = 1"
+                ).fetchone()
+                stored = {
+                    "payloads": row[0] if row else None,
+                    "movies": row[1] if row else None,
+                    "series": row[2] if row else None,
+                    "poster_index": row[3] if row else None,
+                }
+                for key, value in blob_updates.items():
+                    stored[key] = json.dumps(value) if value is not None else None
+                db.execute(
+                    "INSERT OR REPLACE INTO library_blobs "
+                    "(id, payloads, movies, series, poster_index) VALUES (1, ?, ?, ?, ?)",
+                    (stored["payloads"], stored["movies"], stored["series"], stored["poster_index"]),
+                )
+        self._clear_library_cache()
 
     def plex_meta(self, rating_key: str) -> Optional[Dict]:
         with self._connect() as db:
@@ -503,6 +588,21 @@ class Store:
             if "guid" not in item and "grandparent_guid" not in item:
                 return True
         return False
+
+    def history_latest_key(self) -> str:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT json FROM plex_history ORDER BY ts DESC LIMIT 1"
+            ).fetchone()
+        if not row:
+            return ""
+        item = json.loads(row[0])
+        if item.get("id") not in (None, ""):
+            return "id:%s" % item["id"]
+        if item.get("row_id") not in (None, ""):
+            return "row:%s" % item["row_id"]
+        return "d:%s:%s:%s" % (item.get("date") or 0, item.get("rating_key") or "",
+                               item.get("user") or item.get("friendly_name") or "")
 
     def history_rows(self) -> List[Dict]:
         with self._connect() as db:
