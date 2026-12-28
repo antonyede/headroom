@@ -293,6 +293,15 @@
       if (open) { open.open = false; $("summary", open).focus(); }
     });
 
+    document.addEventListener("pointerover", function (ev) {
+      var row = ev.target.closest && ev.target.closest(".item-main[aria-controls]");
+      if (!row) return;
+      var list = row.closest("[data-history-url]");
+      var item = row.closest(".item");
+      if (!list || !item) return;
+      prefetchHistory(item.getAttribute("data-id"), list.getAttribute("data-history-url"));
+    });
+
     document.addEventListener("click", function (ev) {
       if (!ev.target.closest("[data-menu]")) closeMenus();
 
@@ -308,7 +317,7 @@
         row.setAttribute("aria-expanded", String(!open));
         var detail = document.getElementById(row.getAttribute("aria-controls"));
         detail.hidden = open;
-        if (!open) loadItemHistory(detail);
+        if (!open) ensureDetail(detail).then(function () { loadItemHistory(detail); });
         return;
       }
       var preset = ev.target.closest("[data-preset]");
@@ -326,13 +335,53 @@
     });
   }
 
+  function ensureDetail(detail) {
+    if (!detail || !detail.dataset.detailUrl || detail.dataset.ready === "1") {
+      return Promise.resolve();
+    }
+    if (detail._loading) return detail._loading;
+    detail._loading = fetch(detail.dataset.detailUrl, {
+      credentials: "same-origin",
+      headers: { "Accept": "text/html" }
+    }).then(function (resp) {
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      return resp.text();
+    }).then(function (html) {
+      detail.innerHTML = html;
+      detail.dataset.ready = "1";
+      var li = detail.closest(".item");
+      if (li && window.headroomPaint) window.headroomPaint(li.getAttribute("data-id"));
+    }).catch(function () {
+      detail._loading = null;
+    });
+    return detail._loading;
+  }
+
+  var historyCache = {};
+
+  function historyUrl(box) {
+    return box.dataset.url + "?id=" + encodeURIComponent(box.dataset.id);
+  }
+
+  function prefetchHistory(id, url) {
+    if (!id || !url || historyCache[id]) return;
+    historyCache[id] = fetch(url + "?id=" + encodeURIComponent(id), {
+      headers: { "Accept": "application/json" }
+    }).then(function (resp) { return resp.json(); }).catch(function () {
+      delete historyCache[id];
+      return null;
+    });
+  }
+
   function loadItemHistory(detail) {
     var box = detail && $("[data-item-history]", detail);
     if (!box || box.dataset.pending !== "1" || box.dataset.loaded === "1") return;
     box.dataset.loaded = "1";
-    fetch(box.dataset.url + "?id=" + encodeURIComponent(box.dataset.id), {
+    var pending = historyCache[box.dataset.id] || fetch(historyUrl(box), {
       headers: { "Accept": "application/json" }
-    }).then(function (resp) { return resp.json(); }).then(function (data) {
+    }).then(function (resp) { return resp.json(); });
+    pending.then(function (data) {
+      if (!data) throw new Error("history");
       var watchers = data.watchers || [];
       if (!watchers.length) {
         box.innerHTML = '<p class="card-sub">No one in the household has played this.</p>';
@@ -341,14 +390,31 @@
       }
       var html = '<ul class="watchers">';
       watchers.forEach(function (w) {
+        var rows = w.history || [];
+        var episode = rows.some(function (h) { return h.episode; });
         html += "<li><details class=\"watcher\"><summary><span class=\"watcher-name\">" +
-          escapeHtml(w.name) + "</span> <span class=\"watcher-when\">" +
-          escapeHtml(w.progress || "") + "</span></summary></details></li>";
+          escapeHtml(w.name) + "</span> <span class=\"watcher-far\">" +
+          escapeHtml(w.progress || "") + "</span></summary><div class=\"history\"><table><thead><tr>" +
+          "<th scope=\"col\">Date</th>" + (episode ? "<th scope=\"col\">Episode</th>" : "") +
+          "<th scope=\"col\">Watched</th></tr></thead><tbody>";
+        rows.forEach(function (h) {
+          html += "<tr><td>" + escapeHtml(dayLabel(h.ts)) + "</td>" +
+            (episode ? "<td>" + escapeHtml(h.episode || "–") + "</td>" : "") +
+            "<td>" + (h.complete ? "Finished" : escapeHtml(String(h.percent || 0)) + "%") + "</td></tr>";
+        });
+        html += "</tbody></table></div></details></li>";
       });
       html += "</ul>";
       box.innerHTML = html;
       box.dataset.pending = "0";
     }).catch(function () { box.dataset.loaded = "0"; });
+  }
+
+  function dayLabel(ts) {
+    if (!ts) return "–";
+    var d = new Date(Number(ts) * 1000);
+    var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    return d.getUTCDate() + " " + months[d.getUTCMonth()] + " " + d.getUTCFullYear();
   }
 
   function escapeHtml(value) {
@@ -407,6 +473,14 @@
     });
     var byId = {};
     rows.forEach(function (r) { byId[r.id] = r; });
+    window.headroomPaint = function (id) {
+      var row = byId[id];
+      if (!row) return;
+      $$("[data-season]", row.li).forEach(function (s) {
+        if (store.removed[s.getAttribute("data-season")]) s.remove();
+      });
+      paintRow(row);
+    };
 
     function picks(e) {
       if (chosen[e.id]) return chosen[e.id];
@@ -438,7 +512,7 @@
       var e = r.e, u = units(e), bytes = sum(u, "bytes"), disk = onDisk(e), ranked = isRanked(e), kept = isKept(e);
       var usual = e.kind === "movie" ? e.bytes : sum(defaultSeasons(e), "bytes");
       $("[data-size]", r.li).textContent = fmtSize(bytes || usual || disk);
-      $("[data-size-note]", r.li).textContent = ranked ? "index " + e.index.toLocaleString() : "not ranked";
+      $("[data-size-note]", r.li).textContent = ranked ? "Deletability " + e.index.toLocaleString() : "not ranked";
       var tip = ranked || e.status !== "ranked" ? r.tip : "Not ranked: nothing before the current season";
       if (e.kind === "show" && bytes && bytes !== usual) {
         tip += "\nYour choice: " + fmtSize(bytes) + " of " + fmtSize(disk) + " on disk";
@@ -454,7 +528,10 @@
       var e = r.e, inUse = {};
       u.forEach(function (x) { inUse[x.id] = true; });
       var left = seasonsLeft(e), usual = defaultSeasons(e);
-      left.forEach(function (s) { $('[data-season="' + s.id + '"] [data-season-check]', r.li).checked = !!inUse[s.id]; });
+      left.forEach(function (s) {
+        var box = $('[data-season="' + s.id + '"] [data-season-check]', r.li);
+        if (box) box.checked = !!inUse[s.id];
+      });
 
       var isUsual = usual.length && u.length === usual.length && usual.every(function (s) { return inUse[s.id]; });
       var isAll = left.length && u.length === left.length;
@@ -473,7 +550,7 @@
           (inPlay ? " Includes a season still being watched or not yet reached." :
             stays ? " Current and upcoming seasons stay." : "");
       var note = $("[data-action-note]", r.li);
-      if (note.textContent !== text) note.textContent = text;
+      if (note && note.textContent !== text) note.textContent = text;
     }
 
     function render() {
@@ -485,7 +562,7 @@
         if (gone(e)) { r.li.remove(); delete selected[r.id]; return; }
         var group = isKept(e) ? "kept" : isRanked(e) ? "" : "unranked";
         lists[group].appendChild(r.li);
-        $("[data-rank]", r.li).textContent = group ? "" : ++position;
+        if (!group) position++;
         paintRow(r);
         var show = (type === "all" || e.kind === type) && (!neverOnly || e.never);
         if (show && !group) {
@@ -921,7 +998,7 @@
       var on = isRanked(e) && !isKept(e);
       if (on) position++;
       li.hidden = !on || position > 5;
-      if (on) $("[data-rank]", li).textContent = position;
+      if (on) position++;
     });
 
     var wrap = $(".next-target"), form = $("[data-target-form]", wrap), out = $("[data-target-result]", wrap), timer, latest = 0;
@@ -964,39 +1041,64 @@
 
   /* ---------- sunburst ---------- */
 
-  var CAT_VAR = { movies: "--cat-movies", tv: "--cat-tv", other: "--cat-other", junk: "--cat-junk" };
+  var CAT_VAR = { movies: "--cat-movies", tv: "--cat-tv", music: "--cat-music", other: "--cat-other", downloads: "--cat-downloads", junk: "--cat-junk" };
 
   function initSunburst() {
-    var box = $("[data-sunburst]"), tree = readJson("tree-data", null);
-    if (!box || !tree) return;
+    var box = $("[data-sunburst]"), source = readJson("tree-data", null);
+    if (!box || !source) return;
     var svg = $("svg", box), center = $("[data-up]", box);
     var listEl = $("[data-space-list]"), crumbs = $("[data-space-crumbs]");
+    var legend = $("[data-space-legend]");
+    var chartSrc = ($("[data-chart-src]") || {}).getAttribute ? $("[data-chart-src]").getAttribute("data-chart-src") : "";
     var trail = [], arcs = {}, rowsById = {};
+    var tree = source;
 
-    // Drop what has been "deleted" and re-total the folders above it.
     function prune(node) {
       if (!node.children) return store.removed[node.id] ? null : node;
       node.children = node.children.map(prune).filter(Boolean);
       node.bytes = sum(node.children, "bytes");
       return node.bytes ? node : null;
     }
-    var freed = removedBytes();
-    tree.children = tree.children.map(prune).filter(Boolean);
-    tree.bytes = sum(tree.children, "bytes");
-    tree.free = tree.total - tree.bytes;
-    if (!freed) tree.free = Math.max(tree.free, 0);
-    tree.name = "All storage";
+    function prepare(node) {
+      var freed = removedBytes();
+      node.children = (node.children || []).map(prune).filter(Boolean);
+      node.bytes = sum(node.children, "bytes") || node.bytes;
+      node.free = node.total - node.bytes;
+      if (!freed) node.free = Math.max(node.free, 0);
+      node.name = "All storage";
+      return node;
+    }
+    prepare(source);
 
     function idOf(n) { return n.id || n.key; }
+    function kidsOf(n) { return n.children || []; }
+    function canZoom(n) { return !!(n && (n.more || (n.children && n.children.length))); }
     function ordered(n) {
-      var kids = (n.children || []).slice();
-      if (/^show-/.test(n.id || "")) return kids;
+      var kids = kidsOf(n).filter(function (child) { return child.bytes > 0; });
+      if (/^show-/.test(n.id || "") || /^season-/.test(n.id || "")) return kids;
       return kids.sort(function (a, b) { return b.bytes - a.bytes; });
     }
     function current() { return trail.length ? trail[trail.length - 1] : tree; }
     function color(category, depth, i) {
-      var strength = depth === 1 ? 100 : depth === 2 ? 84 - (i % 3) * 14 : 58 - (i % 3) * 10;
-      return "color-mix(in srgb, var(" + CAT_VAR[category] + ") " + strength + "%, var(--surface))";
+      var strength = depth === 1 ? 100 : 78 - (i % 3) * 12;
+      var token = CAT_VAR[category] || "--cat-other";
+      return "color-mix(in srgb, var(" + token + ") " + strength + "%, var(--surface))";
+    }
+    function drawLegend() {
+      if (!legend) return;
+      legend.textContent = "";
+      var node = current();
+      var rows = ordered(node).slice(0, 8);
+      var category = trail.length ? (trail[0].key || "other") : "";
+      rows.forEach(function (child, i) {
+        var li = el("li");
+        var sw = el("i", "swatch");
+        var key = trail.length ? category : (child.key || "other");
+        sw.style.background = color(key, trail.length ? 2 : 1, i);
+        li.appendChild(sw);
+        li.appendChild(document.createTextNode(child.name));
+        legend.appendChild(li);
+      });
     }
 
     function sector(a0, a1, r0, r1) {
@@ -1007,7 +1109,7 @@
         "L" + p(r0, a1) + "A" + r0 + " " + r0 + " 0 " + large + " 0 " + p(r0, a0) + "Z";
     }
 
-    var RINGS = [[39, 64], [65, 83], [84, 99]];
+    var RINGS = [[46, 72], [74, 99]];
 
     function show(node, note) {
       center.textContent = "";
@@ -1025,17 +1127,40 @@
       if (node) show(node, ""); else rest();
     }
 
+    function zoom() {
+      if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      box.classList.remove("is-zooming");
+      void box.offsetWidth;
+      box.classList.add("is-zooming");
+    }
+
+    function ensure(node, done) {
+      if (!node || !node.more || node.children || !chartSrc) { done(); return; }
+      fetch(chartSrc + "?id=" + encodeURIComponent(idOf(node)), { credentials: "same-origin" })
+        .then(function (r) { if (!r.ok) throw new Error("chart"); return r.json(); })
+        .then(function (payload) {
+          node.children = payload.children || [];
+          node.more = false;
+          done();
+        })
+        .catch(function () { done(); });
+    }
+
     function go(path, moveFocus) {
-      trail = path;
-      draw();
-      if (moveFocus) {
-        var target = $("button.space-row", listEl) || $("button", crumbs);
-        if (target) target.focus({ preventScroll: true });
-      }
+      var target = path.length ? path[path.length - 1] : tree;
+      ensure(target, function () {
+        trail = path;
+        zoom();
+        draw();
+        if (moveFocus) {
+          var focus = $("button.space-row", listEl) || $("button", crumbs);
+          if (focus) focus.focus({ preventScroll: true });
+        }
+      });
     }
 
     function ring(node, a0, a1, depth, category, path) {
-      if (depth > RINGS.length || !node.children) return;
+      if (depth > RINGS.length || !kidsOf(node).length) return;
       var denom = depth === 1 && node === tree ? (tree.total || tree.bytes) : node.bytes;
       var scale = denom ? (a1 - a0) / denom : 0;
       var angle = a0, small = 0, smallStart = 0;
@@ -1051,11 +1176,12 @@
         var radii = RINGS[depth - 1];
         var p = svgEl("path", { d: sector(angle, angle + span, radii[0], radii[1]) }, svg);
         p.style.fill = color(cat, depth, i);
+        p.setAttribute("data-tip", child.name + " · " + fmtSize(child.bytes));
         var id = idOf(child), childPath = path.concat(child);
         arcs[id] = p;
         p.addEventListener("pointerenter", function () { hot(id, child); });
         p.addEventListener("click", function () {
-          if (child.children) go(childPath); else hot(id, child);
+          if (canZoom(child)) go(childPath); else hot(id, child);
         });
         ring(child, angle, angle + span, depth + 1, cat, childPath);
         angle += span;
@@ -1079,9 +1205,10 @@
         var used = tree.total ? tree.bytes / tree.total * Math.PI * 2 : Math.PI * 2;
         if (tree.free > 0) svgEl("path", { d: sector(used, Math.PI * 2, RINGS[0][0], RINGS[0][1]), "class": "free-arc" }, svg);
       }
-      ring(node, 0, Math.PI * 2, 1, trail.length ? trail[0].key : "", trail);
+      ring(node, 0, Math.PI * 2, 1, trail.length ? (trail[0].key || "") : "", trail);
       center.disabled = !trail.length;
       rest();
+      drawLegend();
 
       crumbs.textContent = "";
       [tree].concat(trail).forEach(function (n, i) {
@@ -1103,15 +1230,15 @@
       if (node === tree && tree.free > 0) kids.push({ key: "free", name: "Free space", bytes: tree.free });
       kids.forEach(function (child, i) {
         var li = el("li"), id = idOf(child);
-        var row = el(child.children ? "button" : "div", "space-row");
+        var row = el(canZoom(child) ? "button" : "div", "space-row");
         var sw = el("i", "swatch");
         sw.setAttribute("aria-hidden", "true");
         sw.style.background = child.key === "free" ? "var(--track)" :
-          color(trail.length ? trail[0].key : child.key, trail.length + 1 > 3 ? 3 : trail.length ? 2 : 1, i);
+          color(trail.length ? (trail[0].key || child.key) : (child.key || "other"), 1, i);
         row.appendChild(sw);
         row.appendChild(el("span", "name", child.name));
         row.appendChild(el("span", "size", fmtSize(child.bytes)));
-        if (child.children) {
+        if (canZoom(child)) {
           row.type = "button";
           row.appendChild(icon("chevron", "row-chevron"));
           row.addEventListener("click", function () { go(trail.concat(child), true); });
@@ -1129,6 +1256,43 @@
     draw();
   }
 
+  function initLook() {
+    var button = $("[data-partial-review]");
+    if (!button) return;
+    var status = $("[data-partial-status]");
+    button.addEventListener("click", function () {
+      var ids = $$("[data-partial]:checked").map(function (input) { return input.value; });
+      if (!ids.length) {
+        if (status) status.textContent = "Select at least one file.";
+        return;
+      }
+      if (!canDelete()) {
+        if (status) status.textContent = document.body.getAttribute("data-delete-tip") || "Deletion is off.";
+        return;
+      }
+      button.disabled = true;
+      postJson(button.getAttribute("data-plan"), { ids: ids })
+        .then(function (plan) {
+          var names = (plan.items || []).map(function (item) { return item.name; }).join(", ");
+          var ok = window.confirm("Delete " + plan.count + " leftover file" + (plan.count === 1 ? "" : "s") +
+            " (" + fmtSize(plan.bytes) + ")? This cannot be undone.\n" + names);
+          if (!ok) {
+            button.disabled = false;
+            return null;
+          }
+          return postJson(button.getAttribute("data-delete"), { ids: ids });
+        })
+        .then(function (result) {
+          if (!result) return;
+          window.location.reload();
+        })
+        .catch(function (err) {
+          button.disabled = false;
+          if (status) status.textContent = err.message || "Could not delete those files.";
+        });
+    });
+  }
+
   /* ---------- usage over time ---------- */
 
   function initChart() {
@@ -1137,13 +1301,17 @@
     var points = [];
     var estimated = [];
     var estimateNote = "";
-    var SERIES = [["movies", "Movies", 1], ["tv", "TV Shows", 2], ["other", "Other", 3]];
+    var SERIES = [["movies", "Movies", 1], ["tv", "TV Shows", 2], ["music", "Music", 3], ["other", "Other", 4], ["downloads", "Downloads", 5], ["junk", "Junk & caches", 6]];
 
     function day(ts, long) {
       var d = new Date(ts * 1000);
       return d.toLocaleDateString([], long ? { day: "numeric", month: "short", year: "numeric" } : { day: "numeric", month: "short" });
     }
-    function used(p) { return p[1] + p[2] + p[3]; }
+    function used(p) {
+      var total = 0;
+      for (var i = 1; i < p.length - 1; i++) total += p[i];
+      return total;
+    }
 
     function draw() {
       box.textContent = "";
@@ -1155,10 +1323,10 @@
       }
       var first = points[0], last = points[points.length - 1];
       svg.setAttribute("aria-label", "Used space went from " + fmtSize(used(first)) + " on " + day(first[0]) + " to " +
-        fmtSize(used(last)) + " of " + fmtSize(last[4]) + " on " + day(last[0]));
+        fmtSize(used(last)) + " of " + fmtSize(last[last.length - 1]) + " on " + day(last[0]));
 
       var TB = 1024 * GiB;
-      var max = Math.max.apply(null, points.map(function (p) { return Math.max(used(p), p[4]); }));
+      var max = Math.max.apply(null, points.map(function (p) { return Math.max(used(p), p[p.length - 1]); }));
       var stepY = max > 2 * TB ? TB : TB / 2;
       var top = Math.ceil(max / stepY) * stepY;
       var m = { l: 0, r: 52, t: 8, b: 22 };
@@ -1212,7 +1380,7 @@
         }
       });
       var cap = "";
-      points.forEach(function (p, i) { cap += (i ? "L" : "M") + x(p[0]).toFixed(1) + "," + y(p[4]).toFixed(1); });
+      points.forEach(function (p, i) { cap += (i ? "L" : "M") + x(p[0]).toFixed(1) + "," + y(p[p.length - 1]).toFixed(1); });
       svgEl("path", { d: cap, "class": "capacity-line" }, svg);
       [0, 0.5, 1].forEach(function (f) {
         var anchor = f === 0 ? "start" : f === 1 ? "end" : "middle";
@@ -1272,7 +1440,8 @@
         var p = points[idx];
         var tr = el("tr");
         tr.appendChild(el("td", "", day(p[0], true) + (estimated[idx] ? " (estimate)" : "")));
-        [1, 2, 3].forEach(function (k) { tr.appendChild(el("td", "", fmtSize(p[k]))); });
+        var cols = [1, 2, 3, 4, 5, 6];
+        cols.forEach(function (k) { tr.appendChild(el("td", "", fmtSize(p[k]))); });
         body.appendChild(tr);
       }
     }
@@ -1449,7 +1618,10 @@
 
   initShell();
   initRefresh();
-  if (page === "overview") initOverview();
+  if (page === "overview") {
+    initOverview();
+    initLook();
+  }
   if (page === "reclaim") initReclaim();
   if (page === "oversized") initOversized();
   if (page === "storage") {

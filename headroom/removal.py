@@ -9,7 +9,9 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, List, Optional
 
-from . import library, match, transmission
+import os
+
+from . import library, localdb, match, plex, space, transmission
 from .config import Config
 from .preview import model
 from .radarr import Radarr
@@ -24,7 +26,7 @@ class RemovalError(RuntimeError):
 
 
 def _entries() -> Dict[str, Dict]:
-    return {entry["id"]: entry for entry in model.build_library()["entries"]}
+    return {entry["id"]: entry for entry in model.library_entries()}
 
 
 def _season_map(entry: Dict) -> Dict[str, Dict]:
@@ -57,7 +59,21 @@ def plan(cfg: Config, selection: List[Dict], store=None) -> Dict:
             raise RemovalError("Unknown item %s" % chosen["id"])
         if entry.get("kept"):
             raise RemovalError("%s is on the keep list" % entry["title"])
-        if entry["kind"] == "movie":
+        if entry["kind"] == "movie" and entry.get("manager") == "Plex":
+            files = _plex_files(entry, store)
+            items.append({
+                "id": entry["id"], "kind": "movie", "title": entry["title"],
+                "bytes": entry["bytes"], "seasons": [],
+                "whole": True, "torrent": False, "files": files,
+                "section_id": entry.get("section_id") or "",
+            })
+            bytes_total += int(entry["bytes"])
+            actions.append({
+                "service": "Plex",
+                "action": "delete files",
+                "detail": "Delete the movie files directly, then refresh the Plex library section.",
+            })
+        elif entry["kind"] == "movie":
             items.append({
                 "id": entry["id"], "kind": "movie", "title": entry["title"],
                 "bytes": entry["bytes"], "seasons": [],
@@ -140,7 +156,9 @@ def execute(cfg: Config, selection: List[Dict], store=None) -> Dict:
     done = []
     try:
         for item in planned["items"]:
-            if item["kind"] == "movie":
+            if item["kind"] == "movie" and str(item["id"]).startswith("plex-"):
+                _delete_plex_movie(cfg, store, item)
+            elif item["kind"] == "movie":
                 movie_id = int(item["id"].split("-", 1)[1])
                 radarr.delete_movie(movie_id)
             elif item["whole"]:
@@ -171,6 +189,39 @@ def execute(cfg: Config, selection: List[Dict], store=None) -> Dict:
         pass
     return {"ok": True, "bytes": planned["bytes"], "count": planned["count"],
             "deleted": done, "fixture": False}
+
+
+def _plex_files(entry: Dict, store=None) -> List[str]:
+    files = [str(path) for path in (entry.get("files") or []) if path]
+    roots = _movie_roots(store)
+    if not files or not roots or not space.paths_under(files, roots):
+        raise RemovalError("%s is listed, but its files are outside the movie folders" % entry["title"])
+    return files
+
+
+def _movie_roots(store) -> List[str]:
+    state = store.library_state() if store is not None else None
+    space_view = ((state or {}).get("payloads") or {}).get("space.json") or {}
+    roots = ((space_view.get("roots") or {}).get("movies") or [])
+    return [str(root) for root in roots if root]
+
+
+def _delete_plex_movie(cfg: Config, store, item: Dict) -> None:
+    roots = _movie_roots(store)
+    for path in item.get("files") or []:
+        real = os.path.realpath(path)
+        if not space.paths_under([real], roots):
+            raise RemovalError("Refusing to delete a file outside the movie folders", 409)
+        if os.path.isfile(real):
+            os.remove(real)
+        folder = os.path.dirname(real)
+        if space.paths_under([folder], roots) and os.path.isdir(folder) and not os.listdir(folder):
+            os.rmdir(folder)
+    db_path = localdb.detect_plex(cfg.plex_db_path) or ""
+    token = plex.token_near_db(db_path)
+    section = str(item.get("section_id") or "")
+    if cfg.plex_url and token and section:
+        plex.refresh_section(cfg.plex_url, token, section)
 
 
 def _delete_seasons(sonarr: Sonarr, index: Dict, series_id: int, seasons: List[Dict]) -> None:
@@ -240,6 +291,76 @@ def _episode_files(sonarr: Sonarr, series_id: int) -> List[Dict]:
 
 
 _FIXTURE_REMOVED = set()  # type: set
+
+
+def _partial_index(cfg: Config, store=None) -> Dict[str, Dict]:
+    model_look = model.build_look()
+    if library.source_of(cfg) == "live" and store is not None:
+        payloads = (store.library_state() or {}).get("payloads") or {}
+        stored = payloads.get("look.json") or {}
+        items = list(stored.get("incomplete") or [])
+    else:
+        items = list((model_look.get("incomplete") or {}).get("items") or [])
+    return {str(item.get("id")): item for item in items if item.get("id")}
+
+
+def plan_partials(cfg: Config, raw_ids: Any, store=None) -> Dict:
+    if not isinstance(raw_ids, list) or not raw_ids:
+        raise RemovalError("Select at least one file")
+    index = _partial_index(cfg, store)
+    items = []
+    total = 0
+    for raw in raw_ids:
+        item = index.get(str(raw))
+        if item is None or str(raw) in _FIXTURE_REMOVED:
+            raise RemovalError("Unknown leftover file")
+        items.append({
+            "id": item["id"], "name": item.get("name") or item.get("path"),
+            "path": item.get("path") or "", "bytes": int(item.get("bytes") or 0),
+        })
+        total += int(item.get("bytes") or 0)
+    return {
+        "items": items, "bytes": total, "count": len(items),
+        "actions": [{"service": "Files", "action": "delete",
+                     "detail": "Delete leftover partial downloads. Active torrents are left alone."}],
+        "fixture": library.source_of(cfg) == "fixture",
+    }
+
+
+def delete_partials(cfg: Config, raw_ids: Any, store=None) -> Dict:
+    planned = plan_partials(cfg, raw_ids, store)
+    if library.source_of(cfg) == "fixture":
+        _FIXTURE_REMOVED.update(item["id"] for item in planned["items"])
+        return {"ok": True, "bytes": planned["bytes"], "count": planned["count"], "fixture": True}
+    roots = _partial_roots(cfg)
+    active = library._active_download_paths(cfg)
+    deleted = []
+    for item in planned["items"]:
+        path = os.path.realpath(item["path"])
+        name = os.path.basename(path).lower()
+        if not (name.endswith(".part") or name.endswith(".cyberducksegment")):
+            raise RemovalError("Refusing to delete a file that is not a partial download", 409)
+        if not roots or not any(space.paths_under([path], [root]) for root in roots):
+            raise RemovalError("Refusing to delete a file outside the download folders", 409)
+        if library._path_claimed(path, active):
+            raise RemovalError("%s is still downloading" % item["name"], 409)
+        if os.path.isfile(path):
+            os.remove(path)
+        deleted.append(item["id"])
+    library.invalidate()
+    try:
+        library.sync(cfg, store, full=False, force=True)
+    except Exception:
+        pass
+    return {"ok": True, "bytes": planned["bytes"], "count": len(deleted), "fixture": False}
+
+
+def _partial_roots(cfg: Config) -> List[str]:
+    scan = os.path.expanduser(cfg.scan_path or "")
+    roots = list(space.download_roots(scan))
+    if scan and os.path.isdir(scan) and scan not in roots:
+        roots.append(scan)
+    return roots
 
 
 def fixture_removed() -> set:

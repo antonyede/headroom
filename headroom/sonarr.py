@@ -12,7 +12,10 @@ class Sonarr(ArrClient):
         super().__init__("Sonarr", url, api_key, timeout)
 
     def series(self) -> List[Dict]:
-        return list(self.get("/api/v3/series") or [])
+        return list(self.get("/api/v3/series", {"includeSeasonImages": "true"}) or [])
+
+    def poster(self, series_id: int, filename: str = "poster-500.jpg") -> tuple:
+        return self.get_bytes("/api/v3/mediacover/%d/%s" % (int(series_id), filename))
 
     def series_one(self, series_id: int) -> Dict:
         return dict(self.get("/api/v3/series/%d" % int(series_id)) or {})
