@@ -1416,15 +1416,16 @@ def _pull_local_history(cfg, store) -> Tuple[List[Dict], bool]:
         return [], False
     state = store.library_state() or {}
     after = int(state.get("history_max_id") or 0)
+    movie_watched, tv_watched = localdb.tautulli_watched_thresholds(path)
     try:
-        rows, highest = localdb.read_tautulli_history(path, after)
+        rows, highest = localdb.read_tautulli_history(path, after, movie_watched, tv_watched)
     except localdb.LocalDbError as exc:
         log.warning("Tautulli database unavailable, using the API: %s", exc)
         return [], False
     if rows:
-        store.add_history(rows)
+        store.add_history(_merge_reference_history(store, rows))
     _backfill_history_guids(path, store)
-    _backfill_history_progress(path, store)
+    _backfill_history_progress(path, store, movie_watched, tv_watched)
     store.save_library_state(
         history_max_id=highest, history_complete=1, history_source="Tautulli database",
     )
@@ -1436,7 +1437,8 @@ def _backfill_history_guids(path: str, store) -> None:
     if store is None or not store.history_needs_guid():
         return
     try:
-        rows, _highest = localdb.read_tautulli_history(path, 0)
+        movie_watched, tv_watched = localdb.tautulli_watched_thresholds(path)
+        rows, _highest = localdb.read_tautulli_history(path, 0, movie_watched, tv_watched)
     except localdb.LocalDbError as exc:
         log.warning("Tautulli database unavailable for guid backfill: %s", exc)
         return
@@ -1444,17 +1446,44 @@ def _backfill_history_guids(path: str, store) -> None:
         store.add_history(rows)
 
 
-def _backfill_history_progress(path: str, store) -> None:
-    """Older cached plays were stored before watch percent was kept."""
-    if store is None or not store.history_needs_progress():
+def _merge_reference_history(store, rows: List[Dict]) -> List[Dict]:
+    """A resume can arrive after the earlier sessions of the same viewing."""
+    if store is None or not rows:
+        return rows
+    existing = {}
+    for row in store.history_rows():
+        key = str(row.get("reference_id") or row.get("id") or "")
+        if key:
+            existing[key] = row
+    merged = []
+    for row in rows:
+        key = str(row.get("reference_id") or row.get("id") or "")
+        old = existing.get(key)
+        if old and int(old.get("view_offset") or 0) > int(row.get("view_offset") or 0):
+            row = dict(row)
+            row["view_offset"] = old.get("view_offset")
+            row["percent_complete"] = old.get("percent_complete")
+            row["watched_status"] = old.get("watched_status")
+            if not row.get("duration"):
+                row["duration"] = old.get("duration")
+        merged.append(row)
+    return merged
+
+
+def _backfill_history_progress(path: str, store, movie_watched: int = 85, tv_watched: int = 85) -> None:
+    """Rebuild cached plays when percent was stored as null or sessions were not grouped."""
+    if store is None:
+        return
+    if not store.history_needs_progress():
         return
     try:
-        rows, _highest = localdb.read_tautulli_history(path, 0)
+        rows, highest = localdb.read_tautulli_history(path, 0, movie_watched, tv_watched)
     except localdb.LocalDbError as exc:
         log.warning("Tautulli database unavailable for progress backfill: %s", exc)
         return
     if rows:
-        store.add_history(rows)
+        store.replace_history(rows)
+        store.save_library_state(history_max_id=highest)
 
 
 def _in_history_window(cfg, now: Optional[int] = None) -> bool:
@@ -1534,7 +1563,8 @@ def load_item_history(cfg, store, rating_key: str, show: bool = False) -> List[D
     path = localdb.detect_tautulli(cfg.tautulli_db_path)
     if path:
         try:
-            local_rows, _highest = localdb.read_tautulli_history(path, 0)
+            movie_watched, tv_watched = localdb.tautulli_watched_thresholds(path)
+            local_rows, _highest = localdb.read_tautulli_history(path, 0, movie_watched, tv_watched)
             rows = _plays_for_key(local_rows, rating_key, show, keys, title, year)
             store.save_item_history(str(rating_key), rows)
             return rows

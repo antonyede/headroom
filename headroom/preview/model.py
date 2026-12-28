@@ -26,7 +26,7 @@ INACTIVE_DAYS = 182
 ABANDON_DAYS = 90
 PLAN_CAP_GB = 2000
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-WATCH_VERSION = 4
+WATCH_VERSION = 5
 _YEAR_TAIL = re.compile(r"\s*\((?:19|20)\d{2}\)\s*$")
 _CACHE = {}  # type: Dict[str, Any]
 _RUNTIME = {"payloads": None, "now": None, "view": None}  # type: Dict[str, Any]
@@ -385,7 +385,7 @@ def _complete(row: Dict) -> bool:
     if _watched_status(row) >= 1:
         return True
     percent = _percent_value(row)
-    return percent is not None and percent >= 90
+    return percent is not None and percent >= 85
 
 
 def _percent(row: Dict) -> int:
@@ -394,7 +394,7 @@ def _percent(row: Dict) -> int:
 
 
 def progress_label(complete: bool, percent: Optional[int], known: bool = True) -> str:
-    if complete or (percent is not None and percent >= 90):
+    if complete or (percent is not None and percent >= 85):
         return "Watched"
     if not known or percent is None or percent <= 0:
         return "Started"

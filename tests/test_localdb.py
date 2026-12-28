@@ -106,6 +106,60 @@ def test_plex_reader_quotes_the_index_column(tmp_path):
     assert items["801"]["parent_id"] == 701
 
 
+def test_real_tautulli_schema_groups_resumes_and_computes_percent(tmp_path):
+    path = str(tmp_path / "tautulli.db")
+    db = sqlite3.connect(path)
+    db.executescript("""
+        CREATE TABLE session_history (
+            id INTEGER PRIMARY KEY, reference_id INTEGER, started INTEGER, stopped INTEGER,
+            rating_key INTEGER, user_id INTEGER, user TEXT, paused_counter INTEGER,
+            media_type TEXT, view_offset INTEGER
+        );
+        CREATE TABLE session_history_metadata (
+            id INTEGER PRIMARY KEY, title TEXT, year INTEGER, duration INTEGER
+        );
+        CREATE TABLE session_history_media_info (
+            id INTEGER PRIMARY KEY, duration INTEGER
+        );
+        INSERT INTO session_history VALUES
+            (1, 10, 1673300000, 1673301000, 207717, 1, 'chainzster', 0, 'movie', 6474077),
+            (2, 10, 1673302000, 1673303000, 207717, 1, 'chainzster', 100, 'movie', 7641342),
+            (3, 10, 1673304000, 1673305000, 207717, 1, 'chainzster', 200, 'movie', 9645712),
+            (4, 10, 1673306000, 1673307000, 207717, 1, 'chainzster', 300, 'movie', 11083992),
+            (5, 10, 1673308000, 1673380000, 207717, 1, 'chainzster', 8653, 'movie', 13541073),
+            (6, 20, 1718840000, 1718841000, 207717, 2, 'DianeKC', 0, 'movie', 2902027);
+        INSERT INTO session_history_metadata VALUES
+            (1, 'ROTS Ultimate Edition U KifoPL', 0, 13855808),
+            (2, 'ROTS Ultimate Edition U KifoPL', 0, 13855808),
+            (3, 'ROTS Ultimate Edition U KifoPL', 0, 13855808),
+            (4, 'ROTS Ultimate Edition U KifoPL', 0, 13855808),
+            (5, 'ROTS Ultimate Edition U KifoPL', 0, 13855808),
+            (6, 'ROTS Ultimate Edition U KifoPL', 0, 13855808);
+    """)
+    db.commit()
+    db.close()
+    rows, highest = localdb.read_tautulli_history(path, 0)
+    assert highest == 6
+    assert len(rows) == 2
+    by_user = {row["friendly_name"]: row for row in rows}
+    assert by_user["chainzster"]["percent_complete"] == 98
+    assert by_user["chainzster"]["watched_status"] == 1
+    assert by_user["DianeKC"]["percent_complete"] == 21
+    assert by_user["DianeKC"]["watched_status"] == 0
+    watchers = model._watchers(rows, set(), "movie")
+    progress = {watcher["name"]: watcher["progress"] for watcher in watchers}
+    assert progress["chainzster"] == "Watched"
+    assert progress["DianeKC"] == "Stopped at 21%"
+
+    store = Store(tmp_path / "headroom.db")
+    store.add_history([{
+        "id": 5, "date": 1673380000, "user": "chainzster", "friendly_name": "chainzster",
+        "rating_key": 207717, "percent_complete": None, "watched_status": None,
+        "view_offset": 13541073,
+    }])
+    assert store.history_needs_progress() is True
+
+
 def test_tautulli_and_plex_readers_return_fictional_rows(tmp_path):
     tautulli = str(tmp_path / "tautulli.db")
     plex = str(tmp_path / "plex.db")
