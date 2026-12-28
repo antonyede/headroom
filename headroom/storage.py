@@ -118,6 +118,11 @@ CREATE TABLE IF NOT EXISTS item_history (
     fetched_at INTEGER NOT NULL,
     json       TEXT NOT NULL
 );
+-- Watcher summaries and play rows, keyed by library item id.
+CREATE TABLE IF NOT EXISTS item_watch (
+    item_id TEXT PRIMARY KEY,
+    json    TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS plex_history_ts ON plex_history(ts);
 
 -- One row per UTC day after hourly rows pass 30 days. The values are the
@@ -615,6 +620,29 @@ class Store:
             db.executemany(
                 "INSERT OR REPLACE INTO plex_history (row_id, ts, json) VALUES (?, ?, ?)",
                 ((_history_id(row), int(row.get("date") or 0), json.dumps(row)) for row in rows),
+            )
+
+    def item_watch(self, item_id: str) -> Optional[List]:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT json FROM item_watch WHERE item_id = ?",
+                (str(item_id),),
+            ).fetchone()
+        if not row:
+            return None
+        return json.loads(row[0])
+
+    def item_watch_ready(self) -> bool:
+        with self._connect() as db:
+            row = db.execute("SELECT 1 FROM item_watch LIMIT 1").fetchone()
+        return bool(row)
+
+    def replace_item_watch(self, rows: Dict[str, List]) -> None:
+        with self._lock, self._connect() as db:
+            db.execute("DELETE FROM item_watch")
+            db.executemany(
+                "INSERT INTO item_watch (item_id, json) VALUES (?, ?)",
+                ((str(item_id), json.dumps(watchers)) for item_id, watchers in (rows or {}).items()),
             )
 
     def item_history(self, rating_key: str) -> Optional[Dict]:

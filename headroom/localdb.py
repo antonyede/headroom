@@ -604,6 +604,9 @@ def _roll_show_files(items: Dict[str, Dict[str, Any]]) -> None:
             seen.add(child["rating_key"])
             item["files"].extend(child.get("files") or [])
             item["size"] += int(child.get("size") or 0)
+            child_added = _as_int(child.get("added_at"))
+            if child_added and (not item.get("file_added") or child_added < int(item["file_added"])):
+                item["file_added"] = child_added
             stack.extend(by_parent.get(child["rating_key"], []))
 
 
@@ -668,6 +671,8 @@ def enrich_media_row(row: Dict[str, Any], plex_items: Dict[str, Dict[str, Any]])
         out["file_size"] = item["size"]
     if item.get("added_at") and not out.get("added_at"):
         out["added_at"] = item["added_at"]
+    if item.get("file_added") and not out.get("file_added"):
+        out["file_added"] = item["file_added"]
     if item.get("guids"):
         out["guids"] = list(item["guids"])
     return out

@@ -10,6 +10,7 @@ from headroom.app import create_app
 from headroom.preview import model
 from headroom.storage import Store
 from test_backend import live_env
+from test_preview import _client, env
 from test_watched import _payloads
 
 
@@ -98,7 +99,7 @@ def test_cold_process_serves_pages_from_the_saved_view(live_env, monkeypatch):
     cfg, store, mon, _fake, _conf = live_env
     payloads, movies, series, history = _inflate(_payloads())
     started = time.time()
-    view = library._build_view(payloads, int(time.time()))
+    view = library._build_view(payloads, int(time.time()), store)
     build_s = time.time() - started
     store.save_library_state(
         payloads=payloads, movies=movies, series=series, view=view,
@@ -146,6 +147,71 @@ def test_cold_process_serves_pages_from_the_saved_view(live_env, monkeypatch):
     assert timings["/headroom/"] < 2.0
     assert timings["/headroom/reclaim"] < 2.0
     assert original is not None
+
+
+def test_item_history_is_a_keyed_lookup(live_env):
+    cfg, store, mon, _fake, _conf = live_env
+    payloads, movies, series, history = _inflate(_payloads())
+    history.append({
+        "id": HISTORY_ROWS + 1,
+        "date": 1700002000,
+        "user": "mira",
+        "friendly_name": "Mira",
+        "media_type": "movie",
+        "rating_key": "10001",
+        "title": "The Glass Harbor",
+        "year": 2019,
+        "guid": "",
+        "percent_complete": "100",
+        "watched_status": "1",
+    })
+    payloads["get_history.json"] = _wrap(history)
+    store.add_history(history)
+    view = library._build_view(payloads, int(time.time()), store)
+    store.save_library_state(
+        payloads=payloads, movies=movies, series=series, view=view,
+        synced_at=int(time.time()), library_at=int(time.time()),
+        poster_index={
+            "movies": {int(movie["id"]): movie for movie in movies},
+            "series": {int(show["id"]): show for show in series},
+            "plex_movies": {},
+            "episode_files": {},
+            "torrents": [],
+            "thumbs": {},
+        },
+    )
+    store.set_schema_version(2)
+    cold = Store(cfg.db_path)
+
+    def no_scan():
+        raise AssertionError("item history scanned every play")
+
+    cold.history_rows = no_scan
+    client = create_app(cfg, cold, mon).test_client()
+    client.environ_base["HTTP_AUTHORIZATION"] = "Basic bWU6cHc="
+    assert client.get("/headroom/reclaim").status_code == 200
+    started = time.time()
+    resp = client.get("/headroom/api/library/item-history?id=movie-101")
+    elapsed = time.time() - started
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["watchers"]
+    assert data["watchers"][0]["history"]
+    print("item-history %.3fs" % elapsed)
+    assert elapsed < 0.2
+
+
+def test_reclaim_row_copy(env):
+    client = _client(env)
+    body = client.get("/headroom/reclaim").data.decode("utf-8")
+    assert "Deletability" in body
+    assert "Added " in body
+    assert "data-rank" not in body
+    assert "data-rank" not in body
+    assert ">index " not in body
+    detail = client.get("/headroom/api/library/item-detail?id=movie-101").data.decode("utf-8")
+    assert "×" not in detail
+    assert "history-skeleton" in detail
 
 
 def test_library_meta_does_not_read_payload_blobs(tmp_path):

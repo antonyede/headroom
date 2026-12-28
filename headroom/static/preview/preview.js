@@ -293,6 +293,15 @@
       if (open) { open.open = false; $("summary", open).focus(); }
     });
 
+    document.addEventListener("pointerover", function (ev) {
+      var row = ev.target.closest && ev.target.closest(".item-main[aria-controls]");
+      if (!row) return;
+      var list = row.closest("[data-history-url]");
+      var item = row.closest(".item");
+      if (!list || !item) return;
+      prefetchHistory(item.getAttribute("data-id"), list.getAttribute("data-history-url"));
+    });
+
     document.addEventListener("click", function (ev) {
       if (!ev.target.closest("[data-menu]")) closeMenus();
 
@@ -348,13 +357,31 @@
     return detail._loading;
   }
 
+  var historyCache = {};
+
+  function historyUrl(box) {
+    return box.dataset.url + "?id=" + encodeURIComponent(box.dataset.id);
+  }
+
+  function prefetchHistory(id, url) {
+    if (!id || !url || historyCache[id]) return;
+    historyCache[id] = fetch(url + "?id=" + encodeURIComponent(id), {
+      headers: { "Accept": "application/json" }
+    }).then(function (resp) { return resp.json(); }).catch(function () {
+      delete historyCache[id];
+      return null;
+    });
+  }
+
   function loadItemHistory(detail) {
     var box = detail && $("[data-item-history]", detail);
     if (!box || box.dataset.pending !== "1" || box.dataset.loaded === "1") return;
     box.dataset.loaded = "1";
-    fetch(box.dataset.url + "?id=" + encodeURIComponent(box.dataset.id), {
+    var pending = historyCache[box.dataset.id] || fetch(historyUrl(box), {
       headers: { "Accept": "application/json" }
-    }).then(function (resp) { return resp.json(); }).then(function (data) {
+    }).then(function (resp) { return resp.json(); });
+    pending.then(function (data) {
+      if (!data) throw new Error("history");
       var watchers = data.watchers || [];
       if (!watchers.length) {
         box.innerHTML = '<p class="card-sub">No one in the household has played this.</p>';
@@ -485,7 +512,7 @@
       var e = r.e, u = units(e), bytes = sum(u, "bytes"), disk = onDisk(e), ranked = isRanked(e), kept = isKept(e);
       var usual = e.kind === "movie" ? e.bytes : sum(defaultSeasons(e), "bytes");
       $("[data-size]", r.li).textContent = fmtSize(bytes || usual || disk);
-      $("[data-size-note]", r.li).textContent = ranked ? "index " + e.index.toLocaleString() : "not ranked";
+      $("[data-size-note]", r.li).textContent = ranked ? "Deletability " + e.index.toLocaleString() : "not ranked";
       var tip = ranked || e.status !== "ranked" ? r.tip : "Not ranked: nothing before the current season";
       if (e.kind === "show" && bytes && bytes !== usual) {
         tip += "\nYour choice: " + fmtSize(bytes) + " of " + fmtSize(disk) + " on disk";
@@ -535,7 +562,7 @@
         if (gone(e)) { r.li.remove(); delete selected[r.id]; return; }
         var group = isKept(e) ? "kept" : isRanked(e) ? "" : "unranked";
         lists[group].appendChild(r.li);
-        $("[data-rank]", r.li).textContent = group ? "" : ++position;
+        if (!group) position++;
         paintRow(r);
         var show = (type === "all" || e.kind === type) && (!neverOnly || e.never);
         if (show && !group) {
@@ -971,7 +998,7 @@
       var on = isRanked(e) && !isKept(e);
       if (on) position++;
       li.hidden = !on || position > 5;
-      if (on) $("[data-rank]", li).textContent = position;
+      if (on) position++;
     });
 
     var wrap = $(".next-target"), form = $("[data-target-form]", wrap), out = $("[data-target-result]", wrap), timer, latest = 0;

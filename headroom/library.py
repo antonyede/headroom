@@ -82,9 +82,13 @@ def warm_library(cfg: Config, store) -> None:
                 return
             build_started = time.time()
             payloads = load_payloads(store)
-            view = _build_view(payloads, int(time.time()))
+            view = _build_view(payloads, int(time.time()), store)
             store.save_library_state(view=view)
             log.info("Library warm-up: view rebuilt in %.2fs", time.time() - build_started)
+        elif not store.item_watch_ready() and meta.get("has_payloads"):
+            watch_started = time.time()
+            _build_view(load_payloads(store), int(time.time()), store)
+            log.info("Library warm-up: item history ready in %.2fs", time.time() - watch_started)
         index_started = time.time()
         try:
             cached_index(cfg, store)
@@ -138,11 +142,26 @@ def activate(cfg: Config, store=None) -> str:
     raise LibraryError("Library", "The library has not been synced yet.")
 
 
-def _build_view(payloads: Dict[str, Any], now: int) -> Dict[str, Any]:
+def _item_watch_rows(page: Dict[str, Any]) -> Dict[str, List]:
+    rows = {}
+    for entry in page.get("entries") or []:
+        if entry.get("id"):
+            rows[str(entry["id"])] = list(entry.get("watchers") or [])
+    for item in page.get("oversized") or []:
+        if item.get("id"):
+            rows[str(item["id"])] = list(item.get("watchers") or [])
+    return rows
+
+
+def _build_view(payloads: Dict[str, Any], now: int, store=None) -> Dict[str, Any]:
     model.use_runtime(payloads, int(now))
-    view = model.strip_play_history(model.page_data())
+    page = model.page_data()
+    watch = _item_watch_rows(page)
+    view = model.strip_play_history(page)
     view["inactive_names"] = sorted(model._inactive_names())
     view["category_events"] = payloads.get("category_events.json") or []
+    if store is not None:
+        store.replace_item_watch(watch)
     return view
 
 
@@ -407,7 +426,7 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
             calls=calls, duration=round(duration, 2), error=None, failures=0,
             next_at=None, dirty="library",
             history_complete=1 if history_done else 0,
-            view=_build_view(state.get("payloads") or {}, stamp),
+            view=_build_view(state.get("payloads") or {}, stamp, store),
             **marks
         )
         start_warm(cfg, store)
@@ -505,7 +524,7 @@ def sync(cfg: Config, store, full: Optional[bool] = None, force: bool = False) -
             library_at=now, full_at=now if full else state.get("full_at"),
             daily_day=time.strftime("%Y-%m-%d") if full else state.get("daily_day"),
             kind=kind, calls=calls, duration=round(duration, 2), error=None,
-            failures=0, next_at=None, dirty=None, view=_build_view(payloads, now), **marks
+            failures=0, next_at=None, dirty=None, view=_build_view(payloads, now, store), **marks
         )
         invalidate()
         snapshots.migrate_history(store)
@@ -729,6 +748,7 @@ def _catalog(plex_items, metadata_type: int) -> List[Dict]:
             "files": list(item.get("files") or []),
             "file": (item.get("files") or [""])[0],
             "added_at": item.get("added_at"),
+            "file_added": item.get("file_added"),
             "size": item.get("size") or 0,
             "library_section_id": item.get("library_section_id"),
             "thumb": "",

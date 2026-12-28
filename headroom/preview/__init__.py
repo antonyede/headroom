@@ -343,17 +343,12 @@ def api_item_history():
     entry, show = _history_entry(item_id)
     if entry is None:
         return jsonify({"error": "Unknown title."}), 404
-    rating_key = str((entry.get("links_src") or {}).get("rating_key") or "")
-    if not rating_key:
-        return jsonify({"watchers": entry.get("watchers") or []})
-    try:
-        rows = library.load_item_history(_cfg(), _store(), rating_key, show=show)
-    except ServiceError as exc:
-        return jsonify({"error": str(exc)}), 502
-    view = model._RUNTIME.get("view") or {}
-    inactive = set(view.get("inactive_names") or [])
-    watchers = model._watchers(rows, inactive, "show" if show else "movie")
-    return jsonify({"watchers": watchers})
+    store = _store()
+    cached = store.item_watch(item_id) if store is not None else None
+    if cached is not None:
+        return jsonify({"watchers": cached})
+    # The saved summary is enough for the row. Do not scan history on the request.
+    return jsonify({"watchers": entry.get("watchers") or []})
 
 
 @bp.route("/api/chart")

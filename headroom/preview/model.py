@@ -26,7 +26,7 @@ INACTIVE_DAYS = 182
 ABANDON_DAYS = 90
 PLAN_CAP_GB = 2000
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-WATCH_VERSION = 2
+WATCH_VERSION = 3
 _YEAR_TAIL = re.compile(r"\s*\((?:19|20)\d{2}\)\s*$")
 _CACHE = {}  # type: Dict[str, Any]
 _RUNTIME = {"payloads": None, "now": None, "view": None}  # type: Dict[str, Any]
@@ -479,7 +479,7 @@ def _notes(grace: bool, favourite: bool, inactive_only: bool, was_favourite: boo
     if grace:
         notes.append("Added less than 90 days ago.")
     if favourite:
-        notes.append("Favourite, so its index is halved.")
+        notes.append("Favourite, so its Deletability is halved.")
     if inactive_only:
         if was_favourite:
             notes.append("The only viewer is inactive, so the favourite rule does not apply.")
@@ -618,7 +618,8 @@ def build_library() -> Dict:
         plex_seen = _merged_watch(_alias_keys(plex_key, aliases), item_watch)
         last, play_count, plex_watched, plex_partial = _apply_plex_watch(last, play_count, plex_seen)
         watchers = _watchers(plays, inactive, "movie")
-        added = parse_ts(movie.get("added")) or parse_ts(file_info.get("dateAdded")) or parse_ts(media.get("added_at")) or clock()
+        added = (parse_ts(file_info.get("dateAdded")) or parse_ts(media.get("added_at"))
+                 or parse_ts(movie.get("added")) or clock())
         size = int(file_info.get("size") or movie.get("sizeOnDisk") or 0)
         runtime = int(movie.get("runtime") or 0)
         never = last is None and not plex_watched
@@ -681,7 +682,8 @@ def build_library() -> Dict:
             play_count = int(media_show.get("play_count") or play_count or 0)
         plex_seen = _merged_watch(_alias_keys(plex_key, aliases), item_watch)
         last, play_count, plex_watched, plex_partial = _apply_plex_watch(last, play_count, plex_seen)
-        added_show = parse_ts(series.get("added")) or parse_ts(media_show.get("added_at")) or clock()
+        added_show = (parse_ts(media_show.get("file_added")) or parse_ts(media_show.get("added_at"))
+                      or parse_ts(series.get("added")) or clock())
         never = last is None and not plex_watched
         inactive_only = bool(watchers) and all(w["inactive"] for w in watchers)
         was_favourite = _show_favourite(plays, len(watchers))
@@ -805,7 +807,8 @@ def build_library() -> Dict:
             "favourite": favourite, "kept": is_kept, "never": never,
             "history_incomplete": False,
             "history_pending": not watchers and last is not None,
-            "added_ts": min([s["added_ts"] for s in seasons] or [added_show]),
+            "added_ts": parse_ts(media_show.get("file_added")) or min([s["added_ts"] for s in seasons] or [added_show]),
+            "added_note": "Oldest episode file",
             "last_watched_ts": last, "torrent": torrent,
             "notes": _notes(grace_note, favourite, inactive_only, was_favourite,
                             abandoned, abandon_episodes, status == "protected", is_kept) + (
