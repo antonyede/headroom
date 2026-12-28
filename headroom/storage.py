@@ -1,4 +1,4 @@
-"""SQLite persistence for quota readings and directory scans."""
+"""SQLite persistence for quota readings, library snapshots and directory scans."""
 
 from __future__ import annotations
 
@@ -41,6 +41,29 @@ CREATE INDEX IF NOT EXISTS dir_tree_parent ON dir_tree(parent, bytes DESC);
 CREATE TABLE IF NOT EXISTS reclaim (
     id   INTEGER PRIMARY KEY CHECK (id = 1),
     json TEXT NOT NULL
+);
+
+-- Hourly library split: quota used/total plus Radarr and Sonarr sizes.
+-- other is used - movies - tv, clamped at zero. Estimates are never stored.
+CREATE TABLE IF NOT EXISTS library_hourly (
+    ts     INTEGER PRIMARY KEY,
+    used   INTEGER NOT NULL,
+    total  INTEGER NOT NULL,
+    movies INTEGER NOT NULL,
+    tv     INTEGER NOT NULL,
+    other  INTEGER NOT NULL
+);
+
+-- One row per UTC day after hourly rows pass 30 days. The values are the
+-- last hourly snapshot of that day. Daily rows are kept indefinitely.
+CREATE TABLE IF NOT EXISTS library_daily (
+    day    INTEGER PRIMARY KEY,
+    ts     INTEGER NOT NULL,
+    used   INTEGER NOT NULL,
+    total  INTEGER NOT NULL,
+    movies INTEGER NOT NULL,
+    tv     INTEGER NOT NULL,
+    other  INTEGER NOT NULL
 );
 """
 
@@ -126,6 +149,95 @@ class Store:
         with self._lock, self._connect() as db:
             return db.execute("DELETE FROM readings WHERE ts < ?", (cutoff,)).rowcount
 
+    def reading_at_or_before(self, ts: int) -> Optional[Dict]:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT ts, used, total FROM readings WHERE ts <= ? ORDER BY ts DESC LIMIT 1",
+                (int(ts),),
+            ).fetchone()
+        return {"ts": row[0], "used": row[1], "total": row[2]} if row else None
+
+    # -- library snapshots --------------------------------------------------
+
+    def add_library_hourly(self, ts: int, used: int, total: int,
+                           movies: int, tv: int, other: int) -> None:
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO library_hourly "
+                "(ts, used, total, movies, tv, other) VALUES (?, ?, ?, ?, ?, ?)",
+                (int(ts), int(used), int(total), int(movies), int(tv), int(other)),
+            )
+
+    def latest_library_hourly(self) -> Optional[Dict]:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT ts, used, total, movies, tv, other FROM library_hourly "
+                "ORDER BY ts DESC LIMIT 1"
+            ).fetchone()
+        return _library_row(row) if row else None
+
+    def library_hourly_since(self, since: int) -> List[Dict]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT ts, used, total, movies, tv, other FROM library_hourly "
+                "WHERE ts >= ? ORDER BY ts",
+                (int(since),),
+            ).fetchall()
+        return [_library_row(row) for row in rows]
+
+    def library_daily_since(self, since: int) -> List[Dict]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT ts, used, total, movies, tv, other, day FROM library_daily "
+                "WHERE day >= ? ORDER BY day",
+                (int(since),),
+            ).fetchall()
+        out = []
+        for row in rows:
+            item = _library_row(row)
+            item["day"] = row[6]
+            out.append(item)
+        return out
+
+    def first_library_ts(self) -> Optional[int]:
+        with self._connect() as db:
+            hourly = db.execute("SELECT MIN(ts) FROM library_hourly").fetchone()[0]
+            daily = db.execute("SELECT MIN(ts) FROM library_daily").fetchone()[0]
+        stamps = [int(value) for value in (hourly, daily) if value is not None]
+        return min(stamps) if stamps else None
+
+    def library_hourly_days_before(self, day_start: int) -> List[int]:
+        """UTC midnights that still have hourly rows and start before `day_start`."""
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT DISTINCT ts - (ts % 86400) FROM library_hourly "
+                "WHERE ts < ? ORDER BY 1",
+                (int(day_start),),
+            ).fetchall()
+        return [int(row[0]) for row in rows]
+
+    def rollup_library_day(self, day: int) -> Optional[Dict]:
+        """Replace one UTC day's hourly rows with that day's last snapshot."""
+        start = int(day)
+        end = start + 86400
+        with self._lock, self._connect() as db:
+            row = db.execute(
+                "SELECT ts, used, total, movies, tv, other FROM library_hourly "
+                "WHERE ts >= ? AND ts < ? ORDER BY ts DESC LIMIT 1",
+                (start, end),
+            ).fetchone()
+            if not row:
+                return None
+            db.execute(
+                "INSERT OR REPLACE INTO library_daily "
+                "(day, ts, used, total, movies, tv, other) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (start, row[0], row[1], row[2], row[3], row[4], row[5]),
+            )
+            db.execute("DELETE FROM library_hourly WHERE ts >= ? AND ts < ?", (start, end))
+        item = _library_row(row)
+        item["day"] = start
+        return item
+
     # -- directory scans ----------------------------------------------------
 
     def save_scan(self, root: str, total: int, entries: List[Tuple],
@@ -208,3 +320,10 @@ class Store:
             "loose": max(node[0] - child_bytes, 0),
             "rest": {"count": count - len(rows), "bytes": child_bytes - shown},
         }
+
+
+def _library_row(row) -> Dict:
+    return {
+        "ts": int(row[0]), "used": int(row[1]), "total": int(row[2]),
+        "movies": int(row[3]), "tv": int(row[4]), "other": int(row[5]),
+    }

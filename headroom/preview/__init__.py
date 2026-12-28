@@ -8,7 +8,7 @@ import secrets
 from flask import (Blueprint, abort, current_app, jsonify, redirect, render_template,
                    request, session, url_for)
 
-from .. import __version__, library, removal
+from .. import __version__, library, removal, snapshots
 from ..servarr import ServiceError
 from . import model
 
@@ -222,11 +222,21 @@ def _live_directories(path):
 
 @bp.route("/api/library/history")
 def api_history():
-    _mode, error = _prepare()
-    if error:
-        return jsonify({"error": error}), 502
     rng = request.args.get("range", "90d")
-    return jsonify(model.history_payload(rng))
+    if library.source_of(_cfg()) == "fixture":
+        _mode, error = _prepare()
+        if error:
+            return jsonify({"error": error}), 502
+        return jsonify(model.history_payload(rng))
+    store = _store()
+    try:
+        snapshots.maybe_capture(_cfg(), store)
+    except Exception as exc:
+        if store is None or store.first_library_ts() is None:
+            return jsonify({"error": str(exc)}), 502
+    if store is None:
+        return jsonify({"error": "No snapshot store is configured."}), 502
+    return jsonify(snapshots.chart_payload(_cfg(), store, rng))
 
 
 @bp.route("/api/plan")

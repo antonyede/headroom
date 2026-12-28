@@ -9,6 +9,7 @@ changed over time, and which directories use the most space.
 - Shows remaining space, percentage used, used space and allocated space.
 - Shows the change over the last 24 hours and 7 days.
 - Keeps every reading in SQLite and plots usage over 24h, 7d, 30d or 1y.
+- Records an hourly Movies / TV / Other split and draws the overview chart from those rows.
 - Raises a warning at 80%, 90% and 95% by default. You can change the
   thresholds.
 - Lists the largest folders in your home directory. Click a folder to see
@@ -122,7 +123,7 @@ tail -f ~/.local/share/headroom/headroom.log
 | `/storage` | Folder sizes and the scan report |
 | `/api/status` | Latest reading, warning level, 24h and 7d change |
 | `/api/history?range=24h\|7d\|30d\|1y` | Quota readings, reduced to at most about 400 points |
-| `/api/library/history?range=90d` | Usage chart for the overview |
+| `/api/library/history?range=7d\|30d\|90d\|1y` | Overview chart: hourly Movies, TV and Other for a week or month, daily for longer ranges |
 | `/api/directories?path=files/tv` | Largest sub-folders from the latest scan |
 | `/api/plan?target_gb=300` | Titles that meet a space target, walking the ranked list |
 | `/api/remove/plan` | `POST` a dry run of a removal. Needs the CSRF token. |
@@ -141,6 +142,17 @@ up while Headroom is running:
   background thread runs `quota -s` every `poll_interval` seconds and writes
   the result to SQLite. Old readings are pruned once a day. With 5-minute
   polling, a year of history is about 105,000 rows, or a few MB.
+- **Library snapshots.** When Tautulli, Sonarr and Radarr are configured, the
+  same process records one row an hour: quota used and total, Radarr
+  `sizeOnDisk` for movies, Sonarr `statistics.sizeOnDisk` for TV, and Other as
+  used minus those two, clamped at zero. A page request also records a row if
+  the last one is more than an hour old. Hourly rows stay for 30 days. After
+  that, each UTC day is replaced by that day's last hourly snapshot and kept
+  indefinitely. The overview chart uses hourly points for Week and Month, and
+  daily points for 3 months and Year. Dates before the first snapshot are
+  estimated from Radarr and Sonarr files still on disk, using each file's
+  `dateAdded` and size. That estimate is drawn lighter and dashed, and it is
+  not stored. Deleted titles cannot be reconstructed.
 - **Quota parsing.** Headroom reads the `space` and `quota` columns. If there
   is no soft quota, it uses `limit` instead. It handles filesystem names that
   wrap onto their own line, and the `*` marker that appears when you are over
@@ -231,6 +243,7 @@ headroom/            application package
   transmission.py    reads Transmission's torrent list, finds leftovers
   monitor.py         background polling and scan threads
   storage.py         SQLite persistence
+  snapshots.py       hourly Movies / TV / Other history
   tautulli.py, sonarr.py, radarr.py  service clients
   library.py         live library read, matching and cache
   removal.py         removal dry run and delete

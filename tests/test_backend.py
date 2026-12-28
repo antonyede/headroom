@@ -56,7 +56,8 @@ MOVIE = {
     "hasFile": True, "monitored": True, "runtime": 110,
     "added": "2024-01-01T00:00:00Z", "sizeOnDisk": 8 * 1024 ** 3,
     "movieFile": {
-        "id": 91, "size": 8 * 1024 ** 3,
+        "id": 91, "movieId": 11, "size": 8 * 1024 ** 3,
+        "dateAdded": "2024-06-01T00:00:00Z",
         "path": "/data/movies/Paper Lantern (2019)/paper-lantern.mkv",
         "quality": {"quality": {"name": "Bluray-1080p", "source": "bluray",
                                 "resolution": 1080}},
@@ -68,6 +69,8 @@ SERIES = {
     "imdbId": "tt9001", "titleSlug": "harbour-notes",
     "path": "/data/tv/Harbour Notes", "monitored": True, "status": "ended",
     "runtime": 45, "added": "2024-01-01T00:00:00Z",
+    "statistics": {"episodeFileCount": 4, "episodeCount": 4,
+                   "totalEpisodeCount": 4, "sizeOnDisk": 8 * 1024 ** 3},
     "seasons": [
         {"seasonNumber": 1, "monitored": True,
          "statistics": {"episodeFileCount": 2, "episodeCount": 2,
@@ -78,11 +81,13 @@ SERIES = {
     ],
 }
 EPISODES = [
-    {"id": 201, "seriesId": 21, "seasonNumber": 1,
+    {"id": 201, "seriesId": 21, "seasonNumber": 1, "size": 4 * 1024 ** 3,
+     "dateAdded": "2024-06-01T00:00:00Z",
      "path": "/data/tv/Harbour Notes/Season 1/e1.mkv",
      "quality": {"quality": {"name": "WEBDL-1080p", "source": "webdl", "resolution": 1080}},
      "mediaInfo": {"videoCodec": "x265"}},
-    {"id": 202, "seriesId": 21, "seasonNumber": 2,
+    {"id": 202, "seriesId": 21, "seasonNumber": 2, "size": 4 * 1024 ** 3,
+     "dateAdded": "2025-01-15T00:00:00Z",
      "path": "/data/tv/Harbour Notes/Season 2/e1.mkv",
      "quality": {"quality": {"name": "WEBDL-1080p", "source": "webdl", "resolution": 1080}},
      "mediaInfo": {"videoCodec": "x265"}},

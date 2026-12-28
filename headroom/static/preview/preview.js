@@ -1096,6 +1096,8 @@
     var box = $("[data-chart]");
     if (!box) return;
     var points = [];
+    var estimated = [];
+    var estimateNote = "";
     var SERIES = [["movies", "Movies", 1], ["tv", "TV Shows", 2], ["other", "Other", 3]];
 
     function day(ts, long) {
@@ -1130,14 +1132,45 @@
         svgEl("line", { x1: m.l, x2: m.l + pw, y1: y(v), y2: y(v), "class": "gridline" }, svg);
         svgEl("text", { x: W, y: y(v) + 4, "text-anchor": "end" }, svg).textContent = v ? fmtSize(v) : "0";
       }
-      var base = points.map(function () { return 0; });
-      SERIES.forEach(function (s) {
-        var upper = points.map(function (p, i) { return base[i] + p[s[2]]; });
+      function bandPath(rows, index) {
+        var running = rows.map(function () { return 0; });
+        SERIES.forEach(function (s) {
+          if (s[2] < index) {
+            running = running.map(function (v, i) { return v + rows[i][s[2]]; });
+          }
+        });
+        var topLine = running.map(function (v, i) { return v + rows[i][index]; });
         var d = "";
-        points.forEach(function (p, i) { d += (i ? "L" : "M") + x(p[0]).toFixed(1) + "," + y(upper[i]).toFixed(1); });
-        for (var i = points.length - 1; i >= 0; i--) d += "L" + x(points[i][0]).toFixed(1) + "," + y(base[i]).toFixed(1);
-        svgEl("path", { d: d + "Z", "class": "band band-" + s[0] }, svg);
-        base = upper;
+        rows.forEach(function (p, i) { d += (i ? "L" : "M") + x(p[0]).toFixed(1) + "," + y(topLine[i]).toFixed(1); });
+        for (var i = rows.length - 1; i >= 0; i--) d += "L" + x(rows[i][0]).toFixed(1) + "," + y(running[i]).toFixed(1);
+        return d + "Z";
+      }
+      function slice(flag) {
+        var rows = [];
+        points.forEach(function (p, i) {
+          if (!!estimated[i] === flag) rows.push(p);
+        });
+        if (flag && rows.length && points.length > rows.length) {
+          var next = points[rows.length];
+          if (next) rows.push(next);
+        }
+        if (!flag && estimated[0] && rows.length) {
+          var prev = points[points.length - rows.length - 1];
+          if (prev) rows.unshift(prev);
+        }
+        return rows;
+      }
+      var recorded = slice(false);
+      var guessed = slice(true);
+      SERIES.forEach(function (s) {
+        if (guessed.length > 1) {
+          svgEl("path", { d: bandPath(guessed, s[2]), "class": "band band-" + s[0] + " is-estimate" }, svg);
+        }
+        if (recorded.length > 1) {
+          svgEl("path", { d: bandPath(recorded, s[2]), "class": "band band-" + s[0] }, svg);
+        } else if (guessed.length < 2 && points.length > 1) {
+          svgEl("path", { d: bandPath(points, s[2]), "class": "band band-" + s[0] }, svg);
+        }
       });
       var cap = "";
       points.forEach(function (p, i) { cap += (i ? "L" : "M") + x(p[0]).toFixed(1) + "," + y(p[4]).toFixed(1); });
@@ -1158,7 +1191,11 @@
       function move(ev) {
         var rect = svg.getBoundingClientRect();
         var t = t0 + (ev.clientX - rect.left - m.l) / pw * span;
-        var best = points.reduce(function (a, p) { return Math.abs(p[0] - t) < Math.abs(a[0] - t) ? p : a; });
+        var bestIndex = 0;
+        points.forEach(function (p, i) {
+          if (Math.abs(p[0] - t) < Math.abs(points[bestIndex][0] - t)) bestIndex = i;
+        });
+        var best = points[bestIndex];
         cross.setAttribute("x1", x(best[0]));
         cross.setAttribute("x2", x(best[0]));
         cross.setAttribute("visibility", "visible");
@@ -1170,6 +1207,9 @@
           line.appendChild(el("span", "", fmtSize(s[2] ? best[s[2]] : used(best))));
           tip.appendChild(line);
         });
+        if (estimated[bestIndex] && estimateNote) {
+          tip.appendChild(el("p", "tip-note", estimateNote));
+        }
         tip.hidden = false;
         var left = x(best[0]) + 12;
         if (left + tip.offsetWidth > W) left = x(best[0]) - tip.offsetWidth - 12;
@@ -1189,9 +1229,10 @@
       body.textContent = "";
       var n = Math.min(8, points.length);
       for (var i = 0; i < n; i++) {
-        var p = points[Math.round(i * (points.length - 1) / Math.max(n - 1, 1))];
+        var idx = Math.round(i * (points.length - 1) / Math.max(n - 1, 1));
+        var p = points[idx];
         var tr = el("tr");
-        tr.appendChild(el("td", "", day(p[0], true)));
+        tr.appendChild(el("td", "", day(p[0], true) + (estimated[idx] ? " (estimate)" : "")));
         [1, 2, 3].forEach(function (k) { tr.appendChild(el("td", "", fmtSize(p[k]))); });
         body.appendChild(tr);
       }
@@ -1204,7 +1245,15 @@
           if (!r.ok) throw new Error("HTTP " + r.status);
           return r.json();
         })
-        .then(function (d) { points = d.points; draw(); table(); })
+        .then(function (d) {
+          points = d.points || [];
+          estimated = d.estimated || [];
+          estimateNote = d.estimate_note || "";
+          var key = $("[data-estimate-key]");
+          if (key) key.hidden = !estimated.some(Boolean);
+          draw();
+          table();
+        })
         .catch(function () { box.textContent = "Couldn’t load usage history."; });
     }
     $("[data-range]").addEventListener("change", loadRange);

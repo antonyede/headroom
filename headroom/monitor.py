@@ -9,7 +9,7 @@ import time
 from typing import Dict, Optional
 
 from .config import Config
-from . import transmission
+from . import library, snapshots, transmission
 from .diskusage import DEFAULT_JUNK, ScanError, scan
 from .quota import QuotaError, QuotaReading, read_quota
 from .storage import Store
@@ -65,6 +65,16 @@ class Monitor:
             if self.storage_error:
                 log.info("Quota storage recovered")
             self.storage_error = None
+            self._maybe_snapshot()
+
+    def _maybe_snapshot(self) -> None:
+        """Hourly Movies/TV/Other capture. Failures stay off the quota path."""
+        if library.source_of(self.cfg) != "live":
+            return
+        try:
+            snapshots.maybe_capture(self.cfg, self.store)
+        except Exception as exc:
+            log.warning("Library snapshot failed: %s", exc)
 
     def _poll_loop(self) -> None:
         last_prune = 0.0

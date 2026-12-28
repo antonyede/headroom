@@ -17,6 +17,7 @@ from .config import Config
 from .preview import model
 from .radarr import Radarr
 from .servarr import ServiceError
+from .snapshots import movie_bytes as radarr_bytes, split_other, tv_bytes as sonarr_bytes
 from .sonarr import Sonarr
 from .tautulli import Tautulli
 from . import transmission
@@ -271,15 +272,9 @@ def _quota(store, movies: List[Dict], series: List[Dict]) -> Dict:
     reading = store.latest_reading() if store is not None else None
     used = int(reading["used"]) if reading else 0
     total = int(reading["total"]) if reading else 0
-    movie_bytes = 0
-    for movie in movies:
-        if movie.get("hasFile"):
-            movie_bytes += int((movie.get("movieFile") or {}).get("size") or movie.get("sizeOnDisk") or 0)
-    tv_bytes = 0
-    for show in series:
-        for season in show.get("seasons") or []:
-            tv_bytes += int((season.get("statistics") or {}).get("sizeOnDisk") or 0)
-    other = max(used - movie_bytes - tv_bytes, 0)
+    movie_bytes = radarr_bytes(movies)
+    tv_bytes = sonarr_bytes(series)
+    other = split_other(used, movie_bytes, tv_bytes)
     history = {"7d": [], "30d": [], "90d": [], "1y": []}
     if store is not None and reading:
         now = int(time.time())

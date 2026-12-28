@@ -1046,7 +1046,9 @@ def directories_payload(path: str = "") -> Dict:
 def history_payload(rng: str) -> Dict:
     if rng not in ("7d", "30d", "90d", "1y"):
         rng = "90d"
-    return {"range": rng, "points": list((_load("quota.json").get("history") or {}).get(rng) or [])}
+    points = list((_load("quota.json").get("history") or {}).get(rng) or [])
+    return {"range": rng, "grain": "hourly" if rng in ("7d", "30d") else "daily",
+            "points": points, "estimated": [False] * len(points), "estimate_note": None}
 
 
 def page_data(state: str = "ready") -> Dict:
