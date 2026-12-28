@@ -79,6 +79,8 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
     def no_cache(resp):
         if request.path.startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
+        elif request.path.startswith("/static/"):
+            resp.headers["Cache-Control"] = "public, max-age=86400"
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         return resp
 

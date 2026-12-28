@@ -91,14 +91,14 @@ def capture(cfg: Config, store: Store, now: Optional[int] = None,
         used, total = _quota_pair(cfg, store)
         if movies is None or series is None:
             movies, series = _library_lists(cfg, store, stamp)
-        movie_total = movie_bytes(movies)
-        tv_total = tv_bytes(series)
-        other = split_other(used, movie_total, tv_total)
-        store.add_library_hourly(stamp, used, total, movie_total, tv_total, other)
+        split = _split_from_store(store, movies, series, used)
+        store.add_library_hourly(
+            stamp, used, total, split["movies"], split["tv"], split["other"], split["music"])
         rollup(store, stamp)
         return {
             "ts": stamp, "used": used, "total": total,
-            "movies": movie_total, "tv": tv_total, "other": other,
+            "movies": split["movies"], "tv": split["tv"],
+            "music": split["music"], "other": split["other"],
         }
 
 
@@ -184,7 +184,8 @@ def _estimate_points(cfg: Config, store: Store, since: int, first_real: Optional
         total = int(reading["total"]) if reading else 0
         points.append({
             "ts": ts, "used": used, "total": total,
-            "movies": movies, "tv": tv, "other": split_other(used, movies, tv),
+            "movies": movies, "tv": tv, "music": 0,
+            "other": split_other(used, movies, tv),
         })
     return points
 
@@ -246,6 +247,21 @@ def _quota_pair(cfg: Config, store: Store) -> Tuple[int, int]:
     return int(live.used), int(live.total)
 
 
+def _split_from_store(store: Store, movies: List[Dict], series: List[Dict], used: int) -> Dict[str, int]:
+    state = store.library_state() if store is not None else None
+    quota = ((state or {}).get("payloads") or {}).get("quota.json") or {}
+    if quota.get("movies_bytes") is not None:
+        movie_total = int(quota.get("movies_bytes") or 0)
+        tv_total = int(quota.get("tv_bytes") or 0)
+        music = int(quota.get("music_bytes") or 0)
+        other = int(quota.get("other_only_bytes") or 0) + int(quota.get("downloads_bytes") or 0)
+        return {"movies": movie_total, "tv": tv_total, "music": music, "other": other}
+    movie_total = movie_bytes(movies)
+    tv_total = tv_bytes(series)
+    return {"movies": movie_total, "tv": tv_total, "music": 0,
+            "other": split_other(used, movie_total, tv_total)}
+
+
 def _point(row: Dict) -> List[int]:
     return [int(row["ts"]), int(row["movies"]), int(row["tv"]),
-            int(row["other"]), int(row["total"])]
+            int(row.get("music") or 0), int(row["other"]), int(row["total"])]
