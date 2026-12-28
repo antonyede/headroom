@@ -1,47 +1,1937 @@
 [
-    {"id":101,"title":"The Glass Harbor","year":2019,"path":"/home/preview/files/Movies/The Glass Harbor (2019)","hasFile":true,"monitored":true,"runtime":148,"added":"2025-06-22T19:00:00Z","sizeOnDisk":66571993088,"movieFile":{"size":66571993088,"dateAdded":"2025-06-22T19:00:00Z","path":"/home/preview/files/Movies/The Glass Harbor (2019)/the-glass-harbor.mkv","quality":{"quality":{"name":"Remux-2160p","source":"bluray","resolution":2160,"modifier":"remux"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"3840x2160","videoBitrate":59974768,"runTime":"2:28:00"}}},
-    {"id":102,"title":"Night Orchard","year":2021,"path":"/home/preview/files/Movies/Night Orchard (2021)","hasFile":true,"monitored":true,"runtime":132,"added":"2025-08-22T19:00:00Z","sizeOnDisk":77309411328,"movieFile":{"size":77309411328,"dateAdded":"2025-08-22T19:00:00Z","path":"/home/preview/files/Movies/Night Orchard (2021)/night-orchard.mkv","quality":{"quality":{"name":"Remux-2160p","source":"bluray","resolution":2160,"modifier":"remux"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"3840x2160","videoBitrate":78090314,"runTime":"2:12:00"}}},
-    {"id":103,"title":"Copper Lanterns","year":2018,"path":"/home/preview/files/Movies/Copper Lanterns (2018)","hasFile":true,"monitored":true,"runtime":121,"added":"2025-02-20T19:00:00Z","sizeOnDisk":42949672960,"movieFile":{"size":42949672960,"dateAdded":"2025-02-20T19:00:00Z","path":"/home/preview/files/Movies/Copper Lanterns (2018)/copper-lanterns.mkv","quality":{"quality":{"name":"Remux-1080p","source":"bluray","resolution":1080,"modifier":"remux"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":47327463,"runTime":"2:01:00"}}},
-    {"id":104,"title":"Paper Satellites","year":2020,"path":"/home/preview/files/Movies/Paper Satellites (2020)","hasFile":true,"monitored":false,"runtime":139,"added":"2025-10-22T19:00:00Z","sizeOnDisk":73014444032,"movieFile":{"size":73014444032,"dateAdded":"2025-10-22T19:00:00Z","path":"/home/preview/files/Movies/Paper Satellites (2020)/paper-satellites.mkv","quality":{"quality":{"name":"Bluray-2160p","source":"bluray","resolution":2160,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"3840x2160","videoBitrate":70037836,"runTime":"2:19:00"}}},
-    {"id":105,"title":"The Extraordinarily Long Chronicle of the Wandering Cartographers of the Northern Glass Isles and Their Unfinished Atlas","year":2017,"path":"/home/preview/files/Movies/The Extraordinarily Long Chronicle of the Wandering Cartographers of the Northern Glass Isles and Their Unfinished Atlas (2017)","hasFile":true,"monitored":true,"runtime":156,"added":"2025-04-22T19:00:00Z","sizeOnDisk":19971597926,"movieFile":{"size":19971597926,"dateAdded":"2025-04-22T19:00:00Z","path":"/home/preview/files/Movies/The Extraordinarily Long Chronicle of the Wandering Cartographers of the Northern Glass Isles and Their Unfinished Atlas (2017)/the-extraordinarily-long-chronicle-of-the-wandering-cartogra.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":17069741,"runTime":"2:36:00"}}},
-    {"id":106,"title":"Low Tide Radio","year":2022,"path":"/home/preview/files/Movies/Low Tide Radio (2022)","hasFile":true,"monitored":true,"runtime":108,"added":"2026-12-18T18:00:00Z","sizeOnDisk":10093173146,"movieFile":{"size":10093173146,"dateAdded":"2026-12-18T18:00:00Z","path":"/home/preview/files/Movies/Low Tide Radio (2022)/low-tide-radio.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":12460707,"runTime":"1:48:00"}}},
-    {"id":107,"title":"Marigold Station","year":2023,"path":"/home/preview/files/Movies/Marigold Station (2023)","hasFile":true,"monitored":true,"runtime":101,"added":"2026-12-09T18:00:00Z","sizeOnDisk":8697308774,"movieFile":{"size":8697308774,"dateAdded":"2026-12-09T18:00:00Z","path":"/home/preview/files/Movies/Marigold Station (2023)/marigold-station.mkv","quality":{"quality":{"name":"WEBRip-1080p","source":"webrip","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":11481595,"runTime":"1:41:00"}}},
-    {"id":108,"title":"Quiet Engines","year":2016,"path":"/home/preview/files/Movies/Quiet Engines (2016)","hasFile":true,"monitored":true,"runtime":117,"added":"2024-06-21T19:00:00Z","sizeOnDisk":12025908429,"movieFile":{"size":12025908429,"dateAdded":"2024-06-21T19:00:00Z","path":"/home/preview/files/Movies/Quiet Engines (2016)/quiet-engines.mkv","quality":{"quality":{"name":"Bluray-1080p","source":"bluray","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":13704738,"runTime":"1:57:00"}}},
-    {"id":109,"title":"Salt & Pollen","year":2024,"path":"/home/preview/files/Movies/Salt & Pollen (2024)","hasFile":true,"monitored":true,"runtime":99,"added":"2026-04-23T19:00:00Z","sizeOnDisk":8375186227,"movieFile":{"size":8375186227,"dateAdded":"2026-04-23T19:00:00Z","path":"/home/preview/files/Movies/Salt & Pollen (2024)/salt-pollen.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":11279712,"runTime":"1:39:00"}}},
-    {"id":110,"title":"Amber Frequency","year":2015,"path":"/home/preview/files/Movies/Amber Frequency (2015)","hasFile":true,"monitored":true,"runtime":124,"added":"2024-08-21T19:00:00Z","sizeOnDisk":40802189312,"movieFile":{"size":40802189312,"dateAdded":"2024-08-21T19:00:00Z","path":"/home/preview/files/Movies/Amber Frequency (2015)/amber-frequency.mkv","quality":{"quality":{"name":"Remux-1080p","source":"bluray","resolution":1080,"modifier":"remux"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":43873321,"runTime":"2:04:00"}}},
-    {"id":111,"title":"Kite Weather","year":2021,"path":"/home/preview/files/Movies/Kite Weather (2021)","hasFile":true,"monitored":true,"runtime":96,"added":"2026-01-22T07:00:00Z","sizeOnDisk":7408818586,"movieFile":{"size":7408818586,"dateAdded":"2026-01-22T07:00:00Z","path":"/home/preview/files/Movies/Kite Weather (2021)/kite-weather.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":10290025,"runTime":"1:36:00"}}},
-    {"id":112,"title":"Second Winter Market","year":2014,"path":"/home/preview/files/Movies/Second Winter Market (2014)","hasFile":true,"monitored":false,"runtime":112,"added":"2024-10-21T19:00:00Z","sizeOnDisk":11059540787,"movieFile":{"size":11059540787,"dateAdded":"2024-10-21T19:00:00Z","path":"/home/preview/files/Movies/Second Winter Market (2014)/second-winter-market.mkv","quality":{"quality":{"name":"WEBRip-1080p","source":"webrip","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":13166119,"runTime":"1:52:00"}}},
-    {"id":113,"title":"Hollow Compass","year":2019,"path":"/home/preview/files/Movies/Hollow Compass (2019)","hasFile":true,"monitored":true,"runtime":141,"added":"2025-09-22T07:00:00Z","sizeOnDisk":59055800320,"movieFile":{"size":59055800320,"dateAdded":"2025-09-22T07:00:00Z","path":"/home/preview/files/Movies/Hollow Compass (2019)/hollow-compass.mkv","quality":{"quality":{"name":"Bluray-2160p","source":"bluray","resolution":2160,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"3840x2160","videoBitrate":55844728,"runTime":"2:21:00"}}},
-    {"id":114,"title":"Blue Stairwell","year":2020,"path":"/home/preview/files/Movies/Blue Stairwell (2020)","hasFile":true,"monitored":true,"runtime":93,"added":"2026-03-24T07:00:00Z","sizeOnDisk":6012954214,"movieFile":{"size":6012954214,"dateAdded":"2026-03-24T07:00:00Z","path":"/home/preview/files/Movies/Blue Stairwell (2020)/blue-stairwell.mkv","quality":{"quality":{"name":"WEBDL-720p","source":"webdl","resolution":720,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1280x720","videoBitrate":8620722,"runTime":"1:33:00"}}},
-    {"id":115,"title":"The Last Ferry Bell","year":2013,"path":"/home/preview/files/Movies/The Last Ferry Bell (2013)","hasFile":true,"monitored":true,"runtime":128,"added":"2024-04-21T19:00:00Z","sizeOnDisk":13743895347,"movieFile":{"size":13743895347,"dateAdded":"2024-04-21T19:00:00Z","path":"/home/preview/files/Movies/The Last Ferry Bell (2013)/the-last-ferry-bell.mkv","quality":{"quality":{"name":"Bluray-1080p","source":"bluray","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":14316557,"runTime":"2:08:00"}}},
-    {"id":201,"title":"Porchlight Atlas","year":2018,"path":"/home/preview/files/Movies/Porchlight Atlas (2018)","hasFile":true,"monitored":false,"runtime":128,"added":"2026-02-21T19:00:00Z","sizeOnDisk":15640123408,"movieFile":{"size":15640123408,"dateAdded":"2026-02-21T19:00:00Z","path":"/home/preview/files/Movies/Porchlight Atlas (2018)/porchlight-atlas.mkv","quality":{"quality":{"name":"Bluray-1080p","source":"bluray","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":16291795,"runTime":"2:08:00"}}},
-    {"id":202,"title":"Cinder Almanac","year":2016,"path":"/home/preview/files/Movies/Cinder Almanac (2016)","hasFile":true,"monitored":true,"runtime":129,"added":"2026-01-22T07:00:00Z","sizeOnDisk":16128675938,"movieFile":{"size":16128675938,"dateAdded":"2026-01-22T07:00:00Z","path":"/home/preview/files/Movies/Cinder Almanac (2016)/cinder-almanac.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":16670466,"runTime":"2:09:00"}}},
-    {"id":203,"title":"Velvet Switchboard","year":2022,"path":"/home/preview/files/Movies/Velvet Switchboard (2022)","hasFile":true,"monitored":true,"runtime":130,"added":"2025-12-22T19:00:00Z","sizeOnDisk":16618302210,"movieFile":{"size":16618302210,"dateAdded":"2025-12-22T19:00:00Z","path":"/home/preview/files/Movies/Velvet Switchboard (2022)/velvet-switchboard.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":17044412,"runTime":"2:10:00"}}},
-    {"id":204,"title":"Northbound Pantry","year":2015,"path":"/home/preview/files/Movies/Northbound Pantry (2015)","hasFile":true,"monitored":true,"runtime":131,"added":"2025-11-22T07:00:00Z","sizeOnDisk":17106854740,"movieFile":{"size":17106854740,"dateAdded":"2025-11-22T07:00:00Z","path":"/home/preview/files/Movies/Northbound Pantry (2015)/northbound-pantry.mkv","quality":{"quality":{"name":"Bluray-1080p","source":"bluray","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":17411556,"runTime":"2:11:00"}}},
-    {"id":205,"title":"Ivory Timetable","year":2019,"path":"/home/preview/files/Movies/Ivory Timetable (2019)","hasFile":true,"monitored":true,"runtime":132,"added":"2025-10-22T19:00:00Z","sizeOnDisk":17595407270,"movieFile":{"size":17595407270,"dateAdded":"2025-10-22T19:00:00Z","path":"/home/preview/files/Movies/Ivory Timetable (2019)/ivory-timetable.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":17773138,"runTime":"2:12:00"}}},
-    {"id":206,"title":"Saffron Junction","year":2021,"path":"/home/preview/files/Movies/Saffron Junction (2021)","hasFile":true,"monitored":true,"runtime":133,"added":"2025-09-22T07:00:00Z","sizeOnDisk":15640123408,"movieFile":{"size":15640123408,"dateAdded":"2025-09-22T07:00:00Z","path":"/home/preview/files/Movies/Saffron Junction (2021)/saffron-junction.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":15679321,"runTime":"2:13:00"}}},
-    {"id":207,"title":"Pebble Observatory","year":2014,"path":"/home/preview/files/Movies/Pebble Observatory (2014)","hasFile":true,"monitored":true,"runtime":134,"added":"2026-12-09T18:00:00Z","sizeOnDisk":16128675938,"movieFile":{"size":16128675938,"dateAdded":"2026-12-09T18:00:00Z","path":"/home/preview/files/Movies/Pebble Observatory (2014)/pebble-observatory.mkv","quality":{"quality":{"name":"Bluray-1080p","source":"bluray","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":16048433,"runTime":"2:14:00"}}},
-    {"id":208,"title":"Linen Circuit","year":2020,"path":"/home/preview/files/Movies/Linen Circuit (2020)","hasFile":true,"monitored":true,"runtime":135,"added":"2025-07-23T07:00:00Z","sizeOnDisk":16618302210,"movieFile":{"size":16618302210,"dateAdded":"2025-07-23T07:00:00Z","path":"/home/preview/files/Movies/Linen Circuit (2020)/linen-circuit.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":16413137,"runTime":"2:15:00"}}},
-    {"id":209,"title":"Harbor Arithmetic","year":2017,"path":"/home/preview/files/Movies/Harbor Arithmetic (2017)","hasFile":true,"monitored":true,"runtime":136,"added":"2025-06-22T19:00:00Z","sizeOnDisk":17106854740,"movieFile":{"size":17106854740,"dateAdded":"2025-06-22T19:00:00Z","path":"/home/preview/files/Movies/Harbor Arithmetic (2017)/harbor-arithmetic.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":16771426,"runTime":"2:16:00"}}},
-    {"id":210,"title":"Moss Typewriter","year":2013,"path":"/home/preview/files/Movies/Moss Typewriter (2013)","hasFile":true,"monitored":true,"runtime":137,"added":"2025-05-23T07:00:00Z","sizeOnDisk":17595407270,"movieFile":{"size":17595407270,"dateAdded":"2025-05-23T07:00:00Z","path":"/home/preview/files/Movies/Moss Typewriter (2013)/moss-typewriter.mkv","quality":{"quality":{"name":"Bluray-1080p","source":"bluray","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":17124483,"runTime":"2:17:00"}}},
-    {"id":211,"title":"Cedar Intercom","year":2023,"path":"/home/preview/files/Movies/Cedar Intercom (2023)","hasFile":true,"monitored":true,"runtime":138,"added":"2025-04-22T19:00:00Z","sizeOnDisk":15640123408,"movieFile":{"size":15640123408,"dateAdded":"2025-04-22T19:00:00Z","path":"/home/preview/files/Movies/Cedar Intercom (2023)/cedar-intercom.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":15111230,"runTime":"2:18:00"}}},
-    {"id":212,"title":"Opal Causeway","year":2018,"path":"/home/preview/files/Movies/Opal Causeway (2018)","hasFile":true,"monitored":false,"runtime":139,"added":"2025-03-23T07:00:00Z","sizeOnDisk":16128675938,"movieFile":{"size":16128675938,"dateAdded":"2025-03-23T07:00:00Z","path":"/home/preview/files/Movies/Opal Causeway (2018)/opal-causeway.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":15471151,"runTime":"2:19:00"}}},
-    {"id":213,"title":"Driftwood Ledger","year":2016,"path":"/home/preview/files/Movies/Driftwood Ledger (2016)","hasFile":true,"monitored":true,"runtime":140,"added":"2025-02-20T19:00:00Z","sizeOnDisk":16618302210,"movieFile":{"size":16618302210,"dateAdded":"2025-02-20T19:00:00Z","path":"/home/preview/files/Movies/Driftwood Ledger (2016)/driftwood-ledger.mkv","quality":{"quality":{"name":"Bluray-1080p","source":"bluray","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":15826954,"runTime":"2:20:00"}}},
-    {"id":214,"title":"Nettle Pavilion","year":2022,"path":"/home/preview/files/Movies/Nettle Pavilion (2022)","hasFile":true,"monitored":true,"runtime":141,"added":"2025-01-21T07:00:00Z","sizeOnDisk":17106854740,"movieFile":{"size":17106854740,"dateAdded":"2025-01-21T07:00:00Z","path":"/home/preview/files/Movies/Nettle Pavilion (2022)/nettle-pavilion.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":16176694,"runTime":"2:21:00"}}},
-    {"id":215,"title":"Copper Postcard","year":2015,"path":"/home/preview/files/Movies/Copper Postcard (2015)","hasFile":true,"monitored":true,"runtime":142,"added":"2024-12-21T19:00:00Z","sizeOnDisk":17595407270,"movieFile":{"size":17595407270,"dateAdded":"2024-12-21T19:00:00Z","path":"/home/preview/files/Movies/Copper Postcard (2015)/copper-postcard.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":16521509,"runTime":"2:22:00"}}},
-    {"id":216,"title":"Fable Switchyard","year":2019,"path":"/home/preview/files/Movies/Fable Switchyard (2019)","hasFile":true,"monitored":true,"runtime":143,"added":"2024-11-21T07:00:00Z","sizeOnDisk":15640123408,"movieFile":{"size":15640123408,"dateAdded":"2024-11-21T07:00:00Z","path":"/home/preview/files/Movies/Fable Switchyard (2019)/fable-switchyard.mkv","quality":{"quality":{"name":"Bluray-1080p","source":"bluray","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":14582865,"runTime":"2:23:00"}}},
-    {"id":217,"title":"Juniper Receipt","year":2021,"path":"/home/preview/files/Movies/Juniper Receipt (2021)","hasFile":true,"monitored":true,"runtime":144,"added":"2026-11-29T18:00:00Z","sizeOnDisk":16128675938,"movieFile":{"size":16128675938,"dateAdded":"2026-11-29T18:00:00Z","path":"/home/preview/files/Movies/Juniper Receipt (2021)/juniper-receipt.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":14933959,"runTime":"2:24:00"}}},
-    {"id":218,"title":"Marble Lookout","year":2014,"path":"/home/preview/files/Movies/Marble Lookout (2014)","hasFile":true,"monitored":true,"runtime":145,"added":"2024-09-21T07:00:00Z","sizeOnDisk":16618302210,"movieFile":{"size":16618302210,"dateAdded":"2024-09-21T07:00:00Z","path":"/home/preview/files/Movies/Marble Lookout (2014)/marble-lookout.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":15281197,"runTime":"2:25:00"}}},
-    {"id":219,"title":"Tidal Notebook","year":2020,"path":"/home/preview/files/Movies/Tidal Notebook (2020)","hasFile":true,"monitored":true,"runtime":128,"added":"2024-08-21T19:00:00Z","sizeOnDisk":17106854740,"movieFile":{"size":17106854740,"dateAdded":"2024-08-21T19:00:00Z","path":"/home/preview/files/Movies/Tidal Notebook (2020)/tidal-notebook.mkv","quality":{"quality":{"name":"Bluray-1080p","source":"bluray","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":17819640,"runTime":"2:08:00"}}},
-    {"id":220,"title":"Willow Semaphore","year":2017,"path":"/home/preview/files/Movies/Willow Semaphore (2017)","hasFile":true,"monitored":true,"runtime":129,"added":"2024-07-22T07:00:00Z","sizeOnDisk":17595407270,"movieFile":{"size":17595407270,"dateAdded":"2024-07-22T07:00:00Z","path":"/home/preview/files/Movies/Willow Semaphore (2017)/willow-semaphore.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":18186467,"runTime":"2:09:00"}}},
-    {"id":221,"title":"Plum Cartograph","year":2012,"path":"/home/preview/files/Movies/Plum Cartograph (2012)","hasFile":true,"monitored":true,"runtime":130,"added":"2026-02-21T19:00:00Z","sizeOnDisk":15640123408,"movieFile":{"size":15640123408,"dateAdded":"2026-02-21T19:00:00Z","path":"/home/preview/files/Movies/Plum Cartograph (2012)/plum-cartograph.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":16041152,"runTime":"2:10:00"}}},
-    {"id":222,"title":"Ashen Courtyard","year":2018,"path":"/home/preview/files/Movies/Ashen Courtyard (2018)","hasFile":true,"monitored":true,"runtime":131,"added":"2026-01-22T07:00:00Z","sizeOnDisk":16128675938,"movieFile":{"size":16128675938,"dateAdded":"2026-01-22T07:00:00Z","path":"/home/preview/files/Movies/Ashen Courtyard (2018)/ashen-courtyard.mkv","quality":{"quality":{"name":"Bluray-1080p","source":"bluray","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":16415955,"runTime":"2:11:00"}}},
-    {"id":223,"title":"Ginger Switchback","year":2023,"path":"/home/preview/files/Movies/Ginger Switchback (2023)","hasFile":true,"monitored":false,"runtime":132,"added":"2025-12-22T19:00:00Z","sizeOnDisk":16618302210,"movieFile":{"size":16618302210,"dateAdded":"2025-12-22T19:00:00Z","path":"/home/preview/files/Movies/Ginger Switchback (2023)/ginger-switchback.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":16786163,"runTime":"2:12:00"}}},
-    {"id":224,"title":"Pewter Rain Gauge","year":2016,"path":"/home/preview/files/Movies/Pewter Rain Gauge (2016)","hasFile":true,"monitored":true,"runtime":133,"added":"2025-11-22T07:00:00Z","sizeOnDisk":17106854740,"movieFile":{"size":17106854740,"dateAdded":"2025-11-22T07:00:00Z","path":"/home/preview/files/Movies/Pewter Rain Gauge (2016)/pewter-rain-gauge.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":17149729,"runTime":"2:13:00"}}},
-    {"id":225,"title":"Larkspur Depot","year":2019,"path":"/home/preview/files/Movies/Larkspur Depot (2019)","hasFile":true,"monitored":true,"runtime":134,"added":"2025-10-22T19:00:00Z","sizeOnDisk":17595407270,"movieFile":{"size":17595407270,"dateAdded":"2025-10-22T19:00:00Z","path":"/home/preview/files/Movies/Larkspur Depot (2019)/larkspur-depot.mkv","quality":{"quality":{"name":"Bluray-1080p","source":"bluray","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":17507867,"runTime":"2:14:00"}}},
-    {"id":226,"title":"Ochre Balcony","year":2015,"path":"/home/preview/files/Movies/Ochre Balcony (2015)","hasFile":true,"monitored":true,"runtime":135,"added":"2025-09-22T07:00:00Z","sizeOnDisk":15640123408,"movieFile":{"size":15640123408,"dateAdded":"2025-09-22T07:00:00Z","path":"/home/preview/files/Movies/Ochre Balcony (2015)/ochre-balcony.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":15447035,"runTime":"2:15:00"}}},
-    {"id":227,"title":"Maple Night Bus","year":2021,"path":"/home/preview/files/Movies/Maple Night Bus (2021)","hasFile":true,"monitored":true,"runtime":136,"added":"2026-11-19T18:00:00Z","sizeOnDisk":16128675938,"movieFile":{"size":16128675938,"dateAdded":"2026-11-19T18:00:00Z","path":"/home/preview/files/Movies/Maple Night Bus (2021)/maple-night-bus.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":15812427,"runTime":"2:16:00"}}},
-    {"id":228,"title":"Thistle Almanac","year":2014,"path":"/home/preview/files/Movies/Thistle Almanac (2014)","hasFile":true,"monitored":true,"runtime":137,"added":"2025-07-23T07:00:00Z","sizeOnDisk":16618302210,"movieFile":{"size":16618302210,"dateAdded":"2025-07-23T07:00:00Z","path":"/home/preview/files/Movies/Thistle Almanac (2014)/thistle-almanac.mkv","quality":{"quality":{"name":"Bluray-1080p","source":"bluray","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":16173530,"runTime":"2:17:00"}}},
-    {"id":229,"title":"Coral Switchboard","year":2020,"path":"/home/preview/files/Movies/Coral Switchboard (2020)","hasFile":true,"monitored":true,"runtime":138,"added":"2025-06-22T19:00:00Z","sizeOnDisk":17106854740,"movieFile":{"size":17106854740,"dateAdded":"2025-06-22T19:00:00Z","path":"/home/preview/files/Movies/Coral Switchboard (2020)/coral-switchboard.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"HEVC","resolution":"1920x1080","videoBitrate":16528362,"runTime":"2:18:00"}}},
-    {"id":230,"title":"Birch Lookaway","year":2018,"path":"/home/preview/files/Movies/Birch Lookaway (2018)","hasFile":true,"monitored":true,"runtime":139,"added":"2025-05-23T07:00:00Z","sizeOnDisk":17597554758,"movieFile":{"size":17597554758,"dateAdded":"2025-05-23T07:00:00Z","path":"/home/preview/files/Movies/Birch Lookaway (2018)/birch-lookaway.mkv","quality":{"quality":{"name":"WEBDL-1080p","source":"webdl","resolution":1080,"modifier":"none"}},"mediaInfo":{"videoCodec":"H264","resolution":"1920x1080","videoBitrate":16880148,"runTime":"2:19:00"}}}
+  {
+    "id": 101,
+    "title": "The Glass Harbor",
+    "year": 2019,
+    "path": "/home/preview/files/Movies/The Glass Harbor (2019)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 148,
+    "added": "2025-06-22T19:00:00Z",
+    "sizeOnDisk": 66571993088,
+    "movieFile": {
+      "size": 66571993088,
+      "dateAdded": "2025-06-22T19:00:00Z",
+      "path": "/home/preview/files/Movies/The Glass Harbor (2019)/the-glass-harbor.mkv",
+      "quality": {
+        "quality": {
+          "name": "Remux-2160p",
+          "source": "bluray",
+          "resolution": 2160,
+          "modifier": "remux"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "3840x2160",
+        "videoBitrate": 59974768,
+        "runTime": "2:28:00"
+      }
+    },
+    "tmdbId": 500101,
+    "titleSlug": "the-glass-harbor-101",
+    "ratings": {
+      "imdb": {
+        "votes": 901,
+        "value": 6.9
+      },
+      "tmdb": {
+        "votes": 501,
+        "value": 7.0
+      },
+      "value": 7.0
+    }
+  },
+  {
+    "id": 102,
+    "title": "Night Orchard",
+    "year": 2021,
+    "path": "/home/preview/files/Movies/Night Orchard (2021)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 132,
+    "added": "2025-08-22T19:00:00Z",
+    "sizeOnDisk": 77309411328,
+    "movieFile": {
+      "size": 77309411328,
+      "dateAdded": "2025-08-22T19:00:00Z",
+      "path": "/home/preview/files/Movies/Night Orchard (2021)/night-orchard.mkv",
+      "quality": {
+        "quality": {
+          "name": "Remux-2160p",
+          "source": "bluray",
+          "resolution": 2160,
+          "modifier": "remux"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "3840x2160",
+        "videoBitrate": 78090314,
+        "runTime": "2:12:00"
+      }
+    },
+    "tmdbId": 500102,
+    "titleSlug": "night-orchard-102",
+    "ratings": {
+      "imdb": {
+        "votes": 902,
+        "value": 7.7
+      },
+      "tmdb": {
+        "votes": 502,
+        "value": 7.8
+      },
+      "value": 7.8
+    }
+  },
+  {
+    "id": 103,
+    "title": "Copper Lanterns",
+    "year": 2018,
+    "path": "/home/preview/files/Movies/Copper Lanterns (2018)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 121,
+    "added": "2025-02-20T19:00:00Z",
+    "sizeOnDisk": 42949672960,
+    "movieFile": {
+      "size": 42949672960,
+      "dateAdded": "2025-02-20T19:00:00Z",
+      "path": "/home/preview/files/Movies/Copper Lanterns (2018)/copper-lanterns.mkv",
+      "quality": {
+        "quality": {
+          "name": "Remux-1080p",
+          "source": "bluray",
+          "resolution": 1080,
+          "modifier": "remux"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 47327463,
+        "runTime": "2:01:00"
+      }
+    },
+    "tmdbId": 500103,
+    "titleSlug": "copper-lanterns-103",
+    "ratings": {
+      "imdb": {
+        "votes": 903,
+        "value": 4.0
+      },
+      "tmdb": {
+        "votes": 503,
+        "value": 4.1
+      },
+      "value": 4.1
+    }
+  },
+  {
+    "id": 104,
+    "title": "Paper Satellites",
+    "year": 2020,
+    "path": "/home/preview/files/Movies/Paper Satellites (2020)",
+    "hasFile": true,
+    "monitored": false,
+    "runtime": 139,
+    "added": "2025-10-22T19:00:00Z",
+    "sizeOnDisk": 73014444032,
+    "movieFile": {
+      "size": 73014444032,
+      "dateAdded": "2025-10-22T19:00:00Z",
+      "path": "/home/preview/files/Movies/Paper Satellites (2020)/paper-satellites.mkv",
+      "quality": {
+        "quality": {
+          "name": "Bluray-2160p",
+          "source": "bluray",
+          "resolution": 2160,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "3840x2160",
+        "videoBitrate": 70037836,
+        "runTime": "2:19:00"
+      }
+    },
+    "tmdbId": 500104,
+    "titleSlug": "paper-satellites-104",
+    "ratings": {
+      "imdb": {
+        "votes": 904,
+        "value": 6.5
+      },
+      "tmdb": {
+        "votes": 504,
+        "value": 6.6
+      },
+      "value": 6.6
+    }
+  },
+  {
+    "id": 105,
+    "title": "The Extraordinarily Long Chronicle of the Wandering Cartographers of the Northern Glass Isles and Their Unfinished Atlas",
+    "year": 2017,
+    "path": "/home/preview/files/Movies/The Extraordinarily Long Chronicle of the Wandering Cartographers of the Northern Glass Isles and Their Unfinished Atlas (2017)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 156,
+    "added": "2025-04-22T19:00:00Z",
+    "sizeOnDisk": 19971597926,
+    "movieFile": {
+      "size": 19971597926,
+      "dateAdded": "2025-04-22T19:00:00Z",
+      "path": "/home/preview/files/Movies/The Extraordinarily Long Chronicle of the Wandering Cartographers of the Northern Glass Isles and Their Unfinished Atlas (2017)/the-extraordinarily-long-chronicle-of-the-wandering-cartogra.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 17069741,
+        "runTime": "2:36:00"
+      }
+    },
+    "tmdbId": 500105,
+    "titleSlug": "the-extraordinarily-long-chronicle-of-th-105",
+    "ratings": {
+      "imdb": {
+        "votes": 905,
+        "value": 6.3
+      },
+      "tmdb": {
+        "votes": 505,
+        "value": 6.4
+      },
+      "value": 6.4
+    }
+  },
+  {
+    "id": 106,
+    "title": "Low Tide Radio",
+    "year": 2022,
+    "path": "/home/preview/files/Movies/Low Tide Radio (2022)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 108,
+    "added": "2026-12-18T18:00:00Z",
+    "sizeOnDisk": 10093173146,
+    "movieFile": {
+      "size": 10093173146,
+      "dateAdded": "2026-12-18T18:00:00Z",
+      "path": "/home/preview/files/Movies/Low Tide Radio (2022)/low-tide-radio.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 12460707,
+        "runTime": "1:48:00"
+      }
+    },
+    "tmdbId": 500106,
+    "titleSlug": "low-tide-radio-106",
+    "ratings": {
+      "imdb": {
+        "votes": 906,
+        "value": 7.0
+      },
+      "tmdb": {
+        "votes": 506,
+        "value": 7.1
+      },
+      "value": 7.1
+    }
+  },
+  {
+    "id": 107,
+    "title": "Marigold Station",
+    "year": 2023,
+    "path": "/home/preview/files/Movies/Marigold Station (2023)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 101,
+    "added": "2026-09-18T19:00:00Z",
+    "sizeOnDisk": 8697308774,
+    "movieFile": {
+      "size": 8697308774,
+      "dateAdded": "2026-09-18T19:00:00Z",
+      "path": "/home/preview/files/Movies/Marigold Station (2023)/marigold-station.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBRip-1080p",
+          "source": "webrip",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 11481595,
+        "runTime": "1:41:00"
+      }
+    },
+    "tmdbId": 500107,
+    "titleSlug": "marigold-station-107",
+    "ratings": {
+      "imdb": {
+        "votes": 907,
+        "value": 6.7
+      },
+      "tmdb": {
+        "votes": 507,
+        "value": 6.8
+      },
+      "value": 6.8
+    }
+  },
+  {
+    "id": 108,
+    "title": "Quiet Engines",
+    "year": 2016,
+    "path": "/home/preview/files/Movies/Quiet Engines (2016)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 117,
+    "added": "2024-06-21T19:00:00Z",
+    "sizeOnDisk": 12025908429,
+    "movieFile": {
+      "size": 12025908429,
+      "dateAdded": "2024-06-21T19:00:00Z",
+      "path": "/home/preview/files/Movies/Quiet Engines (2016)/quiet-engines.mkv",
+      "quality": {
+        "quality": {
+          "name": "Bluray-1080p",
+          "source": "bluray",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 13704738,
+        "runTime": "1:57:00"
+      }
+    },
+    "tmdbId": 500108,
+    "titleSlug": "quiet-engines-108",
+    "ratings": {
+      "imdb": {
+        "votes": 908,
+        "value": 7.5
+      },
+      "tmdb": {
+        "votes": 508,
+        "value": 7.6
+      },
+      "value": 7.6
+    }
+  },
+  {
+    "id": 109,
+    "title": "Salt & Pollen",
+    "year": 2024,
+    "path": "/home/preview/files/Movies/Salt & Pollen (2024)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 99,
+    "added": "2026-04-23T19:00:00Z",
+    "sizeOnDisk": 8375186227,
+    "movieFile": {
+      "size": 8375186227,
+      "dateAdded": "2026-04-23T19:00:00Z",
+      "path": "/home/preview/files/Movies/Salt & Pollen (2024)/salt-pollen.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 11279712,
+        "runTime": "1:39:00"
+      }
+    },
+    "tmdbId": 500109,
+    "titleSlug": "salt-and-pollen-109",
+    "ratings": {
+      "imdb": {
+        "votes": 909,
+        "value": 6.9
+      },
+      "tmdb": {
+        "votes": 509,
+        "value": 7.0
+      },
+      "value": 7.0
+    }
+  },
+  {
+    "id": 110,
+    "title": "Amber Frequency",
+    "year": 2015,
+    "path": "/home/preview/files/Movies/Amber Frequency (2015)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 124,
+    "added": "2024-08-21T19:00:00Z",
+    "sizeOnDisk": 40802189312,
+    "movieFile": {
+      "size": 40802189312,
+      "dateAdded": "2024-08-21T19:00:00Z",
+      "path": "/home/preview/files/Movies/Amber Frequency (2015)/amber-frequency.mkv",
+      "quality": {
+        "quality": {
+          "name": "Remux-1080p",
+          "source": "bluray",
+          "resolution": 1080,
+          "modifier": "remux"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 43873321,
+        "runTime": "2:04:00"
+      }
+    },
+    "tmdbId": 500110,
+    "titleSlug": "amber-frequency-110",
+    "ratings": {
+      "imdb": {
+        "votes": 910,
+        "value": 6.8
+      },
+      "tmdb": {
+        "votes": 510,
+        "value": 6.9
+      },
+      "value": 6.9
+    }
+  },
+  {
+    "id": 111,
+    "title": "Kite Weather",
+    "year": 2021,
+    "path": "/home/preview/files/Movies/Kite Weather (2021)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 96,
+    "added": "2026-01-22T07:00:00Z",
+    "sizeOnDisk": 7408818586,
+    "movieFile": {
+      "size": 7408818586,
+      "dateAdded": "2026-01-22T07:00:00Z",
+      "path": "/home/preview/files/Movies/Kite Weather (2021)/kite-weather.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 10290025,
+        "runTime": "1:36:00"
+      }
+    },
+    "tmdbId": 500111,
+    "titleSlug": "kite-weather-111",
+    "ratings": {
+      "imdb": {
+        "votes": 911,
+        "value": 7.2
+      },
+      "tmdb": {
+        "votes": 511,
+        "value": 7.3
+      },
+      "value": 7.3
+    }
+  },
+  {
+    "id": 112,
+    "title": "Second Winter Market",
+    "year": 2014,
+    "path": "/home/preview/files/Movies/Second Winter Market (2014)",
+    "hasFile": true,
+    "monitored": false,
+    "runtime": 112,
+    "added": "2026-03-02T19:00:00Z",
+    "sizeOnDisk": 11059540787,
+    "movieFile": {
+      "size": 11059540787,
+      "dateAdded": "2026-03-02T19:00:00Z",
+      "path": "/home/preview/files/Movies/Second Winter Market (2014)/second-winter-market.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBRip-1080p",
+          "source": "webrip",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 13166119,
+        "runTime": "1:52:00"
+      }
+    },
+    "tmdbId": 500112,
+    "titleSlug": "second-winter-market-112",
+    "ratings": {
+      "imdb": {
+        "votes": 912,
+        "value": 8.3
+      },
+      "tmdb": {
+        "votes": 512,
+        "value": 8.4
+      },
+      "value": 8.4
+    }
+  },
+  {
+    "id": 113,
+    "title": "Hollow Compass",
+    "year": 2019,
+    "path": "/home/preview/files/Movies/Hollow Compass (2019)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 141,
+    "added": "2025-09-22T07:00:00Z",
+    "sizeOnDisk": 59055800320,
+    "movieFile": {
+      "size": 59055800320,
+      "dateAdded": "2025-09-22T07:00:00Z",
+      "path": "/home/preview/files/Movies/Hollow Compass (2019)/hollow-compass.mkv",
+      "quality": {
+        "quality": {
+          "name": "Bluray-2160p",
+          "source": "bluray",
+          "resolution": 2160,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "3840x2160",
+        "videoBitrate": 55844728,
+        "runTime": "2:21:00"
+      }
+    },
+    "tmdbId": 500113,
+    "titleSlug": "hollow-compass-113",
+    "ratings": {
+      "imdb": {
+        "votes": 913,
+        "value": 7.1
+      },
+      "tmdb": {
+        "votes": 513,
+        "value": 7.2
+      },
+      "value": 7.2
+    }
+  },
+  {
+    "id": 114,
+    "title": "Blue Stairwell",
+    "year": 2020,
+    "path": "/home/preview/files/Movies/Blue Stairwell (2020)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 93,
+    "added": "2026-03-24T07:00:00Z",
+    "sizeOnDisk": 6012954214,
+    "movieFile": {
+      "size": 6012954214,
+      "dateAdded": "2026-03-24T07:00:00Z",
+      "path": "/home/preview/files/Movies/Blue Stairwell (2020)/blue-stairwell.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-720p",
+          "source": "webdl",
+          "resolution": 720,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1280x720",
+        "videoBitrate": 8620722,
+        "runTime": "1:33:00"
+      }
+    },
+    "tmdbId": 500114,
+    "titleSlug": "blue-stairwell-114",
+    "ratings": {
+      "imdb": {
+        "votes": 914,
+        "value": 6.6
+      },
+      "tmdb": {
+        "votes": 514,
+        "value": 6.7
+      },
+      "value": 6.7
+    }
+  },
+  {
+    "id": 115,
+    "title": "The Last Ferry Bell",
+    "year": 2013,
+    "path": "/home/preview/files/Movies/The Last Ferry Bell (2013)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 128,
+    "added": "2024-04-21T19:00:00Z",
+    "sizeOnDisk": 13743895347,
+    "movieFile": {
+      "size": 13743895347,
+      "dateAdded": "2024-04-21T19:00:00Z",
+      "path": "/home/preview/files/Movies/The Last Ferry Bell (2013)/the-last-ferry-bell.mkv",
+      "quality": {
+        "quality": {
+          "name": "Bluray-1080p",
+          "source": "bluray",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 14316557,
+        "runTime": "2:08:00"
+      }
+    },
+    "tmdbId": 500115,
+    "titleSlug": "the-last-ferry-bell-115",
+    "ratings": {
+      "imdb": {
+        "votes": 915,
+        "value": 6.8
+      },
+      "tmdb": {
+        "votes": 515,
+        "value": 6.9
+      },
+      "value": 6.9
+    }
+  },
+  {
+    "id": 201,
+    "title": "Porchlight Atlas",
+    "year": 2018,
+    "path": "/home/preview/files/Movies/Porchlight Atlas (2018)",
+    "hasFile": true,
+    "monitored": false,
+    "runtime": 128,
+    "added": "2026-02-21T19:00:00Z",
+    "sizeOnDisk": 15640123408,
+    "movieFile": {
+      "size": 15640123408,
+      "dateAdded": "2026-02-21T19:00:00Z",
+      "path": "/home/preview/files/Movies/Porchlight Atlas (2018)/porchlight-atlas.mkv",
+      "quality": {
+        "quality": {
+          "name": "Bluray-1080p",
+          "source": "bluray",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 16291795,
+        "runTime": "2:08:00"
+      }
+    },
+    "tmdbId": 500201,
+    "titleSlug": "porchlight-atlas-201",
+    "ratings": {
+      "imdb": {
+        "votes": 1001,
+        "value": 7.1
+      },
+      "tmdb": {
+        "votes": 601,
+        "value": 7.2
+      },
+      "value": 7.2
+    }
+  },
+  {
+    "id": 202,
+    "title": "Cinder Almanac",
+    "year": 2016,
+    "path": "/home/preview/files/Movies/Cinder Almanac (2016)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 129,
+    "added": "2026-01-22T07:00:00Z",
+    "sizeOnDisk": 16128675938,
+    "movieFile": {
+      "size": 16128675938,
+      "dateAdded": "2026-01-22T07:00:00Z",
+      "path": "/home/preview/files/Movies/Cinder Almanac (2016)/cinder-almanac.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 16670466,
+        "runTime": "2:09:00"
+      }
+    },
+    "tmdbId": 500202,
+    "titleSlug": "cinder-almanac-202",
+    "ratings": {
+      "imdb": {
+        "votes": 1002,
+        "value": 7.2
+      },
+      "tmdb": {
+        "votes": 602,
+        "value": 7.3
+      },
+      "value": 7.3
+    }
+  },
+  {
+    "id": 203,
+    "title": "Velvet Switchboard",
+    "year": 2022,
+    "path": "/home/preview/files/Movies/Velvet Switchboard (2022)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 130,
+    "added": "2025-12-22T19:00:00Z",
+    "sizeOnDisk": 16618302210,
+    "movieFile": {
+      "size": 16618302210,
+      "dateAdded": "2025-12-22T19:00:00Z",
+      "path": "/home/preview/files/Movies/Velvet Switchboard (2022)/velvet-switchboard.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 17044412,
+        "runTime": "2:10:00"
+      }
+    },
+    "tmdbId": 500203,
+    "titleSlug": "velvet-switchboard-203",
+    "ratings": {
+      "imdb": {
+        "votes": 1003,
+        "value": 6.3
+      },
+      "tmdb": {
+        "votes": 603,
+        "value": 6.4
+      },
+      "value": 6.4
+    }
+  },
+  {
+    "id": 204,
+    "title": "Northbound Pantry",
+    "year": 2015,
+    "path": "/home/preview/files/Movies/Northbound Pantry (2015)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 131,
+    "added": "2025-11-22T07:00:00Z",
+    "sizeOnDisk": 17106854740,
+    "movieFile": {
+      "size": 17106854740,
+      "dateAdded": "2025-11-22T07:00:00Z",
+      "path": "/home/preview/files/Movies/Northbound Pantry (2015)/northbound-pantry.mkv",
+      "quality": {
+        "quality": {
+          "name": "Bluray-1080p",
+          "source": "bluray",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 17411556,
+        "runTime": "2:11:00"
+      }
+    },
+    "tmdbId": 500204,
+    "titleSlug": "northbound-pantry-204",
+    "ratings": {
+      "imdb": {
+        "votes": 1004,
+        "value": 6.5
+      },
+      "tmdb": {
+        "votes": 604,
+        "value": 6.6
+      },
+      "value": 6.6
+    }
+  },
+  {
+    "id": 205,
+    "title": "Ivory Timetable",
+    "year": 2019,
+    "path": "/home/preview/files/Movies/Ivory Timetable (2019)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 132,
+    "added": "2025-10-22T19:00:00Z",
+    "sizeOnDisk": 17595407270,
+    "movieFile": {
+      "size": 17595407270,
+      "dateAdded": "2025-10-22T19:00:00Z",
+      "path": "/home/preview/files/Movies/Ivory Timetable (2019)/ivory-timetable.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 17773138,
+        "runTime": "2:12:00"
+      }
+    },
+    "tmdbId": 500205,
+    "titleSlug": "ivory-timetable-205",
+    "ratings": {
+      "imdb": {
+        "votes": 1005,
+        "value": 6.6
+      },
+      "tmdb": {
+        "votes": 605,
+        "value": 6.7
+      },
+      "value": 6.7
+    }
+  },
+  {
+    "id": 206,
+    "title": "Saffron Junction",
+    "year": 2021,
+    "path": "/home/preview/files/Movies/Saffron Junction (2021)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 133,
+    "added": "2025-09-22T07:00:00Z",
+    "sizeOnDisk": 15640123408,
+    "movieFile": {
+      "size": 15640123408,
+      "dateAdded": "2025-09-22T07:00:00Z",
+      "path": "/home/preview/files/Movies/Saffron Junction (2021)/saffron-junction.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 15679321,
+        "runTime": "2:13:00"
+      }
+    },
+    "tmdbId": 500206,
+    "titleSlug": "saffron-junction-206",
+    "ratings": {
+      "imdb": {
+        "votes": 1006,
+        "value": 6.8
+      },
+      "tmdb": {
+        "votes": 606,
+        "value": 6.9
+      },
+      "value": 6.9
+    }
+  },
+  {
+    "id": 207,
+    "title": "Pebble Observatory",
+    "year": 2014,
+    "path": "/home/preview/files/Movies/Pebble Observatory (2014)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 134,
+    "added": "2026-12-09T18:00:00Z",
+    "sizeOnDisk": 16128675938,
+    "movieFile": {
+      "size": 16128675938,
+      "dateAdded": "2026-12-09T18:00:00Z",
+      "path": "/home/preview/files/Movies/Pebble Observatory (2014)/pebble-observatory.mkv",
+      "quality": {
+        "quality": {
+          "name": "Bluray-1080p",
+          "source": "bluray",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 16048433,
+        "runTime": "2:14:00"
+      }
+    },
+    "tmdbId": 500207,
+    "titleSlug": "pebble-observatory-207",
+    "ratings": {
+      "imdb": {
+        "votes": 1007,
+        "value": 6.9
+      },
+      "tmdb": {
+        "votes": 607,
+        "value": 7.0
+      },
+      "value": 7.0
+    }
+  },
+  {
+    "id": 208,
+    "title": "Linen Circuit",
+    "year": 2020,
+    "path": "/home/preview/files/Movies/Linen Circuit (2020)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 135,
+    "added": "2025-07-23T07:00:00Z",
+    "sizeOnDisk": 16618302210,
+    "movieFile": {
+      "size": 16618302210,
+      "dateAdded": "2025-07-23T07:00:00Z",
+      "path": "/home/preview/files/Movies/Linen Circuit (2020)/linen-circuit.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 16413137,
+        "runTime": "2:15:00"
+      }
+    },
+    "tmdbId": 500208,
+    "titleSlug": "linen-circuit-208",
+    "ratings": {
+      "imdb": {
+        "votes": 1008,
+        "value": 7.1
+      },
+      "tmdb": {
+        "votes": 608,
+        "value": 7.2
+      },
+      "value": 7.2
+    }
+  },
+  {
+    "id": 209,
+    "title": "Harbor Arithmetic",
+    "year": 2017,
+    "path": "/home/preview/files/Movies/Harbor Arithmetic (2017)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 136,
+    "added": "2025-06-22T19:00:00Z",
+    "sizeOnDisk": 17106854740,
+    "movieFile": {
+      "size": 17106854740,
+      "dateAdded": "2025-06-22T19:00:00Z",
+      "path": "/home/preview/files/Movies/Harbor Arithmetic (2017)/harbor-arithmetic.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 16771426,
+        "runTime": "2:16:00"
+      }
+    },
+    "tmdbId": 500209,
+    "titleSlug": "harbor-arithmetic-209",
+    "ratings": {
+      "imdb": {
+        "votes": 1009,
+        "value": 7.2
+      },
+      "tmdb": {
+        "votes": 609,
+        "value": 7.3
+      },
+      "value": 7.3
+    }
+  },
+  {
+    "id": 210,
+    "title": "Moss Typewriter",
+    "year": 2013,
+    "path": "/home/preview/files/Movies/Moss Typewriter (2013)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 137,
+    "added": "2025-05-23T07:00:00Z",
+    "sizeOnDisk": 17595407270,
+    "movieFile": {
+      "size": 17595407270,
+      "dateAdded": "2025-05-23T07:00:00Z",
+      "path": "/home/preview/files/Movies/Moss Typewriter (2013)/moss-typewriter.mkv",
+      "quality": {
+        "quality": {
+          "name": "Bluray-1080p",
+          "source": "bluray",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 17124483,
+        "runTime": "2:17:00"
+      }
+    },
+    "tmdbId": 500210,
+    "titleSlug": "moss-typewriter-210",
+    "ratings": {
+      "imdb": {
+        "votes": 1010,
+        "value": 6.3
+      },
+      "tmdb": {
+        "votes": 610,
+        "value": 6.4
+      },
+      "value": 6.4
+    }
+  },
+  {
+    "id": 211,
+    "title": "Cedar Intercom",
+    "year": 2023,
+    "path": "/home/preview/files/Movies/Cedar Intercom (2023)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 138,
+    "added": "2025-04-22T19:00:00Z",
+    "sizeOnDisk": 15640123408,
+    "movieFile": {
+      "size": 15640123408,
+      "dateAdded": "2025-04-22T19:00:00Z",
+      "path": "/home/preview/files/Movies/Cedar Intercom (2023)/cedar-intercom.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 15111230,
+        "runTime": "2:18:00"
+      }
+    },
+    "tmdbId": 500211,
+    "titleSlug": "cedar-intercom-211",
+    "ratings": {
+      "imdb": {
+        "votes": 1011,
+        "value": 6.5
+      },
+      "tmdb": {
+        "votes": 611,
+        "value": 6.6
+      },
+      "value": 6.6
+    }
+  },
+  {
+    "id": 212,
+    "title": "Opal Causeway",
+    "year": 2018,
+    "path": "/home/preview/files/Movies/Opal Causeway (2018)",
+    "hasFile": true,
+    "monitored": false,
+    "runtime": 139,
+    "added": "2025-03-23T07:00:00Z",
+    "sizeOnDisk": 16128675938,
+    "movieFile": {
+      "size": 16128675938,
+      "dateAdded": "2025-03-23T07:00:00Z",
+      "path": "/home/preview/files/Movies/Opal Causeway (2018)/opal-causeway.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 15471151,
+        "runTime": "2:19:00"
+      }
+    },
+    "tmdbId": 500212,
+    "titleSlug": "opal-causeway-212",
+    "ratings": {
+      "imdb": {
+        "votes": 1012,
+        "value": 6.6
+      },
+      "tmdb": {
+        "votes": 612,
+        "value": 6.7
+      },
+      "value": 6.7
+    }
+  },
+  {
+    "id": 213,
+    "title": "Driftwood Ledger",
+    "year": 2016,
+    "path": "/home/preview/files/Movies/Driftwood Ledger (2016)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 140,
+    "added": "2025-02-20T19:00:00Z",
+    "sizeOnDisk": 16618302210,
+    "movieFile": {
+      "size": 16618302210,
+      "dateAdded": "2025-02-20T19:00:00Z",
+      "path": "/home/preview/files/Movies/Driftwood Ledger (2016)/driftwood-ledger.mkv",
+      "quality": {
+        "quality": {
+          "name": "Bluray-1080p",
+          "source": "bluray",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 15826954,
+        "runTime": "2:20:00"
+      }
+    },
+    "tmdbId": 500213,
+    "titleSlug": "driftwood-ledger-213",
+    "ratings": {
+      "imdb": {
+        "votes": 1013,
+        "value": 6.8
+      },
+      "tmdb": {
+        "votes": 613,
+        "value": 6.9
+      },
+      "value": 6.9
+    }
+  },
+  {
+    "id": 214,
+    "title": "Nettle Pavilion",
+    "year": 2022,
+    "path": "/home/preview/files/Movies/Nettle Pavilion (2022)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 141,
+    "added": "2025-01-21T07:00:00Z",
+    "sizeOnDisk": 17106854740,
+    "movieFile": {
+      "size": 17106854740,
+      "dateAdded": "2025-01-21T07:00:00Z",
+      "path": "/home/preview/files/Movies/Nettle Pavilion (2022)/nettle-pavilion.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 16176694,
+        "runTime": "2:21:00"
+      }
+    },
+    "tmdbId": 500214,
+    "titleSlug": "nettle-pavilion-214",
+    "ratings": {
+      "imdb": {
+        "votes": 1014,
+        "value": 6.9
+      },
+      "tmdb": {
+        "votes": 614,
+        "value": 7.0
+      },
+      "value": 7.0
+    }
+  },
+  {
+    "id": 215,
+    "title": "Copper Postcard",
+    "year": 2015,
+    "path": "/home/preview/files/Movies/Copper Postcard (2015)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 142,
+    "added": "2024-12-21T19:00:00Z",
+    "sizeOnDisk": 17595407270,
+    "movieFile": {
+      "size": 17595407270,
+      "dateAdded": "2024-12-21T19:00:00Z",
+      "path": "/home/preview/files/Movies/Copper Postcard (2015)/copper-postcard.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 16521509,
+        "runTime": "2:22:00"
+      }
+    },
+    "tmdbId": 500215,
+    "titleSlug": "copper-postcard-215",
+    "ratings": {
+      "imdb": {
+        "votes": 1015,
+        "value": 7.1
+      },
+      "tmdb": {
+        "votes": 615,
+        "value": 7.2
+      },
+      "value": 7.2
+    }
+  },
+  {
+    "id": 216,
+    "title": "Fable Switchyard",
+    "year": 2019,
+    "path": "/home/preview/files/Movies/Fable Switchyard (2019)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 143,
+    "added": "2024-11-21T07:00:00Z",
+    "sizeOnDisk": 15640123408,
+    "movieFile": {
+      "size": 15640123408,
+      "dateAdded": "2024-11-21T07:00:00Z",
+      "path": "/home/preview/files/Movies/Fable Switchyard (2019)/fable-switchyard.mkv",
+      "quality": {
+        "quality": {
+          "name": "Bluray-1080p",
+          "source": "bluray",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 14582865,
+        "runTime": "2:23:00"
+      }
+    },
+    "tmdbId": 500216,
+    "titleSlug": "fable-switchyard-216",
+    "ratings": {
+      "imdb": {
+        "votes": 1016,
+        "value": 7.2
+      },
+      "tmdb": {
+        "votes": 616,
+        "value": 7.3
+      },
+      "value": 7.3
+    }
+  },
+  {
+    "id": 217,
+    "title": "Juniper Receipt",
+    "year": 2021,
+    "path": "/home/preview/files/Movies/Juniper Receipt (2021)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 144,
+    "added": "2026-11-29T18:00:00Z",
+    "sizeOnDisk": 16128675938,
+    "movieFile": {
+      "size": 16128675938,
+      "dateAdded": "2026-11-29T18:00:00Z",
+      "path": "/home/preview/files/Movies/Juniper Receipt (2021)/juniper-receipt.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 14933959,
+        "runTime": "2:24:00"
+      }
+    },
+    "tmdbId": 500217,
+    "titleSlug": "juniper-receipt-217",
+    "ratings": {
+      "imdb": {
+        "votes": 1017,
+        "value": 6.3
+      },
+      "tmdb": {
+        "votes": 617,
+        "value": 6.4
+      },
+      "value": 6.4
+    }
+  },
+  {
+    "id": 218,
+    "title": "Marble Lookout",
+    "year": 2014,
+    "path": "/home/preview/files/Movies/Marble Lookout (2014)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 145,
+    "added": "2024-09-21T07:00:00Z",
+    "sizeOnDisk": 16618302210,
+    "movieFile": {
+      "size": 16618302210,
+      "dateAdded": "2024-09-21T07:00:00Z",
+      "path": "/home/preview/files/Movies/Marble Lookout (2014)/marble-lookout.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 15281197,
+        "runTime": "2:25:00"
+      }
+    },
+    "tmdbId": 500218,
+    "titleSlug": "marble-lookout-218",
+    "ratings": {
+      "imdb": {
+        "votes": 1018,
+        "value": 6.5
+      },
+      "tmdb": {
+        "votes": 618,
+        "value": 6.6
+      },
+      "value": 6.6
+    }
+  },
+  {
+    "id": 219,
+    "title": "Tidal Notebook",
+    "year": 2020,
+    "path": "/home/preview/files/Movies/Tidal Notebook (2020)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 128,
+    "added": "2024-08-21T19:00:00Z",
+    "sizeOnDisk": 17106854740,
+    "movieFile": {
+      "size": 17106854740,
+      "dateAdded": "2024-08-21T19:00:00Z",
+      "path": "/home/preview/files/Movies/Tidal Notebook (2020)/tidal-notebook.mkv",
+      "quality": {
+        "quality": {
+          "name": "Bluray-1080p",
+          "source": "bluray",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 17819640,
+        "runTime": "2:08:00"
+      }
+    },
+    "tmdbId": 500219,
+    "titleSlug": "tidal-notebook-219",
+    "ratings": {
+      "imdb": {
+        "votes": 1019,
+        "value": 6.6
+      },
+      "tmdb": {
+        "votes": 619,
+        "value": 6.7
+      },
+      "value": 6.7
+    }
+  },
+  {
+    "id": 220,
+    "title": "Willow Semaphore",
+    "year": 2017,
+    "path": "/home/preview/files/Movies/Willow Semaphore (2017)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 129,
+    "added": "2024-07-22T07:00:00Z",
+    "sizeOnDisk": 17595407270,
+    "movieFile": {
+      "size": 17595407270,
+      "dateAdded": "2024-07-22T07:00:00Z",
+      "path": "/home/preview/files/Movies/Willow Semaphore (2017)/willow-semaphore.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 18186467,
+        "runTime": "2:09:00"
+      }
+    },
+    "tmdbId": 500220,
+    "titleSlug": "willow-semaphore-220",
+    "ratings": {
+      "imdb": {
+        "votes": 1020,
+        "value": 6.8
+      },
+      "tmdb": {
+        "votes": 620,
+        "value": 6.9
+      },
+      "value": 6.9
+    }
+  },
+  {
+    "id": 221,
+    "title": "Plum Cartograph",
+    "year": 2012,
+    "path": "/home/preview/files/Movies/Plum Cartograph (2012)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 130,
+    "added": "2026-02-21T19:00:00Z",
+    "sizeOnDisk": 15640123408,
+    "movieFile": {
+      "size": 15640123408,
+      "dateAdded": "2026-02-21T19:00:00Z",
+      "path": "/home/preview/files/Movies/Plum Cartograph (2012)/plum-cartograph.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 16041152,
+        "runTime": "2:10:00"
+      }
+    },
+    "tmdbId": 500221,
+    "titleSlug": "plum-cartograph-221",
+    "ratings": {
+      "imdb": {
+        "votes": 1021,
+        "value": 6.9
+      },
+      "tmdb": {
+        "votes": 621,
+        "value": 7.0
+      },
+      "value": 7.0
+    }
+  },
+  {
+    "id": 222,
+    "title": "Ashen Courtyard",
+    "year": 2018,
+    "path": "/home/preview/files/Movies/Ashen Courtyard (2018)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 131,
+    "added": "2026-01-22T07:00:00Z",
+    "sizeOnDisk": 16128675938,
+    "movieFile": {
+      "size": 16128675938,
+      "dateAdded": "2026-01-22T07:00:00Z",
+      "path": "/home/preview/files/Movies/Ashen Courtyard (2018)/ashen-courtyard.mkv",
+      "quality": {
+        "quality": {
+          "name": "Bluray-1080p",
+          "source": "bluray",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 16415955,
+        "runTime": "2:11:00"
+      }
+    },
+    "tmdbId": 500222,
+    "titleSlug": "ashen-courtyard-222",
+    "ratings": {
+      "imdb": {
+        "votes": 1022,
+        "value": 7.1
+      },
+      "tmdb": {
+        "votes": 622,
+        "value": 7.2
+      },
+      "value": 7.2
+    }
+  },
+  {
+    "id": 223,
+    "title": "Ginger Switchback",
+    "year": 2023,
+    "path": "/home/preview/files/Movies/Ginger Switchback (2023)",
+    "hasFile": true,
+    "monitored": false,
+    "runtime": 132,
+    "added": "2025-12-22T19:00:00Z",
+    "sizeOnDisk": 16618302210,
+    "movieFile": {
+      "size": 16618302210,
+      "dateAdded": "2025-12-22T19:00:00Z",
+      "path": "/home/preview/files/Movies/Ginger Switchback (2023)/ginger-switchback.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 16786163,
+        "runTime": "2:12:00"
+      }
+    },
+    "tmdbId": 500223,
+    "titleSlug": "ginger-switchback-223",
+    "ratings": {
+      "imdb": {
+        "votes": 1023,
+        "value": 7.2
+      },
+      "tmdb": {
+        "votes": 623,
+        "value": 7.3
+      },
+      "value": 7.3
+    }
+  },
+  {
+    "id": 224,
+    "title": "Pewter Rain Gauge",
+    "year": 2016,
+    "path": "/home/preview/files/Movies/Pewter Rain Gauge (2016)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 133,
+    "added": "2025-11-22T07:00:00Z",
+    "sizeOnDisk": 17106854740,
+    "movieFile": {
+      "size": 17106854740,
+      "dateAdded": "2025-11-22T07:00:00Z",
+      "path": "/home/preview/files/Movies/Pewter Rain Gauge (2016)/pewter-rain-gauge.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 17149729,
+        "runTime": "2:13:00"
+      }
+    },
+    "tmdbId": 500224,
+    "titleSlug": "pewter-rain-gauge-224",
+    "ratings": {
+      "imdb": {
+        "votes": 1024,
+        "value": 6.3
+      },
+      "tmdb": {
+        "votes": 624,
+        "value": 6.4
+      },
+      "value": 6.4
+    }
+  },
+  {
+    "id": 225,
+    "title": "Larkspur Depot",
+    "year": 2019,
+    "path": "/home/preview/files/Movies/Larkspur Depot (2019)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 134,
+    "added": "2025-10-22T19:00:00Z",
+    "sizeOnDisk": 17595407270,
+    "movieFile": {
+      "size": 17595407270,
+      "dateAdded": "2025-10-22T19:00:00Z",
+      "path": "/home/preview/files/Movies/Larkspur Depot (2019)/larkspur-depot.mkv",
+      "quality": {
+        "quality": {
+          "name": "Bluray-1080p",
+          "source": "bluray",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 17507867,
+        "runTime": "2:14:00"
+      }
+    },
+    "tmdbId": 500225,
+    "titleSlug": "larkspur-depot-225",
+    "ratings": {
+      "imdb": {
+        "votes": 1025,
+        "value": 6.5
+      },
+      "tmdb": {
+        "votes": 625,
+        "value": 6.6
+      },
+      "value": 6.6
+    }
+  },
+  {
+    "id": 226,
+    "title": "Ochre Balcony",
+    "year": 2015,
+    "path": "/home/preview/files/Movies/Ochre Balcony (2015)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 135,
+    "added": "2025-09-22T07:00:00Z",
+    "sizeOnDisk": 15640123408,
+    "movieFile": {
+      "size": 15640123408,
+      "dateAdded": "2025-09-22T07:00:00Z",
+      "path": "/home/preview/files/Movies/Ochre Balcony (2015)/ochre-balcony.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 15447035,
+        "runTime": "2:15:00"
+      }
+    },
+    "tmdbId": 500226,
+    "titleSlug": "ochre-balcony-226",
+    "ratings": {
+      "imdb": {
+        "votes": 1026,
+        "value": 6.6
+      },
+      "tmdb": {
+        "votes": 626,
+        "value": 6.7
+      },
+      "value": 6.7
+    }
+  },
+  {
+    "id": 227,
+    "title": "Maple Night Bus",
+    "year": 2021,
+    "path": "/home/preview/files/Movies/Maple Night Bus (2021)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 136,
+    "added": "2026-11-19T18:00:00Z",
+    "sizeOnDisk": 16128675938,
+    "movieFile": {
+      "size": 16128675938,
+      "dateAdded": "2026-11-19T18:00:00Z",
+      "path": "/home/preview/files/Movies/Maple Night Bus (2021)/maple-night-bus.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 15812427,
+        "runTime": "2:16:00"
+      }
+    },
+    "tmdbId": 500227,
+    "titleSlug": "maple-night-bus-227",
+    "ratings": {
+      "imdb": {
+        "votes": 1027,
+        "value": 6.8
+      },
+      "tmdb": {
+        "votes": 627,
+        "value": 6.9
+      },
+      "value": 6.9
+    }
+  },
+  {
+    "id": 228,
+    "title": "Thistle Almanac",
+    "year": 2014,
+    "path": "/home/preview/files/Movies/Thistle Almanac (2014)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 137,
+    "added": "2025-07-23T07:00:00Z",
+    "sizeOnDisk": 16618302210,
+    "movieFile": {
+      "size": 16618302210,
+      "dateAdded": "2025-07-23T07:00:00Z",
+      "path": "/home/preview/files/Movies/Thistle Almanac (2014)/thistle-almanac.mkv",
+      "quality": {
+        "quality": {
+          "name": "Bluray-1080p",
+          "source": "bluray",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 16173530,
+        "runTime": "2:17:00"
+      }
+    },
+    "tmdbId": 500228,
+    "titleSlug": "thistle-almanac-228",
+    "ratings": {
+      "imdb": {
+        "votes": 1028,
+        "value": 6.9
+      },
+      "tmdb": {
+        "votes": 628,
+        "value": 7.0
+      },
+      "value": 7.0
+    }
+  },
+  {
+    "id": 229,
+    "title": "Coral Switchboard",
+    "year": 2020,
+    "path": "/home/preview/files/Movies/Coral Switchboard (2020)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 138,
+    "added": "2025-06-22T19:00:00Z",
+    "sizeOnDisk": 17106854740,
+    "movieFile": {
+      "size": 17106854740,
+      "dateAdded": "2025-06-22T19:00:00Z",
+      "path": "/home/preview/files/Movies/Coral Switchboard (2020)/coral-switchboard.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "HEVC",
+        "resolution": "1920x1080",
+        "videoBitrate": 16528362,
+        "runTime": "2:18:00"
+      }
+    },
+    "tmdbId": 500229,
+    "titleSlug": "coral-switchboard-229",
+    "ratings": {
+      "imdb": {
+        "votes": 1029,
+        "value": 7.1
+      },
+      "tmdb": {
+        "votes": 629,
+        "value": 7.2
+      },
+      "value": 7.2
+    }
+  },
+  {
+    "id": 230,
+    "title": "Birch Lookaway",
+    "year": 2018,
+    "path": "/home/preview/files/Movies/Birch Lookaway (2018)",
+    "hasFile": true,
+    "monitored": true,
+    "runtime": 139,
+    "added": "2025-05-23T07:00:00Z",
+    "sizeOnDisk": 17597554758,
+    "movieFile": {
+      "size": 17597554758,
+      "dateAdded": "2025-05-23T07:00:00Z",
+      "path": "/home/preview/files/Movies/Birch Lookaway (2018)/birch-lookaway.mkv",
+      "quality": {
+        "quality": {
+          "name": "WEBDL-1080p",
+          "source": "webdl",
+          "resolution": 1080,
+          "modifier": "none"
+        }
+      },
+      "mediaInfo": {
+        "videoCodec": "H264",
+        "resolution": "1920x1080",
+        "videoBitrate": 16880148,
+        "runTime": "2:19:00"
+      }
+    },
+    "tmdbId": 500230,
+    "titleSlug": "birch-lookaway-230",
+    "ratings": {
+      "imdb": {
+        "votes": 1030,
+        "value": 7.2
+      },
+      "tmdb": {
+        "votes": 630,
+        "value": 7.3
+      },
+      "value": 7.3
+    }
+  }
 ]

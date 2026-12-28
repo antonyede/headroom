@@ -58,6 +58,13 @@ class Config:
     # [auth]
     username: str = ""
     password_hash: str = ""
+    # [links] optional addresses for the design preview menus.
+    radarr_url: str = ""
+    sonarr_url: str = ""
+    plex_url: str = ""
+    plex_server_id: str = ""
+    tautulli_url: str = ""
+    transmission_url: str = ""
     # Where the config was loaded from (informational only).
     source: Optional[str] = None
 
@@ -148,6 +155,12 @@ def load_config(path: Optional[str] = None) -> Config:
         data_dir=_expand(get("storage", "data_dir", d.data_dir)),
         username=get("auth", "username", d.username),
         password_hash=get("auth", "password_hash", d.password_hash),
+        radarr_url=get("links", "radarr_url", d.radarr_url),
+        sonarr_url=get("links", "sonarr_url", d.sonarr_url),
+        plex_url=get("links", "plex_url", d.plex_url),
+        plex_server_id=get("links", "plex_server_id", d.plex_server_id),
+        tautulli_url=get("links", "tautulli_url", d.tautulli_url),
+        transmission_url=get("links", "transmission_url", d.transmission_url),
         source=path,
     )
     validate(cfg)
@@ -179,5 +192,9 @@ def validate(cfg: Config) -> None:
         raise ConfigError("[reclaim] duplicate_min_size_mb must be 0 (off) or more")
     if cfg.tr_url and not cfg.tr_url.startswith(("http://", "https://")):
         raise ConfigError("[transmission] url must start with http:// or https://")
+    for key in ("radarr_url", "sonarr_url", "plex_url", "tautulli_url", "transmission_url"):
+        value = getattr(cfg, key)
+        if value and not value.startswith(("http://", "https://")):
+            raise ConfigError("[links] %s must start with http:// or https://" % key)
     if bool(cfg.username) != bool(cfg.password_hash):
         raise ConfigError("[auth] set both username and password_hash, or neither")

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from flask import Blueprint, current_app, jsonify, render_template, request
+from flask import Blueprint, abort, current_app, jsonify, render_template, request, url_for
 
 from .. import __version__
 from . import model
@@ -37,9 +37,16 @@ def _level(percent):
     return level_for(percent, _cfg())
 
 
+def _poster_url(entry_id):
+    return url_for("preview.art", entry_id=entry_id)
+
+
 def _context(active):
     state = _state()
     data = model.page_data(state)
+    links = model.link_settings(_cfg())
+    entries, oversized = model.decorate(
+        data["entries"], data["oversized"], links, _poster_url)
     quota = dict(data["quota_raw"])
     quota["level"] = _level(data["percent_raw"])
     return {
@@ -49,9 +56,10 @@ def _context(active):
         "now": data["now"],
         "quota": quota,
         "thresholds": _thresholds(),
-        "items": data["items"],
-        "oversized": data["oversized"],
+        "entries": entries,
+        "oversized": oversized,
         "summary": data["summary"],
+        "tree": data["tree"],
         "report": data["report"],
         "scan": data["scan"],
     }
@@ -85,8 +93,31 @@ def api_directories():
 
 @bp.route("/api/history")
 def api_history():
-    rng = request.args.get("range", "7d")
+    rng = request.args.get("range", "90d")
     return jsonify(model.history_payload(rng))
+
+
+@bp.route("/api/plan")
+def api_plan():
+    target, exclude, keep_ids, error = model.parse_plan_args(
+        request.args.get("target_gb"), request.args.get("exclude"),
+        request.args.get("keep"), "keep" in request.args)
+    if error:
+        return jsonify({"error": error}), 400
+    return jsonify(model.plan(target, exclude, keep_ids=keep_ids))
+
+
+@bp.route("/art/<entry_id>")
+def art(entry_id):
+    """Placeholder poster. This is the seam where real art will later be
+    proxied from Tautulli pms_image_proxy, so tokens never reach the browser.
+    """
+    spec = model.art_spec(entry_id)
+    if spec is None:
+        abort(404)
+    return render_template("preview/poster.svg", **spec), 200, {
+        "Content-Type": "image/svg+xml",
+    }
 
 
 @bp.app_template_filter("size")

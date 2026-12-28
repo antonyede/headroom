@@ -82,6 +82,8 @@ service after changing it: `systemctl --user restart headroom`.
 | | `download_dirs` | empty | Extra comma-separated folders to check for leftovers. |
 | `storage` | `data_dir` | `~/.local/share/headroom` | Location of the SQLite database and log files. |
 | `auth` | `username` / `password_hash` | empty | Optional HTTP Basic auth. Generate the hash with `--hash-password`. |
+| `links` | `radarr_url` / `sonarr_url` / `plex_url` / `tautulli_url` / `transmission_url` | empty | Optional app addresses for the design preview. Each must start with `http://` or `https://`. Do not put API keys or tokens in them. |
+| | `plex_server_id` | empty | Plex server id used in preview Plex links. |
 
 ## Operation
 
@@ -185,6 +187,16 @@ is read from Tautulli, Sonarr or Radarr, and nothing is deleted. Add
 `?state=loading`, `?state=empty` or `?state=error` to preview those screens.
 The new design is intended to replace `/` once approved; the swap happens
 with the backend work.
+
+The preview ranks films and shows by space freed times how unlikely a rewatch
+is. Favourites are kept longer than titles watched once, and unwatched titles
+come up sooner when they are poorly rated. Nothing added in the last 60 days
+is suggested. For a show, the default action removes past seasons and keeps
+the season someone is watching and anything after it. A kept title stays out
+of the plan until it is unkept. `GET /preview/api/plan?target_gb=300` returns
+a suggested set for a space target, and `keep=` replaces the sample keep list.
+`GET /preview/api/history?range=90d` returns category history.
+Poster images come from `/preview/art/<id>` and are generated placeholders.
 
 ## Project layout
 
