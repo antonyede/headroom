@@ -15,6 +15,8 @@ import tempfile
 import urllib.parse
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from . import match
+
 log = logging.getLogger("headroom.localdb")
 
 BUSY_MS = 200
@@ -126,7 +128,7 @@ def _cleanup_copy(path: str) -> None:
 
 
 def _columns(conn: sqlite3.Connection, table: str) -> List[str]:
-    rows = conn.execute("PRAGMA table_info(%s)" % table).fetchall()
+    rows = conn.execute("PRAGMA table_info(%s)" % _ident(table)).fetchall()
     return [str(row[1]) for row in rows]
 
 
@@ -145,6 +147,11 @@ def _pick(columns: Iterable[str], *names: str) -> Optional[str]:
     return None
 
 
+def _ident(name: str) -> str:
+    """Quote a SQLite identifier. Plex names a metadata_items column index."""
+    return '"%s"' % str(name).replace('"', '""')
+
+
 def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, Any]], int]:
     """Return history rows newer than after_id, and the highest id seen."""
     conn = open_readonly(path)
@@ -157,7 +164,7 @@ def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, 
             raise LocalDbError("session_history has no id column")
         meta_cols = _columns(conn, "session_history_metadata") if _has_table(conn, "session_history_metadata") else []
         user_cols = _columns(conn, "users") if _has_table(conn, "users") else []
-        select = ["h.%s AS hist_id" % id_col]
+        select = ["h.%s AS hist_id" % _ident(id_col)]
         for alias, names in (
             ("rating_key", ("rating_key",)),
             ("parent_rating_key", ("parent_rating_key",)),
@@ -170,25 +177,31 @@ def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, 
             ("stopped", ("stopped", "started", "date")),
             ("watched_status", ("watched_status",)),
             ("percent_complete", ("percent_complete",)),
+            ("view_offset", ("view_offset", "viewOffset")),
+            ("duration", ("duration",)),
+            ("play_duration", ("play_duration", "playDuration")),
+            ("paused_counter", ("paused_counter", "pausedCounter")),
         ):
             col = _pick(history_cols, *names)
             if col:
-                select.append("h.%s AS %s" % (col, alias))
+                select.append("h.%s AS %s" % (_ident(col), alias))
         join = ""
         if meta_cols:
             meta_id = _pick(meta_cols, "id", "row_id")
             if meta_id:
-                join = " LEFT JOIN session_history_metadata m ON m.%s = h.%s" % (meta_id, id_col)
+                join = " LEFT JOIN session_history_metadata m ON m.%s = h.%s" % (_ident(meta_id), _ident(id_col))
                 for alias, names in (
                     ("title", ("title",)),
                     ("year", ("year",)),
                     ("grandparent_title", ("grandparent_title",)),
                     ("parent_media_index", ("parent_media_index",)),
                     ("media_index", ("media_index",)),
+                    ("guid", ("guid",)),
+                    ("grandparent_guid", ("grandparent_guid",)),
                 ):
                     col = _pick(meta_cols, *names)
                     if col:
-                        select.append("m.%s AS %s" % (col, alias))
+                        select.append("m.%s AS %s" % (_ident(col), alias))
         if user_cols and _pick(history_cols, "user_id") and _pick(user_cols, "user_id"):
             join += " LEFT JOIN users u ON u.user_id = h.user_id"
             if _pick(user_cols, "friendly_name"):
@@ -196,7 +209,7 @@ def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, 
             if _pick(user_cols, "username"):
                 select.append("u.username AS user_name")
         sql = "SELECT %s FROM session_history h%s WHERE h.%s > ? ORDER BY h.%s" % (
-            ", ".join(select), join, id_col, id_col)
+            ", ".join(select), join, _ident(id_col), _ident(id_col))
         rows = []
         highest = int(after_id or 0)
         for raw in conn.execute(sql, (int(after_id or 0),)):
@@ -219,8 +232,14 @@ def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, 
                 "grandparent_title": item.get("grandparent_title"),
                 "parent_media_index": item.get("parent_media_index"),
                 "media_index": item.get("media_index"),
+                "guid": item.get("guid") or "",
+                "grandparent_guid": item.get("grandparent_guid") or "",
                 "watched_status": item.get("watched_status"),
                 "percent_complete": item.get("percent_complete"),
+                "view_offset": item.get("view_offset"),
+                "duration": item.get("duration"),
+                "play_duration": item.get("play_duration"),
+                "paused_counter": item.get("paused_counter"),
             })
         return rows, highest
     except sqlite3.Error as exc:
@@ -244,7 +263,7 @@ def read_tautulli_users(path: str) -> List[Dict[str, Any]]:
         ):
             col = _pick(cols, *names)
             if col:
-                fields.append("%s AS %s" % (col, alias))
+                fields.append("%s AS %s" % (_ident(col), alias))
         if not fields:
             raise LocalDbError("users table has no usable columns")
         rows = []
@@ -279,19 +298,25 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
         added_col = _pick(cols, "added_at", "addedAt")
         guid_col = _pick(cols, "guid")
         parent_col = _pick(cols, "parent_id", "parentId")
-        select = ["%s AS id" % id_col]
+        section_col = _pick(cols, "library_section_id", "librarySectionID", "librarySectionId")
+        index_col = _pick(cols, "index", "media_index", "mediaIndex")
+        select = ["%s AS id" % _ident(id_col)]
         if type_col:
-            select.append("%s AS metadata_type" % type_col)
+            select.append("%s AS metadata_type" % _ident(type_col))
         if title_col:
-            select.append("%s AS title" % title_col)
+            select.append("%s AS title" % _ident(title_col))
         if year_col:
-            select.append("%s AS year" % year_col)
+            select.append("%s AS year" % _ident(year_col))
         if added_col:
-            select.append("%s AS added_at" % added_col)
+            select.append("%s AS added_at" % _ident(added_col))
         if guid_col:
-            select.append("%s AS guid" % guid_col)
+            select.append("%s AS guid" % _ident(guid_col))
         if parent_col:
-            select.append("%s AS parent_id" % parent_col)
+            select.append("%s AS parent_id" % _ident(parent_col))
+        if section_col:
+            select.append("%s AS library_section_id" % _ident(section_col))
+        if index_col:
+            select.append("%s AS item_index" % _ident(index_col))
         items = {}
         for raw in conn.execute("SELECT %s FROM metadata_items" % ", ".join(select)):
             item = dict(raw)
@@ -304,13 +329,17 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
                 "guid": item.get("guid") or "",
                 "metadata_type": item.get("metadata_type"),
                 "parent_id": item.get("parent_id"),
+                "library_section_id": item.get("library_section_id"),
+                "index": item.get("item_index"),
                 "files": [],
                 "size": 0,
                 "guids": [],
             }
         _attach_files(conn, items)
         _attach_guids(conn, items)
+        _attach_watch(conn, items)
         _roll_show_files(items)
+        _roll_watch(items)
         return items
     except sqlite3.Error as exc:
         raise LocalDbError("plex library read failed: %s" % exc) from exc
@@ -330,11 +359,11 @@ def _attach_files(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
     size_col = _pick(part_cols, "size")
     if not (media_id and meta_id and part_media and file_col):
         return
-    size_sql = (", p.%s AS size" % size_col) if size_col else ", 0 AS size"
+    size_sql = (", p.%s AS size" % _ident(size_col)) if size_col else ", 0 AS size"
     sql = (
         "SELECT m.%s AS rating_key, p.%s AS file%s "
         "FROM media_items m JOIN media_parts p ON p.%s = m.%s"
-        % (meta_id, file_col, size_sql, part_media, media_id)
+        % (_ident(meta_id), _ident(file_col), size_sql, _ident(part_media), _ident(media_id))
     )
     for raw in conn.execute(sql):
         item = items.get(str(raw["rating_key"]))
@@ -348,10 +377,17 @@ def _attach_files(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
             pass
 
 
+def _remember_guid(item: Dict[str, Any], value: Any) -> None:
+    text = str(value or "").strip()
+    if not text:
+        return
+    item["guids"].append(text)
+    item["guids"].extend(_guid_tokens(text))
+
+
 def _attach_guids(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) -> None:
     for item in items.values():
-        parsed = _guid_tokens(item.get("guid") or "")
-        item["guids"].extend(parsed)
+        _remember_guid(item, item.get("guid") or "")
     if _has_table(conn, "taggings") and _has_table(conn, "tags"):
         tag_cols = _columns(conn, "tags")
         tagging_cols = _columns(conn, "taggings")
@@ -362,12 +398,17 @@ def _attach_guids(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
         if tag_id and tag_text and tagging_tag and tagging_meta:
             sql = (
                 "SELECT g.%s AS rating_key, t.%s AS tag FROM taggings g "
-                "JOIN tags t ON t.%s = g.%s" % (tagging_meta, tag_text, tag_id, tagging_tag)
+                "JOIN tags t ON t.%s = g.%s" % (
+                    _ident(tagging_meta), _ident(tag_text), _ident(tag_id), _ident(tagging_tag))
             )
+            tag_type = _pick(tag_cols, "tag_type", "tagType")
+            if tag_type:
+                # 314 is Plex's external-id tag. Other tags are genres and labels.
+                sql += " WHERE t.%s = 314" % _ident(tag_type)
             for raw in conn.execute(sql):
                 item = items.get(str(raw["rating_key"]))
                 if item:
-                    item["guids"].extend(_guid_tokens(str(raw["tag"] or "")))
+                    _remember_guid(item, raw["tag"])
     for table in ("guids", "metadata_item_guids"):
         if not _has_table(conn, table):
             continue
@@ -376,10 +417,12 @@ def _attach_guids(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
         guid = _pick(cols, "guid", "tag", "external_id")
         if not (meta and guid):
             continue
-        for raw in conn.execute("SELECT %s AS rating_key, %s AS guid FROM %s" % (meta, guid, table)):
+        for raw in conn.execute(
+            "SELECT %s AS rating_key, %s AS guid FROM %s" % (_ident(meta), _ident(guid), _ident(table))
+        ):
             item = items.get(str(raw["rating_key"]))
             if item:
-                item["guids"].extend(_guid_tokens(str(raw["guid"] or "")))
+                _remember_guid(item, raw["guid"])
     for item in items.values():
         seen = set()
         unique = []
@@ -388,6 +431,165 @@ def _attach_guids(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
                 seen.add(guid)
                 unique.append(guid)
         item["guids"] = unique
+
+
+def _as_int(value: Any) -> Optional[int]:
+    if value in (None, ""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _empty_watch() -> Dict[str, Any]:
+    return {"view_count": 0, "view_rows": 0, "last_viewed_at": None, "partial": False}
+
+
+def _watch_from(view_count: int, view_rows: int, last_viewed_at: Optional[int]) -> Dict[str, Any]:
+    views = int(view_count or 0) + int(view_rows or 0)
+    seen = int(last_viewed_at) if last_viewed_at else None
+    return {
+        "view_count": int(view_count or 0),
+        "view_rows": int(view_rows or 0),
+        "last_viewed_at": seen,
+        "partial": bool(seen and views <= 0),
+    }
+
+
+def _attach_watch(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) -> None:
+    """Plex's own play counts. view_count or a views row is watched; a timestamp alone is partly."""
+    by_guid = {}
+
+    def index_guid(guid, key):
+        text = str(guid or "").strip()
+        if not text:
+            return
+        by_guid.setdefault(text.lower(), []).append(key)
+        for token in match.guid_tokens(text):
+            by_guid.setdefault(token.lower(), []).append(key)
+
+    def keys_for_guid(guid):
+        text = str(guid or "").strip()
+        found = []
+        if text:
+            found.extend(by_guid.get(text.lower(), []))
+        for token in match.guid_tokens(text):
+            found.extend(by_guid.get(token.lower(), []))
+        return found
+
+    for item in items.values():
+        item["watch"] = _empty_watch()
+        index_guid(item.get("guid"), item["rating_key"])
+        for guid in item.get("guids") or []:
+            index_guid(guid, item["rating_key"])
+    counts = {}  # type: Dict[str, Dict[str, Any]]
+
+    def bucket(key: str) -> Dict[str, Any]:
+        row = counts.setdefault(key, {"view_count": 0, "view_rows": 0, "last_viewed_at": None})
+        return row
+
+    def remember(key: str, view_count: int = 0, view_rows: int = 0, seen: Optional[int] = None) -> None:
+        row = bucket(str(key))
+        row["view_count"] += int(view_count or 0)
+        row["view_rows"] += int(view_rows or 0)
+        if seen and (row["last_viewed_at"] is None or int(seen) > int(row["last_viewed_at"])):
+            row["last_viewed_at"] = int(seen)
+
+    if _has_table(conn, "metadata_item_settings"):
+        cols = _columns(conn, "metadata_item_settings")
+        count_col = _pick(cols, "view_count", "viewCount")
+        seen_col = _pick(cols, "last_viewed_at", "lastViewedAt")
+        guid_col = _pick(cols, "guid")
+        meta_col = _pick(cols, "metadata_item_id", "metadataItemId")
+        if count_col or seen_col:
+            selected = []
+            if guid_col:
+                selected.append("%s AS guid" % _ident(guid_col))
+            else:
+                selected.append("'' AS guid")
+            if meta_col:
+                selected.append("%s AS metadata_item_id" % _ident(meta_col))
+            else:
+                selected.append("NULL AS metadata_item_id")
+            selected.append("%s AS view_count" % (_ident(count_col) if count_col else "0"))
+            selected.append("%s AS last_viewed_at" % (_ident(seen_col) if seen_col else "NULL"))
+            for raw in conn.execute("SELECT %s FROM metadata_item_settings" % ", ".join(selected)):
+                keys = []
+                if raw["metadata_item_id"] not in (None, ""):
+                    keys.append(str(raw["metadata_item_id"]))
+                keys.extend(keys_for_guid(raw["guid"]))
+                seen_keys = set()
+                for key in keys:
+                    if key in items and key not in seen_keys:
+                        seen_keys.add(key)
+                        remember(key, raw["view_count"] or 0, 0, _as_int(raw["last_viewed_at"]))
+    if _has_table(conn, "metadata_item_views"):
+        cols = _columns(conn, "metadata_item_views")
+        guid_col = _pick(cols, "guid")
+        meta_col = _pick(cols, "metadata_item_id", "metadataItemId")
+        seen_col = _pick(cols, "viewed_at", "viewedAt", "created_at")
+        if guid_col or meta_col:
+            selected = []
+            selected.append("%s AS guid" % (_ident(guid_col) if guid_col else "''"))
+            selected.append("%s AS metadata_item_id" % (_ident(meta_col) if meta_col else "NULL"))
+            selected.append("%s AS viewed_at" % (_ident(seen_col) if seen_col else "NULL"))
+            for raw in conn.execute("SELECT %s FROM metadata_item_views" % ", ".join(selected)):
+                keys = []
+                if raw["metadata_item_id"] not in (None, ""):
+                    keys.append(str(raw["metadata_item_id"]))
+                keys.extend(keys_for_guid(raw["guid"]))
+                seen_keys = set()
+                for key in keys:
+                    if key in items and key not in seen_keys:
+                        seen_keys.add(key)
+                        remember(key, 0, 1, _as_int(raw["viewed_at"]))
+    for key, row in counts.items():
+        if key in items:
+            items[key]["watch"] = _watch_from(row["view_count"], row["view_rows"], row["last_viewed_at"])
+
+
+def _roll_watch(items: Dict[str, Dict[str, Any]]) -> None:
+    """Episode plays count for the season and the show."""
+    by_parent = {}  # type: Dict[str, List[Dict[str, Any]]]
+    for item in items.values():
+        parent = item.get("parent_id")
+        if parent not in (None, "", 0, "0"):
+            by_parent.setdefault(str(parent), []).append(item)
+    for item in items.values():
+        if item.get("metadata_type") not in (2, "2", "show"):
+            continue
+        own = item.get("watch") or _empty_watch()
+        view_count = int(own.get("view_count") or 0)
+        view_rows = int(own.get("view_rows") or 0)
+        last = own.get("last_viewed_at")
+        seasons = {}
+        rolled_count = 0
+        rolled_rows = 0
+        rolled_last = None
+        for season in by_parent.get(item["rating_key"], []):
+            season_count = int((season.get("watch") or {}).get("view_count") or 0)
+            season_rows = int((season.get("watch") or {}).get("view_rows") or 0)
+            season_last = (season.get("watch") or {}).get("last_viewed_at")
+            number = season.get("index")
+            for episode in by_parent.get(season["rating_key"], []):
+                season_count += int((episode.get("watch") or {}).get("view_count") or 0)
+                season_rows += int((episode.get("watch") or {}).get("view_rows") or 0)
+                seen = (episode.get("watch") or {}).get("last_viewed_at")
+                if seen and (season_last is None or int(seen) > int(season_last)):
+                    season_last = int(seen)
+            if number not in (None, "", 0, "0"):
+                seasons[str(int(number))] = _watch_from(season_count, season_rows, season_last)
+            rolled_count += season_count
+            rolled_rows += season_rows
+            if season_last and (rolled_last is None or int(season_last) > int(rolled_last)):
+                rolled_last = int(season_last)
+        if view_count + view_rows <= 0:
+            view_count, view_rows = rolled_count, rolled_rows
+        if rolled_last and (last is None or int(rolled_last) > int(last)):
+            last = int(rolled_last)
+        item["watch"] = _watch_from(view_count, view_rows, last)
+        item["season_watch"] = seasons
 
 
 def _roll_show_files(items: Dict[str, Dict[str, Any]]) -> None:
@@ -410,44 +612,58 @@ def _roll_show_files(items: Dict[str, Dict[str, Any]]) -> None:
             seen.add(child["rating_key"])
             item["files"].extend(child.get("files") or [])
             item["size"] += int(child.get("size") or 0)
+            child_added = _as_int(child.get("added_at"))
+            if child_added and (not item.get("file_added") or child_added < int(item["file_added"])):
+                item["file_added"] = child_added
             stack.extend(by_parent.get(child["rating_key"], []))
 
 
 def _guid_tokens(value: str) -> List[str]:
-    text = str(value or "")
-    found = []
-    lowered = text.lower()
-    for kind in ("imdb", "tmdb", "tvdb"):
-        marker = kind + "://"
-        start = 0
-        while True:
-            at = lowered.find(marker, start)
-            if at < 0:
-                break
-            rest = text[at + len(marker):]
-            ident = []
-            for ch in rest:
-                if ch.isalnum():
-                    ident.append(ch)
-                else:
-                    break
-            if ident:
-                found.append("%s://%s" % (kind, "".join(ident)))
-            start = at + len(marker)
-        # Plex agent guids look like com.plexapp.agents.imdb://tt123
-        agent = "agents.%s://" % kind
-        at = lowered.find(agent)
-        if at >= 0:
-            rest = text[at + len(agent):]
-            ident = []
-            for ch in rest:
-                if ch.isalnum():
-                    ident.append(ch)
-                else:
-                    break
-            if ident:
-                found.append("%s://%s" % (kind, "".join(ident)))
-    return found
+    return match.guid_tokens(value)
+
+
+def read_plex_sections(path: str) -> List[Dict[str, Any]]:
+    """Library sections and their root folders, when the Plex schema has them."""
+    conn = open_readonly(path)
+    try:
+        if not (_has_table(conn, "library_sections") and _has_table(conn, "section_locations")):
+            return []
+        section_cols = _columns(conn, "library_sections")
+        location_cols = _columns(conn, "section_locations")
+        section_id = _pick(section_cols, "id")
+        name_col = _pick(section_cols, "name")
+        type_col = _pick(section_cols, "section_type", "sectionType")
+        loc_section = _pick(location_cols, "library_section_id", "librarySectionID")
+        root_col = _pick(location_cols, "root_path", "rootPath")
+        if not (section_id and loc_section and root_col):
+            return []
+        sections = {}
+        select = ["%s AS id" % _ident(section_id)]
+        if name_col:
+            select.append("%s AS name" % _ident(name_col))
+        if type_col:
+            select.append("%s AS section_type" % _ident(type_col))
+        for raw in conn.execute("SELECT %s FROM library_sections" % ", ".join(select)):
+            item = dict(raw)
+            key = str(item.get("id"))
+            sections[key] = {
+                "id": key,
+                "name": item.get("name") or "",
+                "section_type": item.get("section_type"),
+                "roots": [],
+            }
+        for raw in conn.execute(
+            "SELECT %s AS section_id, %s AS root_path FROM section_locations" % (
+                _ident(loc_section), _ident(root_col))
+        ):
+            section = sections.get(str(raw["section_id"]))
+            if section is not None and raw["root_path"]:
+                section["roots"].append(str(raw["root_path"]))
+        return list(sections.values())
+    except sqlite3.Error as exc:
+        raise LocalDbError("plex section read failed: %s" % exc) from exc
+    finally:
+        close_readonly(conn)
 
 
 def enrich_media_row(row: Dict[str, Any], plex_items: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
@@ -463,6 +679,8 @@ def enrich_media_row(row: Dict[str, Any], plex_items: Dict[str, Dict[str, Any]])
         out["file_size"] = item["size"]
     if item.get("added_at") and not out.get("added_at"):
         out["added_at"] = item["added_at"]
+    if item.get("file_added") and not out.get("file_added"):
+        out["file_added"] = item["file_added"]
     if item.get("guids"):
         out["guids"] = list(item["guids"])
     return out

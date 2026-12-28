@@ -12,6 +12,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from . import categories
 from .config import Config
 from .preview.model import parse_ts
 from .quota import QuotaError, read_usage
@@ -91,14 +92,17 @@ def capture(cfg: Config, store: Store, now: Optional[int] = None,
         used, total = _quota_pair(cfg, store)
         if movies is None or series is None:
             movies, series = _library_lists(cfg, store, stamp)
-        movie_total = movie_bytes(movies)
-        tv_total = tv_bytes(series)
-        other = split_other(used, movie_total, tv_total)
-        store.add_library_hourly(stamp, used, total, movie_total, tv_total, other)
+        migrate_history(store)
+        split = _split_from_store(store, movies, series, used)
+        store.add_library_hourly(
+            stamp, used, total, split["movies"], split["tv"], split["other"], split["music"],
+            split["downloads"], split["junk"])
         rollup(store, stamp)
         return {
             "ts": stamp, "used": used, "total": total,
-            "movies": movie_total, "tv": tv_total, "other": other,
+            "movies": split["movies"], "tv": split["tv"],
+            "music": split["music"], "other": split["other"],
+            "downloads": split["downloads"], "junk": split["junk"],
         }
 
 
@@ -115,6 +119,7 @@ def rollup(store: Store, now: Optional[int] = None) -> int:
 
 def chart_payload(cfg: Config, store: Store, rng: str,
                   now: Optional[int] = None) -> Dict[str, Any]:
+    migrate_history(store)
     if rng not in RANGES:
         rng = "90d"
     stamp = int(now if now is not None else time.time())
@@ -178,14 +183,14 @@ def _estimate_points(cfg: Config, store: Store, since: int, first_real: Optional
         stamps = [since]
     points = []
     for ts in stamps:
-        movies, tv = _sizes_at(events, ts)
+        split = categories.sizes_at(events, ts)
         reading = store.reading_at_or_before(ts) or store.latest_reading()
-        used = int(reading["used"]) if reading else movies + tv
+        used = int(reading["used"]) if reading else sum(split.values())
         total = int(reading["total"]) if reading else 0
-        points.append({
-            "ts": ts, "used": used, "total": total,
-            "movies": movies, "tv": tv, "other": split_other(used, movies, tv),
-        })
+        split = categories.fit_used(split, used)
+        row = {"ts": ts, "used": used, "total": total}
+        row.update(split)
+        points.append(row)
     return points
 
 
@@ -202,7 +207,19 @@ def _library_lists(cfg: Config, store: Store, now: int) -> Tuple[List[Dict], Lis
 
 
 def _file_events(store: Store) -> List[Tuple[int, str, int]]:
+    meta = store.library_meta() if store is not None else None
+    stored = ((meta or {}).get("view") or {}).get("category_events")
+    if isinstance(stored, list) and stored:
+        events = [(int(row[0]), str(row[1]), int(row[2])) for row in stored if len(row) >= 3]
+        events.sort(key=lambda item: item[0])
+        return events
     state = store.library_state() if store is not None else None
+    payloads = (state or {}).get("payloads") or {}
+    stored = payloads.get("category_events.json")
+    if isinstance(stored, list) and stored:
+        events = [(int(row[0]), str(row[1]), int(row[2])) for row in stored if len(row) >= 3]
+        events.sort(key=lambda item: item[0])
+        return events
     movies = list((state or {}).get("movies") or [])
     series = list((state or {}).get("series") or [])
     events = []
@@ -212,26 +229,26 @@ def _file_events(store: Store) -> List[Tuple[int, str, int]]:
         added = parse_ts(info.get("dateAdded") or movie.get("added"))
         if size and added:
             events.append((added, "movies", size))
+    for row in payloads.get("plex_movies.json") or []:
+        size = int(row.get("bytes") or 0)
+        added = parse_ts(row.get("added_at"))
+        if size and added:
+            events.append((added, "movies", size))
     for show in series:
         added = parse_ts(show.get("added"))
         size = tv_bytes([show])
         if size and added:
             events.append((added, "tv", size))
+    space_view = payloads.get("space.json") or {}
+    roots = space_view.get("roots") or {}
+    events.extend(categories.walk_events(roots.get("music") or [], "music"))
+    events.extend(categories.walk_events(roots.get("other") or [], "other"))
+    events.extend(categories.walk_events(space_view.get("downloads") or [], "downloads"))
+    junk = int((payloads.get("quota.json") or {}).get("junk_bytes") or 0)
+    if junk:
+        events.append((0, "junk", junk))
     events.sort(key=lambda item: item[0])
     return events
-
-
-def _sizes_at(events: List[Tuple[int, str, int]], ts: int) -> Tuple[int, int]:
-    movies = 0
-    tv = 0
-    for added, kind, size in events:
-        if added > ts:
-            break
-        if kind == "movies":
-            movies += size
-        else:
-            tv += size
-    return movies, tv
 
 
 def _quota_pair(cfg: Config, store: Store) -> Tuple[int, int]:
@@ -246,6 +263,56 @@ def _quota_pair(cfg: Config, store: Store) -> Tuple[int, int]:
     return int(live.used), int(live.total)
 
 
+def _split_from_store(store: Store, movies: List[Dict], series: List[Dict], used: int) -> Dict[str, int]:
+    state = store.library_state() if store is not None else None
+    quota = ((state or {}).get("payloads") or {}).get("quota.json") or {}
+    if quota.get("movies_bytes") is not None:
+        return categories.from_quota(quota, used=used)
+    split = categories.empty()
+    split["movies"] = movie_bytes(movies)
+    split["tv"] = tv_bytes(series)
+    split["other"] = split_other(used, split["movies"], split["tv"])
+    return split
+
+
 def _point(row: Dict) -> List[int]:
-    return [int(row["ts"]), int(row["movies"]), int(row["tv"]),
-            int(row["other"]), int(row["total"])]
+    split = {key: int(row.get(key) or 0) for key in categories.KEYS}
+    return categories.point(int(row["ts"]), split, int(row["total"]))
+
+
+def migrate_history(store: Store) -> bool:
+    """Rewrite stored splits once, using the current file set. No service calls."""
+    if store is None or store.schema_version() >= categories.SCHEMA_VERSION:
+        return False
+    state = store.library_state() or {}
+    payloads = state.get("payloads") or {}
+    quota = payloads.get("quota.json") or {}
+    if not quota:
+        return False
+    events = _file_events(store)
+    if events and not payloads.get("category_events.json"):
+        payloads = dict(payloads)
+        payloads["category_events.json"] = [[added, kind, size] for added, kind, size in events]
+        store.save_library_state(payloads=payloads)
+    movies = list(state.get("movies") or [])
+    series = list(state.get("series") or [])
+    used = int(quota.get("used") or 0)
+    current = _split_from_store(store, movies, series, used)
+    latest = store.latest_library_hourly()
+    latest_ts = int(latest["ts"]) if latest else None
+    for row in store.library_hourly_all():
+        if latest_ts is not None and int(row["ts"]) == latest_ts:
+            split = current
+        else:
+            split = categories.fit_used(categories.sizes_at(events, int(row["ts"])), int(row["used"]))
+        store.replace_library_split("library_hourly", int(row["ts"]), split)
+    daily = store.library_daily_all()
+    last_day = int(daily[-1]["day"]) if daily else None
+    for row in daily:
+        if latest_ts is None and last_day is not None and int(row["day"]) == last_day:
+            split = current
+        else:
+            split = categories.fit_used(categories.sizes_at(events, int(row["ts"])), int(row["used"]))
+        store.replace_library_split("library_daily", int(row["day"]), split)
+    store.set_schema_version(categories.SCHEMA_VERSION)
+    return True

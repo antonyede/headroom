@@ -61,7 +61,7 @@
 {%- endmacro %}
 
 {% macro how_far(progress) -%}
-{{ progress|replace('Reached ', 'up to ')|replace('Finished', 'finished') }}
+{{ progress|replace('Reached ', 'up to ') }}
 {%- endmacro %}
 
 {# Who, how far and when, newest first. #}
@@ -69,7 +69,11 @@
 {%- for w in item.watchers[:limit] %}
 <span class="watch-line"><b>{{ w.name }}</b> <span>{{ how_far(w.progress) }}</span> <span>{{ w.last_watched_ts|ago }}</span></span>
 {%- else %}
+{%- if item.never %}
 <span class="watch-line"><b>Never watched</b> <span>added {{ item.added_ts|ago }}</span></span>
+{%- else %}
+<span class="watch-line"><b>Watched</b>{% if item.last_watched_ts %} <span>{{ item.last_watched_ts|ago }}</span>{% endif %}</span>
+{%- endif %}
 {%- endfor %}
 {%- if item.watchers|length > limit %}
 <span class="watch-line">and {{ item.watchers|length - limit }} more</span>
@@ -77,7 +81,7 @@
 {%- endmacro %}
 
 {% macro watch_history(item) %}
-{% if item.watchers %}
+{% if item.watchers and item.watchers[0].history %}
 <ul class="watchers">
   {% for w in item.watchers %}
   <li>
@@ -97,7 +101,7 @@
             <tr>
               <td>{{ h.ts|day }}</td>
               {% if item.kind != 'movie' %}<td>{{ h.episode or '–' }}</td>{% endif %}
-              <td>{% if h.complete %}Finished{% else %}{{ h.percent }}%{% endif %}</td>
+              <td>{{ h.label or ('Watched' if h.complete else 'Started') }}</td>
             </tr>
             {% endfor %}
           </tbody>
@@ -130,7 +134,7 @@
 {% macro index_sentence(e) -%}
 {%- if e.status == 'ranked' -%}
 {{ e.reclaim_bytes|size }} × {{ '%.1f'|format(e.months_idle) }} months since it was {{ 'watched' if e.basis == 'watched' else 'added' }}
-{%- if e.favourite %}, halved for a favourite{% endif %} = index {{ '{:,}'.format(e.index) }}
+{%- if e.favourite %}, halved for a favourite{% endif %} = Deletability {{ '{:,}'.format(e.index) }}
 {%- elif e.status == 'new' -%}
 Not ranked yet: added less than 90 days ago
 {%- else -%}
@@ -150,22 +154,27 @@ Not ranked: nothing before the current season
       <span class="sr-only">Select {{ e.title }}</span>
     </label>
     <button type="button" class="item-main" aria-expanded="false" aria-controls="detail-{{ e.id }}">
-      <span class="art">{{ poster(e.kind, e.poster_url) }}<span class="rank" data-rank>{{ e.rank or '' }}</span></span>
+      <span class="art">{{ poster(e.kind, e.poster_url) }}</span>
       <span class="item-text">
-        <span class="item-title">{{ e.title }} <span class="item-subtitle">{{ e.year }}</span></span>
+        <span class="item-title">{{ e.title }}{% if e.year %} <span class="item-subtitle">{{ e.year }}</span>{% endif %}</span>
         {{ watch_lines(e) }}
+        <span class="watch-line added-line" data-tip="{% if e.added_note %}{{ e.added_note }} · {% endif %}{{ e.added_ts|day }}">Added {{ e.added_ts|ago }}</span>
       </span>
     </button>
     <button type="button" class="tip-btn item-size" data-score data-tip="{{ index_sentence(e) }}{% if e.notes %}&#10;{{ e.notes|join('&#10;'|safe) }}{% endif %}">
       <span data-size>{{ (e.reclaim_bytes or e.bytes)|size }}</span>
-      <small data-size-note>{% if e.status == 'ranked' %}index {{ '{:,}'.format(e.index) }}{% else %}not ranked{% endif %}</small>
+      <small data-size-note>{% if e.status == 'ranked' %}Deletability {{ '{:,}'.format(e.index) }}{% else %}not ranked{% endif %}</small>
     </button>
     <button type="button" class="keep" data-keep data-tip="Keep: leave it off the list" aria-pressed="{{ 'true' if e.kept else 'false' }}" aria-label="Keep {{ e.title }}">
       <span class="keep-off">{{ icon('shield') }}</span><span class="keep-on">{{ icon('shield-on') }}</span>
     </button>
   </div>
-  <div class="item-detail" id="detail-{{ e.id }}" hidden>
-    <p class="index-line">{{ index_sentence(e) }}</p>
+  <div class="item-detail" id="detail-{{ e.id }}" hidden
+       data-detail-url="{{ url_for('preview.api_item_detail', id=e.id) }}"></div>
+</li>
+{% endmacro %}
+
+{% macro entry_detail(e) %}
     {% if e.notes %}<p class="index-note">{{ e.notes|join(' ') }}</p>{% endif %}
 
     {% if e.kind == 'show' %}
@@ -196,17 +205,19 @@ Not ranked: nothing before the current season
     {% endif %}
 
     <h3>Watch history</h3>
-    <div data-item-history data-id="{{ e.id }}" data-pending="{{ '1' if e.history_pending else '0' }}"
+    <div data-item-history data-id="{{ e.id }}" data-pending="1"
          data-url="{{ url_for('preview.api_item_history') }}">
-    {{ watch_history(e) }}
+      <div class="history-skeleton" role="status">
+        <span class="sr-only">Loading watch history…</span>
+        <span class="sk sk-line w2"></span>
+        <span class="sk sk-line short"></span>
+      </div>
     </div>
 
     <div class="detail-foot">
       {{ open_in(e.links, e.title) }}
       <button type="button" class="tip-btn btn btn-small" data-tip="{{ file_details(e) }}">File details</button>
     </div>
-  </div>
-</li>
 {% endmacro %}
 
 {% macro target_form(action, submit, value=300) %}

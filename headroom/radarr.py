@@ -14,8 +14,41 @@ class Radarr(ArrClient):
     def movies(self) -> List[Dict]:
         return list(self.get("/api/v3/movie") or [])
 
+    def collections(self) -> List[Dict]:
+        return list(self.get("/api/v3/collection") or [])
+
+    def poster(self, movie_id: int, filename: str = "poster-500.jpg") -> tuple:
+        return self.get_bytes("/api/v3/mediacover/%d/%s" % (int(movie_id), filename))
+
     def movie_files(self) -> List[Dict]:
         return list(self.get("/api/v3/moviefile") or [])
+
+    def movie(self, movie_id: int) -> Dict:
+        return dict(self.get("/api/v3/movie/%d" % int(movie_id)) or {})
+
+    def releases(self, movie_id: int) -> List[Dict]:
+        return list(self.get("/api/v3/release", {"movieId": int(movie_id)}) or [])
+
+    def grab(self, guid: str, indexer_id: int) -> Any:
+        return self.post("/api/v3/release", {"guid": guid, "indexerId": int(indexer_id)}, timeout=60)
+
+    def delete_movie_file(self, file_id: int) -> Any:
+        return self.delete("/api/v3/moviefile/%d" % int(file_id))
+
+    def queue(self) -> List[Dict]:
+        data = self.get("/api/v3/queue", {"pageSize": 50}) or {}
+        if isinstance(data, dict):
+            return list(data.get("records") or [])
+        return list(data or [])
+
+    def root_folders(self) -> List[Dict]:
+        return list(self.get("/api/v3/rootfolder") or [])
+
+    def quality_profiles(self) -> List[Dict]:
+        return list(self.get("/api/v3/qualityprofile") or [])
+
+    def add_movie(self, body: Dict) -> Dict:
+        return dict(self.post("/api/v3/movie", body) or {})
 
     def delete_movie(self, movie_id: int) -> Any:
         return self.delete("/api/v3/movie/%d" % int(movie_id), {

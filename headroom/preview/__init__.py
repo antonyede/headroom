@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import secrets
 
 from flask import (Blueprint, abort, current_app, jsonify, redirect, render_template,
                    request, session, url_for)
 
-from .. import __version__, library, removal, snapshots
+from .. import __version__, library, removal, replace, snapshots
 from ..servarr import ServiceError
 from . import model
 
@@ -77,6 +78,25 @@ def _prepare():
         return library.source_of(cfg), str(exc)
 
 
+def _decorate_look(look, links):
+    look = json_copy(look)
+    for key in ("h264", "uhd"):
+        items = []
+        for item in (look.get(key) or {}).get("items") or []:
+            row = dict(item)
+            kind = "show" if str(row.get("id") or "").startswith("season-") else row.get("kind") or "movie"
+            row["links"] = model.entry_links({"kind": kind, "links_src": row.get("links_src") or {}}, links)
+            items.append(row)
+        if key in look:
+            look[key]["items"] = items
+    return look
+
+
+def json_copy(value):
+    import json
+    return json.loads(json.dumps(value))
+
+
 def _apply_keeps(entries):
     stored = library.load_keeps(_cfg())
     library.apply_keeps(entries, stored)
@@ -126,6 +146,7 @@ def _context(active):
                 "junk": [], "files": [], "duplicates": [],
             },
             "scan": {"ts": model.clock(), "total": 0},
+            "look": model.build_look([]),
         }
         # Quota can still be shown when the library services are down.
         store = _store()
@@ -142,6 +163,13 @@ def _context(active):
     else:
         data = model.page_data(state if not error else "ready")
         data = _live_storage(data)
+    if "look" not in data:
+        data["look"] = model.build_look(data.get("entries") or [])
+    if data.get("chart"):
+        data["tree"] = model.chart_slice(data["chart"], 2)
+    elif data.get("entries"):
+        data["chart"] = model.build_tree(data["entries"])
+        data["tree"] = model.chart_slice(data["chart"], 2)
     links = model.link_settings(_cfg())
     entries, oversized = model.decorate(
         data["entries"], data["oversized"], links, _poster_url)
@@ -160,6 +188,7 @@ def _context(active):
         "oversized": oversized,
         "summary": data["summary"],
         "tree": data["tree"],
+        "look": _decorate_look(data.get("look") or model.build_look([]), links),
         "report": data["report"],
         "scan": data["scan"],
         "source": mode,
@@ -193,6 +222,54 @@ def storage():
     return render_template(PAGES["storage"], **_context("storage"))
 
 
+LOOK_VIEWS = {
+    "incomplete": "Incomplete downloads",
+    "h264": "Older format",
+    "music": "Music",
+    "uhd": "4K",
+}
+
+
+@bp.route("/look/<kind>")
+def look(kind):
+    if kind not in LOOK_VIEWS:
+        abort(404)
+    context = _context("overview")
+    context["look_kind"] = kind
+    context["look_title"] = LOOK_VIEWS[kind]
+    return render_template("preview/look.html", **context)
+
+
+@bp.route("/api/look/incomplete/plan", methods=["POST"])
+def api_incomplete_plan():
+    denied = _require_delete()
+    if denied:
+        return denied
+    _mode, error = _prepare()
+    if error:
+        return jsonify({"error": error}), 502
+    try:
+        planned = removal.plan_partials(_cfg(), (request.get_json(silent=True) or {}).get("ids"), _store())
+    except removal.RemovalError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+    return jsonify(planned)
+
+
+@bp.route("/api/look/incomplete", methods=["POST"])
+def api_incomplete_delete():
+    denied = _require_delete()
+    if denied:
+        return denied
+    _mode, error = _prepare()
+    if error:
+        return jsonify({"error": error}), 502
+    try:
+        result = removal.delete_partials(_cfg(), (request.get_json(silent=True) or {}).get("ids"), _store())
+    except removal.RemovalError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+    return jsonify(result)
+
+
 @bp.route("/api/library/directories")
 def api_directories():
     _prepare()
@@ -222,33 +299,115 @@ def _live_directories(path):
     }
 
 
-@bp.route("/api/library/item-history")
-def api_item_history():
-    if library.source_of(_cfg()) != "live":
-        return jsonify({"watchers": []})
-    item_id = str(request.args.get("id") or "")
-    _prepare()
-    library_view = model.build_library()
-    entry = next((row for row in library_view["entries"] if row["id"] == item_id), None)
+def _history_entry(item_id):
+    view = model._RUNTIME.get("view")
+    if view and view.get("entries") is not None and model._RUNTIME.get("payloads") is None:
+        entries = view.get("entries") or []
+    else:
+        entries = model.build_library()["entries"]
+    entry = next((row for row in entries if row["id"] == item_id), None)
     show = entry.get("kind") == "show" if entry else False
     if entry is None and item_id.startswith("season-"):
-        for row in library_view["entries"]:
+        for row in entries:
             if any(season.get("id") == item_id for season in row.get("seasons") or []):
                 entry = row
                 show = True
                 break
+    return entry, show
+
+
+@bp.route("/api/replace/search")
+def api_replace_search():
+    _prepare()
+    item_id = str(request.args.get("id") or "")
+    efficient = request.args.get("efficient") == "1"
+    try:
+        return jsonify(replace.search(_cfg(), item_id, efficient=efficient))
+    except replace.ReplaceError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+
+
+@bp.route("/api/replace/grab", methods=["POST"])
+def api_replace_grab():
+    denied = _require_delete()
+    if denied:
+        return denied
+    _prepare()
+    body = request.get_json(silent=True) or {}
+    try:
+        return jsonify(replace.grab(
+            _cfg(), _store(), str(body.get("id") or ""),
+            str(body.get("guid") or ""), int(body.get("indexer_id") or 0)))
+    except replace.ReplaceError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+    except (TypeError, ValueError):
+        return jsonify({"error": "Pick a release."}), 400
+
+
+@bp.route("/api/replace/add", methods=["POST"])
+def api_replace_add():
+    denied = _require_delete()
+    if denied:
+        return denied
+    _prepare()
+    body = request.get_json(silent=True) or {}
+    try:
+        return jsonify(replace.add_to_radarr(_cfg(), str(body.get("id") or "")))
+    except replace.ReplaceError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+
+
+@bp.route("/api/replace/status")
+def api_replace_status():
+    _prepare()
+    return jsonify(replace.status(_cfg(), _store()))
+
+
+@bp.route("/api/library/item-detail")
+def api_item_detail():
+    item_id = str(request.args.get("id") or "")
+    context = _context("reclaim")
+    entry = next((row for row in context["entries"] if row["id"] == item_id), None)
+    if entry is None:
+        abort(404)
+    return render_template("preview/_detail.html", e=entry)
+
+
+@bp.route("/api/library/item-history")
+def api_item_history():
+    item_id = str(request.args.get("id") or "")
+    _prepare()
+    if library.source_of(_cfg()) != "live":
+        entry, show = _history_entry(item_id)
+        if entry is None:
+            return jsonify({"error": "Unknown title."}), 404
+        if item_id.startswith("season-"):
+            library_view = model.build_library()
+            for row in library_view.get("oversized_src") or []:
+                if row.get("id") == item_id:
+                    return jsonify({"watchers": row.get("watchers") or []})
+        return jsonify({"watchers": entry.get("watchers") or []})
+    entry, show = _history_entry(item_id)
     if entry is None:
         return jsonify({"error": "Unknown title."}), 404
-    rating_key = str((entry.get("links_src") or {}).get("rating_key") or "")
-    if not rating_key:
-        return jsonify({"watchers": entry.get("watchers") or []})
-    try:
-        rows = library.load_item_history(_cfg(), _store(), rating_key, show=show)
-    except ServiceError as exc:
-        return jsonify({"error": str(exc)}), 502
-    inactive = model._inactive_names()
-    watchers = model._watchers(rows, inactive, "show" if show else "movie")
-    return jsonify({"watchers": watchers})
+    store = _store()
+    cached = store.item_watch(item_id) if store is not None else None
+    if cached is not None:
+        return jsonify({"watchers": cached})
+    # The saved summary is enough for the row. Do not scan history on the request.
+    return jsonify({"watchers": entry.get("watchers") or []})
+
+
+@bp.route("/api/chart")
+def api_chart():
+    _mode, error = _prepare()
+    if error:
+        return jsonify({"error": error}), 502
+    node_id = (request.args.get("id") or "").strip()
+    payload = model.chart_payload(node_id)
+    if node_id and not payload:
+        return jsonify({"error": "Unknown chart segment."}), 404
+    return jsonify(payload)
 
 
 @bp.route("/api/library/history")
@@ -275,7 +434,7 @@ def api_plan():
         request.args.get("keep"), "keep" in request.args)
     if err:
         return jsonify({"error": err}), 400
-    entries = model.build_library()["entries"]
+    entries = model.library_entries()
     _apply_keeps(entries)
     return jsonify(model.plan(target, exclude, entries=entries, keep_ids=keep_ids))
 
@@ -302,7 +461,7 @@ def api_keep():
     if not item_id:
         return jsonify({"error": "id is required"}), 400
     _prepare()
-    entries = model.build_library()["entries"]
+    entries = model.library_entries()
     _apply_keeps(entries)
     kept = [entry["id"] for entry in entries if entry.get("kept")]
     if body.get("kept"):
@@ -333,7 +492,7 @@ def api_remove_plan():
         return jsonify({"error": error}), 502
     try:
         selection = removal.normalise_selection((request.get_json(silent=True) or {}).get("items"))
-        entries = model.build_library()["entries"]
+        entries = model.library_entries()
         _apply_keeps(entries)
         # plan() rebuilds the library; kept flags from the file must already be saved.
         planned = removal.plan(_cfg(), selection, _store())
@@ -364,8 +523,28 @@ def api_remove():
     return jsonify(result)
 
 
+def _cached_art(body, content_type):
+    etag = '"%s"' % hashlib.sha1(body if isinstance(body, bytes) else body.encode("utf-8")).hexdigest()
+    headers = {
+        "Content-Type": content_type,
+        "Cache-Control": "private, max-age=2592000",
+        "ETag": etag,
+    }
+    if request.headers.get("If-None-Match") == etag:
+        return "", 304, headers
+    return body, 200, headers
+
+
 @bp.route("/art/<entry_id>")
 def art(entry_id):
+    if library.source_of(_cfg()) == "live":
+        try:
+            cached = library.poster_bytes(_cfg(), _store(), entry_id)
+        except ServiceError:
+            cached = None
+        if cached:
+            body, content_type = cached
+            return _cached_art(body, content_type)
     mode, error = _prepare()
     if mode == "live" and not error:
         try:
@@ -374,16 +553,12 @@ def art(entry_id):
             cached = None
         if cached:
             body, content_type = cached
-            return body, 200, {
-                "Content-Type": content_type,
-                "Cache-Control": "private, max-age=604800",
-            }
+            return _cached_art(body, content_type)
     spec = model.art_spec(entry_id)
     if spec is None:
         abort(404)
-    return render_template("preview/poster.svg", **spec), 200, {
-        "Content-Type": "image/svg+xml",
-    }
+    body = render_template("preview/poster.svg", **spec)
+    return _cached_art(body, "image/svg+xml")
 
 
 @bp.app_template_filter("size")

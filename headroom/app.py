@@ -62,6 +62,7 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
     app.config["JSON_SORT_KEYS"] = False
     app.secret_key = _secret_key(cfg)
     install_redaction(cfg.secrets())
+    library.start_warm(cfg, store)
 
     @app.before_request
     def require_auth():
@@ -79,6 +80,8 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
     def no_cache(resp):
         if request.path.startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
+        elif request.path.startswith("/static/"):
+            resp.headers["Cache-Control"] = "public, max-age=86400"
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         return resp
 
