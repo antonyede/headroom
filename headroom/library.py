@@ -1125,6 +1125,22 @@ def _plex_watch_payload(plex_items) -> Dict[str, Any]:
     }
 
 
+def _movie_year(title: Any, year: Any) -> int:
+    """Use the stored year, or a trailing (YYYY) on the title when the year is missing."""
+    try:
+        value = int(year or 0)
+    except (TypeError, ValueError):
+        value = 0
+    if value:
+        return value
+    text = str(title or "").strip()
+    if len(text) >= 6 and text.endswith(")") and text[-6] == "(" and text[-5:-1].isdigit():
+        parsed = int(text[-5:-1])
+        if 1900 <= parsed <= 2100:
+            return parsed
+    return 0
+
+
 def _untracked_movies(movies, plex_items, plex_for_movie, plex_sections) -> List[Dict]:
     matched = {str(row.get("rating_key") or "") for row in plex_for_movie.values()}
     movie_sections = {
@@ -1147,7 +1163,7 @@ def _untracked_movies(movies, plex_items, plex_for_movie, plex_sections) -> List
             "id": "plex-%s" % key,
             "rating_key": key,
             "title": item.get("title") or "Untitled",
-            "year": item.get("year") or 0,
+            "year": _movie_year(item.get("title"), item.get("year")),
             "bytes": int(item.get("size") or 0),
             "added_at": item.get("added_at"),
             "path": os.path.dirname(files[0]) if files else "",
@@ -1408,6 +1424,7 @@ def _pull_local_history(cfg, store) -> Tuple[List[Dict], bool]:
     if rows:
         store.add_history(rows)
     _backfill_history_guids(path, store)
+    _backfill_history_progress(path, store)
     store.save_library_state(
         history_max_id=highest, history_complete=1, history_source="Tautulli database",
     )
@@ -1422,6 +1439,19 @@ def _backfill_history_guids(path: str, store) -> None:
         rows, _highest = localdb.read_tautulli_history(path, 0)
     except localdb.LocalDbError as exc:
         log.warning("Tautulli database unavailable for guid backfill: %s", exc)
+        return
+    if rows:
+        store.add_history(rows)
+
+
+def _backfill_history_progress(path: str, store) -> None:
+    """Older cached plays were stored before watch percent was kept."""
+    if store is None or not store.history_needs_progress():
+        return
+    try:
+        rows, _highest = localdb.read_tautulli_history(path, 0)
+    except localdb.LocalDbError as exc:
+        log.warning("Tautulli database unavailable for progress backfill: %s", exc)
         return
     if rows:
         store.add_history(rows)

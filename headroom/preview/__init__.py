@@ -9,7 +9,7 @@ import secrets
 from flask import (Blueprint, abort, current_app, jsonify, redirect, render_template,
                    request, session, url_for)
 
-from .. import __version__, library, removal, snapshots
+from .. import __version__, library, removal, replace, snapshots
 from ..servarr import ServiceError
 from . import model
 
@@ -314,6 +314,53 @@ def _history_entry(item_id):
                 show = True
                 break
     return entry, show
+
+
+@bp.route("/api/replace/search")
+def api_replace_search():
+    _prepare()
+    item_id = str(request.args.get("id") or "")
+    efficient = request.args.get("efficient") == "1"
+    try:
+        return jsonify(replace.search(_cfg(), item_id, efficient=efficient))
+    except replace.ReplaceError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+
+
+@bp.route("/api/replace/grab", methods=["POST"])
+def api_replace_grab():
+    denied = _require_delete()
+    if denied:
+        return denied
+    _prepare()
+    body = request.get_json(silent=True) or {}
+    try:
+        return jsonify(replace.grab(
+            _cfg(), _store(), str(body.get("id") or ""),
+            str(body.get("guid") or ""), int(body.get("indexer_id") or 0)))
+    except replace.ReplaceError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+    except (TypeError, ValueError):
+        return jsonify({"error": "Pick a release."}), 400
+
+
+@bp.route("/api/replace/add", methods=["POST"])
+def api_replace_add():
+    denied = _require_delete()
+    if denied:
+        return denied
+    _prepare()
+    body = request.get_json(silent=True) or {}
+    try:
+        return jsonify(replace.add_to_radarr(_cfg(), str(body.get("id") or "")))
+    except replace.ReplaceError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+
+
+@bp.route("/api/replace/status")
+def api_replace_status():
+    _prepare()
+    return jsonify(replace.status(_cfg(), _store()))
 
 
 @bp.route("/api/library/item-detail")

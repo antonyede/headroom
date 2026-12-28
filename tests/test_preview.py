@@ -392,7 +392,7 @@ def test_watchers_and_history_shape():
             "name", "initial", "hue", "inactive", "last_watched_ts",
             "progress", "count", "history",
         }
-        assert watcher["progress"] == "Finished"
+        assert watcher["progress"] == "Watched"
         assert watcher["count"] == len(watcher["history"])
         times = [row["ts"] for row in watcher["history"]]
         assert times == sorted(times, reverse=True)
@@ -404,7 +404,7 @@ def test_watchers_and_history_shape():
     partial = entries["movie-112"]
     sam = partial["watchers"][0]
     assert sam["name"] == "Sam"
-    assert sam["progress"] == "42% in"
+    assert sam["progress"] == "Stopped at 42%"
     assert sam["history"][0]["percent"] == 42
     assert sam["history"][0]["complete"] is False
 

@@ -26,7 +26,7 @@ INACTIVE_DAYS = 182
 ABANDON_DAYS = 90
 PLAN_CAP_GB = 2000
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-WATCH_VERSION = 3
+WATCH_VERSION = 4
 _YEAR_TAIL = re.compile(r"\s*\((?:19|20)\d{2}\)\s*$")
 _CACHE = {}  # type: Dict[str, Any]
 _RUNTIME = {"payloads": None, "now": None, "view": None}  # type: Dict[str, Any]
@@ -340,22 +340,65 @@ def library_entries() -> List[Dict]:
     return build_library()["entries"]
 
 
-def _complete(row: Dict) -> bool:
-    status = str(row.get("watched_status") or "")
-    if status == "1":
-        return True
+def _watched_status(row: Dict) -> int:
     try:
-        return float(row.get("percent_complete") or 0) >= 90
+        return int(float(row.get("watched_status") or 0))
     except (TypeError, ValueError):
-        return False
+        return 0
+
+
+def _percent_value(row: Dict) -> Optional[int]:
+    """Percent watched. Prefer Tautulli's percent, then offset or play time."""
+    raw = row.get("percent_complete")
+    if raw not in (None, ""):
+        try:
+            return max(0, min(100, int(round(float(raw)))))
+        except (TypeError, ValueError):
+            pass
+    duration = _as_float(row.get("duration"))
+    offset = row.get("view_offset")
+    if offset in (None, ""):
+        offset = row.get("viewOffset")
+    played = _as_float(offset)
+    if duration and played is not None and duration > 0:
+        # Tautulli stores both in milliseconds. A play length in seconds is much smaller.
+        if played <= duration * 1.5:
+            return max(0, min(100, int(round(100.0 * played / duration))))
+    play_duration = _as_float(row.get("play_duration"))
+    if duration and play_duration is not None and duration > 0:
+        # API play_duration is seconds; local duration is usually milliseconds.
+        scale = 1000.0 if duration > 10000 and play_duration < duration / 10 else 1.0
+        return max(0, min(100, int(round(100.0 * play_duration * scale / duration))))
+    return None
+
+
+def _as_float(value: Any) -> Optional[float]:
+    if value in (None, ""):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _complete(row: Dict) -> bool:
+    if _watched_status(row) >= 1:
+        return True
+    percent = _percent_value(row)
+    return percent is not None and percent >= 90
 
 
 def _percent(row: Dict) -> int:
-    try:
-        value = int(round(float(row.get("percent_complete") or 0)))
-    except (TypeError, ValueError):
-        value = 0
-    return max(0, min(100, value))
+    value = _percent_value(row)
+    return 0 if value is None else value
+
+
+def progress_label(complete: bool, percent: Optional[int], known: bool = True) -> str:
+    if complete or (percent is not None and percent >= 90):
+        return "Watched"
+    if not known or percent is None or percent <= 0:
+        return "Started"
+    return "Stopped at %d%%" % percent
 
 
 def _inactive_names() -> set:
@@ -420,18 +463,26 @@ def _watchers(plays: List[Dict], inactive: set, kind: str) -> List[Dict]:
             episode = None
             if kind != "movie":
                 episode = "S%s E%s" % (row.get("parent_media_index"), row.get("media_index"))
+            known = _percent_value(row) is not None
+            percent = _percent(row)
+            complete = _complete(row)
             history.append({
                 "ts": parse_ts(row.get("date")),
                 "episode": episode,
-                "percent": _percent(row),
-                "complete": _complete(row),
+                "percent": percent,
+                "complete": complete,
+                "label": progress_label(complete, percent if known else None, known or complete),
             })
         if kind == "movie":
             count = len(rows)
             if any(item["complete"] for item in history):
-                progress = "Finished"
+                progress = "Watched"
             else:
-                progress = "%d%% in" % max(item["percent"] for item in history)
+                known_percents = [item["percent"] for item in history if item["label"] != "Started"]
+                if known_percents:
+                    progress = progress_label(False, max(known_percents), True)
+                else:
+                    progress = "Started"
         else:
             reached = set()
             furthest = None  # type: Optional[Tuple[int, int]]
@@ -622,7 +673,7 @@ def build_library() -> Dict:
                  or parse_ts(movie.get("added")) or clock())
         size = int(file_info.get("size") or movie.get("sizeOnDisk") or 0)
         runtime = int(movie.get("runtime") or 0)
-        never = last is None and not plex_watched
+        never = last is None and not plex_watched and not watchers
         inactive_only = bool(watchers) and all(w["inactive"] for w in watchers)
         was_favourite = _favourite_raw(play_count, len(watchers))
         favourite = was_favourite and not inactive_only
@@ -684,7 +735,7 @@ def build_library() -> Dict:
         last, play_count, plex_watched, plex_partial = _apply_plex_watch(last, play_count, plex_seen)
         added_show = (parse_ts(media_show.get("file_added")) or parse_ts(media_show.get("added_at"))
                       or parse_ts(series.get("added")) or clock())
-        never = last is None and not plex_watched
+        never = last is None and not plex_watched and not watchers
         inactive_only = bool(watchers) and all(w["inactive"] for w in watchers)
         was_favourite = _show_favourite(plays, len(watchers))
         favourite = was_favourite and not inactive_only
@@ -846,7 +897,7 @@ def build_library() -> Dict:
         watchers = _watchers(plays, inactive, "movie")
         added = parse_ts(movie.get("added_at")) or clock()
         size = int(movie.get("bytes") or 0)
-        never = last is None and not plex_watched
+        never = last is None and not plex_watched and not watchers
         grace = _in_grace(added)
         status = "new" if grace else "ranked"
         reclaim = 0 if grace else size
@@ -1086,7 +1137,7 @@ def build_oversized(library: Optional[Dict] = None) -> List[Dict]:
         if typical > 0 and size >= OVERSIZED_RATIO * typical and savings >= OVERSIZED_MIN_SAVINGS:
             row = {
                 "id": item["id"], "kind": item["kind"], "title": item["title"],
-                "subtitle": item.get("subtitle") or str(item.get("year") or ""),
+                "subtitle": item.get("subtitle") or (str(item.get("year")) if item.get("year") else ""),
                 "year": item.get("year"), "bytes": size,
                 "quality": item.get("quality"), "never": item.get("never"),
                 "typical_bytes": typical, "ratio": round(size / float(typical), 2),
@@ -1449,7 +1500,7 @@ def build_look(entries: Optional[List[Dict]] = None) -> Dict[str, Any]:
 def _look_item(entry: Dict, saving: int) -> Dict:
     return {
         "id": entry["id"], "kind": entry["kind"], "title": entry["title"],
-        "subtitle": str(entry.get("year") or ""), "bytes": entry["bytes"],
+        "subtitle": str(entry.get("year") or "") if entry.get("year") else "", "bytes": entry["bytes"],
         "quality": entry.get("quality") or "", "codec": entry.get("codec_family") or "",
         "saving_bytes": saving, "links_src": entry.get("links_src") or {},
     }

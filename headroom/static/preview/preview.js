@@ -400,7 +400,7 @@
         rows.forEach(function (h) {
           html += "<tr><td>" + escapeHtml(dayLabel(h.ts)) + "</td>" +
             (episode ? "<td>" + escapeHtml(h.episode || "–") + "</td>" : "") +
-            "<td>" + (h.complete ? "Finished" : escapeHtml(String(h.percent || 0)) + "%") + "</td></tr>";
+            "<td>" + escapeHtml(h.label || (h.complete ? "Watched" : (h.percent ? "Stopped at " + h.percent + "%" : "Started"))) + "</td></tr>";
         });
         html += "</tbody></table></div></details></li>";
       });
@@ -1616,8 +1616,156 @@
     });
   }
 
+  function initReplace() {
+    var sheet = $("[data-replace-sheet]");
+    if (!sheet) return;
+    var body = $("[data-replace-body]", sheet);
+    var chosen = null;
+
+    function closeSheet() { if (sheet.open) sheet.close(); }
+    $$("[data-replace-close]").forEach(function (btn) { btn.addEventListener("click", closeSheet); });
+
+    function paintReleases(data) {
+      chosen = null;
+      body.textContent = "";
+      if (data.plex_only) {
+        body.appendChild(el("p", "", data.message || "Replace needs this title in Radarr or Sonarr."));
+        if (data.can_add) {
+          var add = el("button", "btn btn-primary", "Add to Radarr");
+          add.type = "button";
+          add.addEventListener("click", function () {
+            if (!canDelete()) { body.appendChild(el("p", "footnote", document.body.getAttribute("data-delete-tip"))); return; }
+            postJson(sheet.getAttribute("data-add"), { id: data.id }).then(function (result) {
+              body.appendChild(el("p", "", result.message || "Added."));
+            }).catch(function (err) { body.appendChild(el("p", "footnote", err.message)); });
+          });
+          body.appendChild(add);
+        }
+        return;
+      }
+      var releases = data.releases || [];
+      if (!releases.length) {
+        body.appendChild(el("p", "", "No smaller release turned up."));
+        return;
+      }
+      body.appendChild(el("p", "card-sub", "The current file is removed only after the grab. The title stays monitored, and there is a gap until the new file arrives. This cannot be undone."));
+      var list = el("ul", "group replace-list");
+      releases.forEach(function (release, index) {
+        var li = el("li");
+        var button = el("button", "replace-pick");
+        button.type = "button";
+        button.appendChild(el("span", "row-title", (release.recommended ? "Recommended · " : "") + fmtSize(release.bytes)));
+        button.appendChild(el("span", "row-sub", [release.resolution, release.codec, release.seeders + " seeders", release.indexer, "saves " + fmtSize(release.saved_bytes)].filter(Boolean).join(" · ")));
+        button.addEventListener("click", function () {
+          chosen = release;
+          $$(".replace-pick", list).forEach(function (node) { node.classList.remove("is-on"); });
+          button.classList.add("is-on");
+          confirmBtn.disabled = false;
+        });
+        if (index === 0) {
+          chosen = release;
+          button.classList.add("is-on");
+        }
+        li.appendChild(button);
+        list.appendChild(li);
+      });
+      body.appendChild(list);
+      var confirmBtn = el("button", "btn btn-primary", "Grab this release");
+      confirmBtn.type = "button";
+      confirmBtn.addEventListener("click", function () {
+        if (!chosen) return;
+        if (!canDelete()) {
+          body.appendChild(el("p", "footnote", document.body.getAttribute("data-delete-tip") || "Set a password first."));
+          return;
+        }
+        var ok = window.confirm("Grab this release and remove the current file? There will be a gap until the smaller file arrives. This cannot be undone.");
+        if (!ok) return;
+        confirmBtn.disabled = true;
+        postJson(sheet.getAttribute("data-grab"), { id: data.id, guid: chosen.guid, indexer_id: chosen.indexer_id })
+          .then(function (result) {
+            body.textContent = "";
+            body.appendChild(el("p", "", result.message || "Grabbed."));
+          })
+          .catch(function (err) {
+            confirmBtn.disabled = false;
+            body.appendChild(el("p", "footnote", err.message || "Could not grab that release."));
+          });
+      });
+      body.appendChild(confirmBtn);
+    }
+
+    document.addEventListener("click", function (ev) {
+      var button = ev.target.closest("[data-replace]");
+      if (!button) return;
+      body.textContent = "";
+      body.appendChild(el("p", "card-sub", "Searching…"));
+      sheet.showModal();
+      var url = sheet.getAttribute("data-search") + "?id=" + encodeURIComponent(button.getAttribute("data-id")) +
+        (button.getAttribute("data-efficient") === "1" ? "&efficient=1" : "");
+      fetch(url, { credentials: "same-origin" }).then(function (resp) { return resp.json(); }).then(paintReleases)
+        .catch(function () { body.textContent = "Could not search for a smaller release."; });
+    });
+
+    var bulk = $("[data-swap-bulk]");
+    if (bulk) {
+      bulk.addEventListener("click", function () {
+        var picked = $$("[data-swap]:checked");
+        if (!picked.length) {
+          $("[data-swap-status]").textContent = "Select at least one title.";
+          return;
+        }
+        var saving = picked.reduce(function (sum, input) { return sum + (+input.getAttribute("data-save") || 0); }, 0);
+        var ok = window.confirm("Swap " + picked.length + " H.264 file" + (picked.length === 1 ? "" : "s") +
+          " for smaller HEVC or AV1 copies? Estimated saving " + fmtSize(saving) +
+          ". Each current file is removed after its grab, so there is a gap until the new file arrives. This cannot be undone.");
+        if (!ok) return;
+        if (!canDelete()) {
+          $("[data-swap-status]").textContent = document.body.getAttribute("data-delete-tip") || "Set a password first.";
+          return;
+        }
+        bulk.disabled = true;
+        var chain = Promise.resolve();
+        picked.forEach(function (input) {
+          chain = chain.then(function () {
+            var id = input.value;
+            $("[data-swap-status]").textContent = "Searching…";
+            return fetch(sheet.getAttribute("data-search") + "?id=" + encodeURIComponent(id) + "&efficient=1", { credentials: "same-origin" })
+              .then(function (resp) { return resp.json(); })
+              .then(function (data) {
+                var best = (data.releases || [])[0];
+                if (!best) throw new Error("No smaller HEVC or AV1 release for one title.");
+                return postJson(sheet.getAttribute("data-grab"), { id: id, guid: best.guid, indexer_id: best.indexer_id });
+              });
+          });
+        });
+        chain.then(function () {
+          $("[data-swap-status]").textContent = "Grabbed. There is a gap until the smaller files arrive.";
+          bulk.disabled = false;
+        }).catch(function (err) {
+          bulk.disabled = false;
+          $("[data-swap-status]").textContent = err.message || "Could not finish the swap.";
+        });
+      });
+    }
+
+    function poll() {
+      fetch(sheet.getAttribute("data-status"), { credentials: "same-origin" })
+        .then(function (resp) { return resp.json(); })
+        .then(function (data) {
+          var jobs = data.jobs || {};
+          Object.keys(jobs).forEach(function (id) {
+            var mark = document.querySelector('[data-id="' + id + '"] [data-replace-pending]');
+            if (mark && jobs[id].state !== "done") mark.hidden = false;
+          });
+        }).catch(function () {});
+    }
+    poll();
+    window.setInterval(poll, 20000);
+  }
+
   initShell();
   initRefresh();
+  initReplace();
   if (page === "overview") {
     initOverview();
     initLook();

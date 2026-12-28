@@ -123,6 +123,10 @@ CREATE TABLE IF NOT EXISTS item_watch (
     item_id TEXT PRIMARY KEY,
     json    TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS replace_jobs (
+    item_id TEXT PRIMARY KEY,
+    json    TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS plex_history_ts ON plex_history(ts);
 
 -- One row per UTC day after hourly rows pass 30 days. The values are the
@@ -594,6 +598,15 @@ class Store:
                 return True
         return False
 
+    def history_needs_progress(self) -> bool:
+        with self._connect() as db:
+            rows = db.execute("SELECT json FROM plex_history LIMIT 40").fetchall()
+        for raw in rows:
+            item = json.loads(raw[0])
+            if "percent_complete" not in item and "view_offset" not in item:
+                return True
+        return False
+
     def history_latest_key(self) -> str:
         with self._connect() as db:
             row = db.execute(
@@ -620,6 +633,18 @@ class Store:
             db.executemany(
                 "INSERT OR REPLACE INTO plex_history (row_id, ts, json) VALUES (?, ?, ?)",
                 ((_history_id(row), int(row.get("date") or 0), json.dumps(row)) for row in rows),
+            )
+
+    def replace_jobs(self) -> Dict[str, Dict]:
+        with self._connect() as db:
+            rows = db.execute("SELECT item_id, json FROM replace_jobs").fetchall()
+        return {row[0]: json.loads(row[1]) for row in rows}
+
+    def save_replace_job(self, item_id: str, job: Dict) -> None:
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO replace_jobs (item_id, json) VALUES (?, ?)",
+                (str(item_id), json.dumps(job)),
             )
 
     def item_watch(self, item_id: str) -> Optional[List]:

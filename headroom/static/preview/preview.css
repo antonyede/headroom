@@ -315,6 +315,9 @@ details[open] > summary .disclosure { transform: rotate(90deg); }
 }
 .also .card-title { margin-bottom: var(--space-3); }
 .also .group { background: var(--fill); }
+.replace-list { margin: var(--space-3) 0; }
+.replace-pick { display: grid; gap: 2px; width: 100%; padding: var(--space-3); border: 0; background: none; text-align: left; color: inherit; cursor: pointer; }
+.replace-pick.is-on { background: var(--accent-tint); }
 .look-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-top: var(--space-4); }
 .space-grid { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr); gap: var(--space-5); align-items: center; margin-top: var(--space-4); }
 .sunburst { position: relative; aspect-ratio: 1; width: 100%; max-width: 340px; justify-self: center; }

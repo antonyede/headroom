@@ -177,6 +177,10 @@ def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, 
             ("stopped", ("stopped", "started", "date")),
             ("watched_status", ("watched_status",)),
             ("percent_complete", ("percent_complete",)),
+            ("view_offset", ("view_offset", "viewOffset")),
+            ("duration", ("duration",)),
+            ("play_duration", ("play_duration", "playDuration")),
+            ("paused_counter", ("paused_counter", "pausedCounter")),
         ):
             col = _pick(history_cols, *names)
             if col:
@@ -232,6 +236,10 @@ def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, 
                 "grandparent_guid": item.get("grandparent_guid") or "",
                 "watched_status": item.get("watched_status"),
                 "percent_complete": item.get("percent_complete"),
+                "view_offset": item.get("view_offset"),
+                "duration": item.get("duration"),
+                "play_duration": item.get("play_duration"),
+                "paused_counter": item.get("paused_counter"),
             })
         return rows, highest
     except sqlite3.Error as exc:
