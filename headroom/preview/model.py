@@ -26,7 +26,7 @@ INACTIVE_DAYS = 182
 ABANDON_DAYS = 90
 PLAN_CAP_GB = 2000
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-WATCH_VERSION = 1
+WATCH_VERSION = 3
 _YEAR_TAIL = re.compile(r"\s*\((?:19|20)\d{2}\)\s*$")
 _CACHE = {}  # type: Dict[str, Any]
 _RUNTIME = {"payloads": None, "now": None, "view": None}  # type: Dict[str, Any]
@@ -174,9 +174,14 @@ def _norm(title: str) -> str:
     return " ".join((title or "").lower().split())
 
 
+_EDITION = re.compile(r"\s*\{edition-[^}]*\}\s*", re.I)
+
+
 def _play_title(title: str) -> str:
     """Title key for plays. A trailing (YYYY) is the year, not part of the name."""
-    return _norm(_YEAR_TAIL.sub("", str(title or "")))
+    text = _YEAR_TAIL.sub("", str(title or ""))
+    text = _EDITION.sub(" ", text)
+    return match.norm_title(text)
 
 
 def _guid_keys(value: Any) -> List[str]:
@@ -474,7 +479,7 @@ def _notes(grace: bool, favourite: bool, inactive_only: bool, was_favourite: boo
     if grace:
         notes.append("Added less than 90 days ago.")
     if favourite:
-        notes.append("Favourite, so its index is halved.")
+        notes.append("Favourite, so its Deletability is halved.")
     if inactive_only:
         if was_favourite:
             notes.append("The only viewer is inactive, so the favourite rule does not apply.")
@@ -552,8 +557,13 @@ def build_library() -> Dict:
                 movie_plays.get(bare + "|" + year_text),
                 movie_plays.get(bare + "|") if not year_text else None,
             ], found, seen)
-            if not found and year_text:
-                _take_plays([movie_plays.get(bare + "|")], found, seen)
+            if not found and year_text.isdigit():
+                year_n = int(year_text)
+                _take_plays([
+                    movie_plays.get(bare + "|" + str(year_n - 1)),
+                    movie_plays.get(bare + "|" + str(year_n + 1)),
+                    movie_plays.get(bare + "|"),
+                ], found, seen)
         return found
 
     def show_plays_for(title, plex_key, extra_guids):
@@ -608,7 +618,8 @@ def build_library() -> Dict:
         plex_seen = _merged_watch(_alias_keys(plex_key, aliases), item_watch)
         last, play_count, plex_watched, plex_partial = _apply_plex_watch(last, play_count, plex_seen)
         watchers = _watchers(plays, inactive, "movie")
-        added = parse_ts(movie.get("added")) or parse_ts(file_info.get("dateAdded")) or parse_ts(media.get("added_at")) or clock()
+        added = (parse_ts(file_info.get("dateAdded")) or parse_ts(media.get("added_at"))
+                 or parse_ts(movie.get("added")) or clock())
         size = int(file_info.get("size") or movie.get("sizeOnDisk") or 0)
         runtime = int(movie.get("runtime") or 0)
         never = last is None and not plex_watched
@@ -647,6 +658,7 @@ def build_library() -> Dict:
             "links_src": {
                 "tmdb": movie.get("tmdbId"),
                 "rating_key": plex_key or media.get("rating_key"),
+                "alias_keys": _alias_keys(plex_key or str(media.get("rating_key") or ""), aliases),
                 "torrent": torrent,
             },
             "_runtime_min": runtime, "_resolution": res,
@@ -670,7 +682,8 @@ def build_library() -> Dict:
             play_count = int(media_show.get("play_count") or play_count or 0)
         plex_seen = _merged_watch(_alias_keys(plex_key, aliases), item_watch)
         last, play_count, plex_watched, plex_partial = _apply_plex_watch(last, play_count, plex_seen)
-        added_show = parse_ts(series.get("added")) or parse_ts(media_show.get("added_at")) or clock()
+        added_show = (parse_ts(media_show.get("file_added")) or parse_ts(media_show.get("added_at"))
+                      or parse_ts(series.get("added")) or clock())
         never = last is None and not plex_watched
         inactive_only = bool(watchers) and all(w["inactive"] for w in watchers)
         was_favourite = _show_favourite(plays, len(watchers))
@@ -794,7 +807,8 @@ def build_library() -> Dict:
             "favourite": favourite, "kept": is_kept, "never": never,
             "history_incomplete": False,
             "history_pending": not watchers and last is not None,
-            "added_ts": min([s["added_ts"] for s in seasons] or [added_show]),
+            "added_ts": parse_ts(media_show.get("file_added")) or min([s["added_ts"] for s in seasons] or [added_show]),
+            "added_note": "Oldest episode file",
             "last_watched_ts": last, "torrent": torrent,
             "notes": _notes(grace_note, favourite, inactive_only, was_favourite,
                             abandoned, abandon_episodes, status == "protected", is_kept) + (
@@ -809,6 +823,7 @@ def build_library() -> Dict:
             "links_src": {
                 "slug": series.get("titleSlug"),
                 "rating_key": plex_key or media_show.get("rating_key"),
+                "alias_keys": _alias_keys(plex_key or str(media_show.get("rating_key") or ""), aliases),
                 "torrent": torrent,
             },
             "show_status": show_status,
@@ -851,7 +866,11 @@ def build_library() -> Dict:
             "quality": "", "codec": "", "path": home_path(movie.get("path") or ""),
             "episodes": None,
             "poster_key": None if item_id in no_poster else item_id,
-            "links_src": {"rating_key": plex_key, "torrent": False},
+            "links_src": {
+                "rating_key": plex_key,
+                "alias_keys": _alias_keys(plex_key, aliases),
+                "torrent": False,
+            },
             "files": list(movie.get("files") or []),
             "section_id": movie.get("section_id") or "",
             "guids": list(movie.get("guids") or []),

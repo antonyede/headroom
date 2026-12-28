@@ -5,7 +5,7 @@
 {% block content %}
 <header class="page-head">
   <h1>Reclaim</h1>
-  <p class="lede">Biggest and stalest first. {{ info('Index = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.', 'How the list is ranked') }}</p>
+  <p class="lede">Biggest and stalest first. {{ info('Deletability = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.\nShows use the oldest episode file date.', 'How the list is ranked') }}</p>
 </header>
 
 {% if state == 'loading' %}
@@ -45,7 +45,7 @@
 
   <h2 class="sr-only">Ranked list</h2>
   <ol class="group items" data-items data-used="{{ quota.used }}" data-total="{{ quota.total }}" data-now="{{ now }}"
-      data-plan="{{ url_for('preview.api_plan') }}">
+      data-plan="{{ url_for('preview.api_plan') }}" data-history-url="{{ url_for('preview.api_item_history') }}">
     {% for e in entries %}{{ entry_row(e) }}{% endfor %}
   </ol>
 

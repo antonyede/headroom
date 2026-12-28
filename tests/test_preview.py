@@ -217,7 +217,7 @@ def test_favourite_halves_the_index():
     assert movie["index"] == model.reclaim_index(
         movie["reclaim_bytes"], movie["months_idle"], True)
     assert movie["index"] == int(round(full / 2.0)) or abs(movie["index"] * 2 - full) <= 1
-    assert "Favourite, so its index is halved." in movie["notes"]
+    assert "Favourite, so its Deletability is halved." in movie["notes"]
     once = _entries()["movie-101"]
     assert once["favourite"] is False
     assert once["index"] == model.reclaim_index(

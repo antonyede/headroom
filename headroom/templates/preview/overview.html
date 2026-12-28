@@ -95,7 +95,7 @@
 {% set ranked = entries|selectattr('status', 'equalto', 'ranked')|list %}
 <section class="card next" aria-labelledby="next-title">
   <div class="card-head">
-    <h2 id="next-title" class="card-title">Next to go {{ info('One list, biggest and stalest first.\nIndex = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.', 'How the list is ranked') }}</h2>
+    <h2 id="next-title" class="card-title">Next to go {{ info('One list, biggest and stalest first.\nDeletability = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.', 'How the list is ranked') }}</h2>
     {% if state == 'ready' and ranked %}<a class="more" href="{{ url_for('preview.reclaim') }}">Reclaim</a>{% endif %}
   </div>
 
@@ -112,7 +112,7 @@
       {% for e in ranked %}
       <li data-id="{{ e.id }}"{% if e.kept or loop.index > 5 %} hidden{% endif %}{% if e.kept %} data-kept{% endif %}>
         <a class="top-row" href="{{ url_for('preview.reclaim', open=e.id) }}" data-tip="{{ index_sentence(e) }}">
-          <span class="art">{{ poster(e.kind, e.poster_url) }}<span class="rank" data-rank>{{ e.rank }}</span></span>
+          <span class="art">{{ poster(e.kind, e.poster_url) }}</span>
           <span class="item-text">
             <span class="item-title">{{ e.title }}</span>
             {{ watch_lines(e, 1) }}

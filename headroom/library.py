@@ -30,6 +30,8 @@ log = logging.getLogger("headroom.library")
 _LOCK = threading.Lock()
 _RUNNING = False
 _INDEX = {"at": 0, "index": None}  # type: Dict[str, Any]
+_WARM_LOCK = threading.Lock()
+_WARMING = False
 
 
 class LibraryError(RuntimeError):
@@ -54,10 +56,66 @@ def invalidate() -> None:
     model.clear_runtime()
 
 
+def start_warm(cfg: Config, store=None) -> None:
+    """Rebuild or load the derived view off the request path."""
+    if source_of(cfg) != "live" or store is None:
+        return
+    threading.Thread(target=warm_library, args=(cfg, store), name="library-warm", daemon=True).start()
+
+
+def warm_library(cfg: Config, store) -> None:
+    """Load the saved page view, and rebuild it when the saved copy is stale."""
+    global _WARMING
+    with _WARM_LOCK:
+        if _WARMING:
+            return
+        _WARMING = True
+    started = time.time()
+    try:
+        meta_started = time.time()
+        meta = store.library_meta() or {}
+        log.info("Library warm-up: page state loaded in %.2fs", time.time() - meta_started)
+        view = meta.get("view")
+        if not _view_fresh(view):
+            if not meta.get("has_payloads"):
+                log.info("Library warm-up: no library snapshot yet")
+                return
+            build_started = time.time()
+            payloads = load_payloads(store)
+            view = _build_view(payloads, int(time.time()), store)
+            store.save_library_state(view=view)
+            log.info("Library warm-up: view rebuilt in %.2fs", time.time() - build_started)
+        elif not store.item_watch_ready() and meta.get("has_payloads"):
+            watch_started = time.time()
+            _build_view(load_payloads(store), int(time.time()), store)
+            log.info("Library warm-up: item history ready in %.2fs", time.time() - watch_started)
+        index_started = time.time()
+        try:
+            cached_index(cfg, store)
+            log.info("Library warm-up: poster index ready in %.2fs", time.time() - index_started)
+        except LibraryError:
+            log.info("Library warm-up: poster index skipped")
+        log.info("Library warm-up finished in %.2fs", time.time() - started)
+    except Exception:
+        log.exception("Library warm-up failed after %.2fs", time.time() - started)
+    finally:
+        with _WARM_LOCK:
+            _WARMING = False
+
+
+def _view_ready(view: Optional[Dict[str, Any]]) -> bool:
+    return bool(view) and bool(view.get("chart")) and "category_events" in (view or {})
+
+
+def _view_fresh(view: Optional[Dict[str, Any]]) -> bool:
+    return _view_ready(view) and (view or {}).get("watch_version") == model.WATCH_VERSION
+
+
 def activate(cfg: Config, store=None) -> str:
     """Point the view model at fixtures or at the last stored library.
 
-    Never contacts Tautulli, Sonarr or Radarr.
+    Never contacts Tautulli, Sonarr or Radarr. A stale view is served as-is
+    while a background warm-up rebuilds it.
     """
     mode = source_of(cfg)
     if mode == "fixture":
@@ -66,32 +124,44 @@ def activate(cfg: Config, store=None) -> str:
         return mode
     state = store.library_meta() if store is not None else None
     view = (state or {}).get("view")
-    stale_view = ((not view) or (not view.get("chart"))
-                  or view.get("watch_version") != model.WATCH_VERSION
-                  or "category_events" not in (view or {}))
-    if stale_view:
-        payloads = load_payloads(store)
-        model.use_runtime(payloads, int(time.time()))
-        view = model.strip_play_history(model.page_data())
-        view["inactive_names"] = sorted(model._inactive_names())
-        view["category_events"] = payloads.get("category_events.json") or []
-        if store is not None:
-            store.save_library_state(view=view)
-    elif model.view_has_play_history(view):
+    if view and model.view_has_play_history(view):
         view = model.strip_play_history(view)
         if store is not None:
             store.save_library_state(view=view)
+    if not _view_fresh(view):
+        start_warm(cfg, store)
     if store is not None:
         snapshots.migrate_history(store)
-    model.use_runtime(None, int(time.time()), view)
-    return mode
+    if view and view.get("entries") is not None:
+        model.use_runtime(None, int(time.time()), view)
+        return mode
+    if state and state.get("has_payloads"):
+        raise LibraryError("Library", "The library view is still being prepared.")
+    if state and state.get("error"):
+        raise LibraryError("Library", state["error"])
+    raise LibraryError("Library", "The library has not been synced yet.")
 
 
-def _build_view(payloads: Dict[str, Any], now: int) -> Dict[str, Any]:
+def _item_watch_rows(page: Dict[str, Any]) -> Dict[str, List]:
+    rows = {}
+    for entry in page.get("entries") or []:
+        if entry.get("id"):
+            rows[str(entry["id"])] = list(entry.get("watchers") or [])
+    for item in page.get("oversized") or []:
+        if item.get("id"):
+            rows[str(item["id"])] = list(item.get("watchers") or [])
+    return rows
+
+
+def _build_view(payloads: Dict[str, Any], now: int, store=None) -> Dict[str, Any]:
     model.use_runtime(payloads, int(now))
-    view = model.strip_play_history(model.page_data())
+    page = model.page_data()
+    watch = _item_watch_rows(page)
+    view = model.strip_play_history(page)
     view["inactive_names"] = sorted(model._inactive_names())
     view["category_events"] = payloads.get("category_events.json") or []
+    if store is not None:
+        store.replace_item_watch(watch)
     return view
 
 
@@ -110,6 +180,13 @@ def snapshot(cfg: Config, store=None) -> Tuple[Dict[str, Any], Dict[str, Any]]:
 
 
 def cached_index(cfg: Config, store=None) -> Dict[str, Any]:
+    if store is not None:
+        stored = store.poster_index()
+        if stored and stored.get("movies") is not None:
+            stored = dict(stored)
+            stored["movies"] = {int(key): value for key, value in (stored.get("movies") or {}).items()}
+            stored["series"] = {int(key): value for key, value in (stored.get("series") or {}).items()}
+            return stored
     state = store.library_state() if store is not None else None
     if not state or state.get("movies") is None:
         raise LibraryError("Library", (state or {}).get("error") or "The library has not been synced yet.")
@@ -136,6 +213,8 @@ def cached_index(cfg: Config, store=None) -> Dict[str, Any]:
         "torrents": (payloads.get("_torrents") or []),
         "thumbs": thumbs,
     }
+    if store is not None:
+        store.save_library_state(poster_index=index)
     return index
 
 
@@ -242,8 +321,7 @@ def _refresh_job(cfg: Config, store) -> None:
 
 
 def _marks(movies: List[Dict], series: List[Dict], store) -> Dict[str, Any]:
-    rows = store.history_rows() if store is not None else []
-    latest = _history_key(rows[0]) if rows else ""
+    latest = store.history_latest_key() if store is not None else ""
     return {
         "movie_count": len(movies),
         "movie_bytes": sum(int(movie.get("sizeOnDisk") or 0) for movie in movies),
@@ -291,10 +369,7 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
         series = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key).series()
         tautulli = Tautulli(cfg.tautulli_url, cfg.tautulli_api_key)
         page, history_done = _pull_history(cfg, store, tautulli, incremental_only=bool(state.get("history_complete")))
-        latest = ""
-        rows_now = store.history_rows()
-        if rows_now:
-            latest = _history_key(rows_now[0])
+        latest = store.history_latest_key()
         payloads = state.get("payloads")
         movies_media = _payload_rows(payloads, "get_library_media_info_movies.json")
         shows_media = _payload_rows(payloads, "get_library_media_info_shows.json")
@@ -351,9 +426,10 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
             calls=calls, duration=round(duration, 2), error=None, failures=0,
             next_at=None, dirty="library",
             history_complete=1 if history_done else 0,
-            view=_build_view(state.get("payloads") or {}, stamp),
+            view=_build_view(state.get("payloads") or {}, stamp, store),
             **marks
         )
+        start_warm(cfg, store)
         log.info("Hourly job finished in %.1fs with %d calls", duration, calls)
         return {"ok": True, "calls": calls, "duration": duration, "kind": "hourly", "unchanged": False}
     except ServiceError as exc:
@@ -448,10 +524,11 @@ def sync(cfg: Config, store, full: Optional[bool] = None, force: bool = False) -
             library_at=now, full_at=now if full else state.get("full_at"),
             daily_day=time.strftime("%Y-%m-%d") if full else state.get("daily_day"),
             kind=kind, calls=calls, duration=round(duration, 2), error=None,
-            failures=0, next_at=None, dirty=None, view=_build_view(payloads, now), **marks
+            failures=0, next_at=None, dirty=None, view=_build_view(payloads, now, store), **marks
         )
         invalidate()
         snapshots.migrate_history(store)
+        start_warm(cfg, store)
         log.info("Library %s sync finished in %.1fs with %d calls", kind, duration, calls)
         return {"ok": True, "calls": calls, "duration": duration, "kind": kind}
     except ServiceError as exc:
@@ -671,6 +748,7 @@ def _catalog(plex_items, metadata_type: int) -> List[Dict]:
             "files": list(item.get("files") or []),
             "file": (item.get("files") or [""])[0],
             "added_at": item.get("added_at"),
+            "file_added": item.get("file_added"),
             "size": item.get("size") or 0,
             "library_section_id": item.get("library_section_id"),
             "thumb": "",
@@ -964,12 +1042,22 @@ def _section_kind(section: Dict) -> str:
     return "other"
 
 
+def _years_close(left, right) -> bool:
+    if left in (None, "", 0, "0") or right in (None, "", 0, "0"):
+        return True
+    try:
+        return abs(int(left) - int(right)) <= 1
+    except (TypeError, ValueError):
+        return str(left) == str(right)
+
+
 def _plex_watch_payload(plex_items) -> Dict[str, Any]:
     """Compact Plex watch counts, guids and duplicate rating keys for the view model."""
     items = {}
     seasons = {}
     guids = {}
     groups = {}
+    title_groups = {}
     for key, item in (plex_items or {}).items():
         kind = item.get("metadata_type")
         if kind not in (1, 2, "1", "2"):
@@ -994,6 +1082,7 @@ def _plex_watch_payload(plex_items) -> Dict[str, Any]:
         raw_guid = str(item.get("guid") or "")
         if raw_guid:
             tokens.append(raw_guid)
+            groups.setdefault(raw_guid.lower(), set()).add(str(key))
         for guid in item.get("guids") or []:
             if guid and guid not in tokens:
                 tokens.append(guid)
@@ -1002,12 +1091,32 @@ def _plex_watch_payload(plex_items) -> Dict[str, Any]:
                 groups.setdefault(str(guid).lower(), set()).add(str(key))
         if tokens:
             guids[str(key)] = tokens
+        title = match.norm_title(item.get("title") or "")
+        if title:
+            title_groups.setdefault((str(kind), title), []).append((str(key), item.get("year")))
     aliases = {}
     for keys in groups.values():
         if len(keys) < 2:
             continue
         for key in keys:
             aliases.setdefault(key, set()).update(keys)
+    for copies in title_groups.values():
+        for index, (key, year) in enumerate(copies):
+            for other, other_year in copies[index + 1:]:
+                if not _years_close(year, other_year):
+                    continue
+                aliases.setdefault(key, set()).update((key, other))
+                aliases.setdefault(other, set()).update((key, other))
+    changed = True
+    while changed:
+        changed = False
+        for key, values in list(aliases.items()):
+            merged = set(values)
+            for other in list(values):
+                merged.update(aliases.get(other) or ())
+            if merged != values:
+                aliases[key] = merged
+                changed = True
     return {
         "items": items,
         "seasons": seasons,
@@ -1362,12 +1471,33 @@ def _enrich_from_plex(cfg, movies_media, shows_media):
     return movies_media, shows_media, "Plex database", items, sections
 
 
+def _history_context(store, rating_key: str) -> Tuple[List[str], str, Any]:
+    keys = [str(rating_key or "")]
+    title = ""
+    year = None
+    view = ((store.library_meta() or {}).get("view") or {}) if store is not None else {}
+    for entry in view.get("entries") or []:
+        src = entry.get("links_src") or {}
+        aliases = [str(key) for key in (src.get("alias_keys") or []) if key]
+        current = str(src.get("rating_key") or "")
+        if str(rating_key) == current or str(rating_key) in aliases:
+            for key in [current] + aliases:
+                if key and key not in keys:
+                    keys.append(key)
+            title = entry.get("title") or ""
+            year = entry.get("year")
+            break
+    return keys, title, year
+
+
 def load_item_history(cfg, store, rating_key: str, show: bool = False) -> List[Dict]:
     """Return cached plays for one title, reading locally or from the API on demand."""
+    keys, title, year = _history_context(store, rating_key)
     cached = store.item_history(str(rating_key)) if store is not None else None
-    if cached and cached.get("rows") is not None:
+    if cached and cached.get("rows"):
         return list(cached["rows"])
-    rows = _plays_for_key(store.history_rows() if store is not None else [], rating_key, show)
+    rows = _plays_for_key(store.history_rows() if store is not None else [], rating_key, show,
+                          keys, title, year)
     if rows:
         store.save_item_history(str(rating_key), rows)
         return rows
@@ -1375,7 +1505,7 @@ def load_item_history(cfg, store, rating_key: str, show: bool = False) -> List[D
     if path:
         try:
             local_rows, _highest = localdb.read_tautulli_history(path, 0)
-            rows = _plays_for_key(local_rows, rating_key, show)
+            rows = _plays_for_key(local_rows, rating_key, show, keys, title, year)
             store.save_item_history(str(rating_key), rows)
             return rows
         except localdb.LocalDbError as exc:
@@ -1388,32 +1518,57 @@ def load_item_history(cfg, store, rating_key: str, show: bool = False) -> List[D
     return rows
 
 
-def _plays_for_key(rows: List[Dict], rating_key: str, show: bool) -> List[Dict]:
-    """Plays for one title, including an older rating key that shares its guid."""
-    key = str(rating_key or "")
+def _plays_for_key(rows: List[Dict], rating_key: str, show: bool,
+                   alias_keys: Optional[List[str]] = None, title: str = "",
+                   year: Any = None) -> List[Dict]:
+    """Plays for one title, including an older rating key, guid, or title and year."""
+    keys = set(str(key) for key in (alias_keys or []) if key)
+    keys.add(str(rating_key or ""))
     matched = []
     guids = set()
+    seen = set()
     for row in rows:
         row_key = str((row.get("grandparent_rating_key") if show else row.get("rating_key")) or "")
-        if row_key == key:
+        if row_key in keys:
             matched.append(row)
-            for token in model._guid_keys(row.get("grandparent_guid") if show else row.get("guid")):
+            seen.add(model._play_id(row))
+            guid_value = row.get("grandparent_guid") if show else row.get("guid")
+            for token in model._guid_keys(guid_value):
                 guids.add(token)
-    if not guids:
-        return matched
-    seen = {model._play_id(row) for row in matched}
     for row in rows:
-        row_key = str((row.get("grandparent_rating_key") if show else row.get("rating_key")) or "")
-        if row_key == key:
+        ident = model._play_id(row)
+        if ident in seen:
             continue
         tokens = model._guid_keys(row.get("grandparent_guid") if show else row.get("guid"))
         if show and not tokens:
             tokens = model._guid_keys(row.get("guid"))
-        if guids.intersection(tokens):
-            ident = model._play_id(row)
-            if ident not in seen:
-                seen.add(ident)
-                matched.append(row)
+        if guids and guids.intersection(tokens):
+            seen.add(ident)
+            matched.append(row)
+    if matched or not title:
+        return matched
+    bare = model._play_title(title)
+    year_text = str(year or "")
+    for row in rows:
+        if show:
+            if row.get("media_type") != "episode":
+                continue
+            if model._play_title(row.get("grandparent_title") or "") != bare:
+                continue
+        else:
+            if row.get("media_type") != "movie":
+                continue
+            if model._play_title(row.get("title") or "") != bare:
+                continue
+            play_year = str(row.get("year") or "")
+            if year_text and play_year and play_year != year_text:
+                if not (play_year.isdigit() and year_text.isdigit()
+                        and abs(int(play_year) - int(year_text)) <= 1):
+                    continue
+        ident = model._play_id(row)
+        if ident not in seen:
+            seen.add(ident)
+            matched.append(row)
     return matched
 
 

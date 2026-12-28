@@ -369,10 +369,17 @@ def _attach_files(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
             pass
 
 
+def _remember_guid(item: Dict[str, Any], value: Any) -> None:
+    text = str(value or "").strip()
+    if not text:
+        return
+    item["guids"].append(text)
+    item["guids"].extend(_guid_tokens(text))
+
+
 def _attach_guids(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) -> None:
     for item in items.values():
-        parsed = _guid_tokens(item.get("guid") or "")
-        item["guids"].extend(parsed)
+        _remember_guid(item, item.get("guid") or "")
     if _has_table(conn, "taggings") and _has_table(conn, "tags"):
         tag_cols = _columns(conn, "tags")
         tagging_cols = _columns(conn, "taggings")
@@ -393,7 +400,7 @@ def _attach_guids(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
             for raw in conn.execute(sql):
                 item = items.get(str(raw["rating_key"]))
                 if item:
-                    item["guids"].extend(_guid_tokens(str(raw["tag"] or "")))
+                    _remember_guid(item, raw["tag"])
     for table in ("guids", "metadata_item_guids"):
         if not _has_table(conn, table):
             continue
@@ -407,7 +414,7 @@ def _attach_guids(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
         ):
             item = items.get(str(raw["rating_key"]))
             if item:
-                item["guids"].extend(_guid_tokens(str(raw["guid"] or "")))
+                _remember_guid(item, raw["guid"])
     for item in items.values():
         seen = set()
         unique = []
@@ -445,11 +452,29 @@ def _watch_from(view_count: int, view_rows: int, last_viewed_at: Optional[int]) 
 def _attach_watch(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) -> None:
     """Plex's own play counts. view_count or a views row is watched; a timestamp alone is partly."""
     by_guid = {}
+
+    def index_guid(guid, key):
+        text = str(guid or "").strip()
+        if not text:
+            return
+        by_guid.setdefault(text.lower(), []).append(key)
+        for token in match.guid_tokens(text):
+            by_guid.setdefault(token.lower(), []).append(key)
+
+    def keys_for_guid(guid):
+        text = str(guid or "").strip()
+        found = []
+        if text:
+            found.extend(by_guid.get(text.lower(), []))
+        for token in match.guid_tokens(text):
+            found.extend(by_guid.get(token.lower(), []))
+        return found
+
     for item in items.values():
         item["watch"] = _empty_watch()
-        guid = str(item.get("guid") or "")
-        if guid:
-            by_guid.setdefault(guid, []).append(item["rating_key"])
+        index_guid(item.get("guid"), item["rating_key"])
+        for guid in item.get("guids") or []:
+            index_guid(guid, item["rating_key"])
     counts = {}  # type: Dict[str, Dict[str, Any]]
 
     def bucket(key: str) -> Dict[str, Any]:
@@ -485,7 +510,7 @@ def _attach_watch(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
                 keys = []
                 if raw["metadata_item_id"] not in (None, ""):
                     keys.append(str(raw["metadata_item_id"]))
-                keys.extend(by_guid.get(str(raw["guid"] or ""), []))
+                keys.extend(keys_for_guid(raw["guid"]))
                 seen_keys = set()
                 for key in keys:
                     if key in items and key not in seen_keys:
@@ -505,7 +530,7 @@ def _attach_watch(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
                 keys = []
                 if raw["metadata_item_id"] not in (None, ""):
                     keys.append(str(raw["metadata_item_id"]))
-                keys.extend(by_guid.get(str(raw["guid"] or ""), []))
+                keys.extend(keys_for_guid(raw["guid"]))
                 seen_keys = set()
                 for key in keys:
                     if key in items and key not in seen_keys:
@@ -579,6 +604,9 @@ def _roll_show_files(items: Dict[str, Dict[str, Any]]) -> None:
             seen.add(child["rating_key"])
             item["files"].extend(child.get("files") or [])
             item["size"] += int(child.get("size") or 0)
+            child_added = _as_int(child.get("added_at"))
+            if child_added and (not item.get("file_added") or child_added < int(item["file_added"])):
+                item["file_added"] = child_added
             stack.extend(by_parent.get(child["rating_key"], []))
 
 
@@ -643,6 +671,8 @@ def enrich_media_row(row: Dict[str, Any], plex_items: Dict[str, Dict[str, Any]])
         out["file_size"] = item["size"]
     if item.get("added_at") and not out.get("added_at"):
         out["added_at"] = item["added_at"]
+    if item.get("file_added") and not out.get("file_added"):
+        out["file_added"] = item["file_added"]
     if item.get("guids"):
         out["guids"] = list(item["guids"])
     return out
