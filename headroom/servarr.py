@@ -109,6 +109,11 @@ class ArrClient:
     def _headers(self) -> Dict[str, str]:
         return {"X-Api-Key": self.api_key}
 
+    def get_bytes(self, path: str) -> tuple:
+        return request_bytes(self.service, _join(self.url, path),
+                             headers=self._headers(), timeout=self.timeout,
+                             secrets=(self.api_key,))
+
     def get(self, path: str, query: Optional[Dict[str, Any]] = None) -> Any:
         url = _join(self.url, path)
         if query:

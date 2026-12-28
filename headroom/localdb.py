@@ -15,6 +15,8 @@ import tempfile
 import urllib.parse
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from . import match
+
 log = logging.getLogger("headroom.localdb")
 
 BUSY_MS = 200
@@ -279,6 +281,8 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
         added_col = _pick(cols, "added_at", "addedAt")
         guid_col = _pick(cols, "guid")
         parent_col = _pick(cols, "parent_id", "parentId")
+        section_col = _pick(cols, "library_section_id", "librarySectionID", "librarySectionId")
+        index_col = _pick(cols, "index", "media_index", "mediaIndex")
         select = ["%s AS id" % id_col]
         if type_col:
             select.append("%s AS metadata_type" % type_col)
@@ -292,6 +296,10 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
             select.append("%s AS guid" % guid_col)
         if parent_col:
             select.append("%s AS parent_id" % parent_col)
+        if section_col:
+            select.append("%s AS library_section_id" % section_col)
+        if index_col:
+            select.append("%s AS item_index" % index_col)
         items = {}
         for raw in conn.execute("SELECT %s FROM metadata_items" % ", ".join(select)):
             item = dict(raw)
@@ -304,6 +312,8 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
                 "guid": item.get("guid") or "",
                 "metadata_type": item.get("metadata_type"),
                 "parent_id": item.get("parent_id"),
+                "library_section_id": item.get("library_section_id"),
+                "index": item.get("item_index"),
                 "files": [],
                 "size": 0,
                 "guids": [],
@@ -364,6 +374,10 @@ def _attach_guids(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
                 "SELECT g.%s AS rating_key, t.%s AS tag FROM taggings g "
                 "JOIN tags t ON t.%s = g.%s" % (tagging_meta, tag_text, tag_id, tagging_tag)
             )
+            tag_type = _pick(tag_cols, "tag_type", "tagType")
+            if tag_type:
+                # 314 is Plex's external-id tag. Other tags are genres and labels.
+                sql += " WHERE t.%s = 314" % tag_type
             for raw in conn.execute(sql):
                 item = items.get(str(raw["rating_key"]))
                 if item:
@@ -414,40 +428,50 @@ def _roll_show_files(items: Dict[str, Dict[str, Any]]) -> None:
 
 
 def _guid_tokens(value: str) -> List[str]:
-    text = str(value or "")
-    found = []
-    lowered = text.lower()
-    for kind in ("imdb", "tmdb", "tvdb"):
-        marker = kind + "://"
-        start = 0
-        while True:
-            at = lowered.find(marker, start)
-            if at < 0:
-                break
-            rest = text[at + len(marker):]
-            ident = []
-            for ch in rest:
-                if ch.isalnum():
-                    ident.append(ch)
-                else:
-                    break
-            if ident:
-                found.append("%s://%s" % (kind, "".join(ident)))
-            start = at + len(marker)
-        # Plex agent guids look like com.plexapp.agents.imdb://tt123
-        agent = "agents.%s://" % kind
-        at = lowered.find(agent)
-        if at >= 0:
-            rest = text[at + len(agent):]
-            ident = []
-            for ch in rest:
-                if ch.isalnum():
-                    ident.append(ch)
-                else:
-                    break
-            if ident:
-                found.append("%s://%s" % (kind, "".join(ident)))
-    return found
+    return match.guid_tokens(value)
+
+
+def read_plex_sections(path: str) -> List[Dict[str, Any]]:
+    """Library sections and their root folders, when the Plex schema has them."""
+    conn = open_readonly(path)
+    try:
+        if not (_has_table(conn, "library_sections") and _has_table(conn, "section_locations")):
+            return []
+        section_cols = _columns(conn, "library_sections")
+        location_cols = _columns(conn, "section_locations")
+        section_id = _pick(section_cols, "id")
+        name_col = _pick(section_cols, "name")
+        type_col = _pick(section_cols, "section_type", "sectionType")
+        loc_section = _pick(location_cols, "library_section_id", "librarySectionID")
+        root_col = _pick(location_cols, "root_path", "rootPath")
+        if not (section_id and loc_section and root_col):
+            return []
+        sections = {}
+        select = ["%s AS id" % section_id]
+        if name_col:
+            select.append("%s AS name" % name_col)
+        if type_col:
+            select.append("%s AS section_type" % type_col)
+        for raw in conn.execute("SELECT %s FROM library_sections" % ", ".join(select)):
+            item = dict(raw)
+            key = str(item.get("id"))
+            sections[key] = {
+                "id": key,
+                "name": item.get("name") or "",
+                "section_type": item.get("section_type"),
+                "roots": [],
+            }
+        for raw in conn.execute(
+            "SELECT %s AS section_id, %s AS root_path FROM section_locations" % (loc_section, root_col)
+        ):
+            section = sections.get(str(raw["section_id"]))
+            if section is not None and raw["root_path"]:
+                section["roots"].append(str(raw["root_path"]))
+        return list(sections.values())
+    except sqlite3.Error as exc:
+        raise LocalDbError("plex section read failed: %s" % exc) from exc
+    finally:
+        close_readonly(conn)
 
 
 def enrich_media_row(row: Dict[str, Any], plex_items: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:

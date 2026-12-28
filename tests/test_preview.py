@@ -73,6 +73,28 @@ def test_existing_dashboard_still_works(env):
     assert b"Headroom" in client.get("/headroom/").data
 
 
+def test_overview_side_column_links_to_reclaim(env):
+    if not _templates_ready():
+        pytest.skip("preview templates are not in the tree yet")
+    client = _client(env)
+    body = client.get("/headroom/").data.decode("utf-8")
+    assert "Whole list" not in body
+    side = body.split('class="overview-side"', 1)[1]
+    assert 'href="/headroom/reclaim"' in side
+    assert ">Reclaim</a>" in side
+    assert side.index("Next to go") < side.index("Also worth a look")
+    main = body.split('class="overview-main"', 1)[1].split('class="overview-side"', 1)[0]
+    assert "Also worth a look" not in main
+    assert "Where it goes" in main
+    assert "Over time" in main
+    assert "Colour by" in body
+    assert "Watched" in body
+    assert "Incomplete downloads" in side
+    assert "Older format" in side
+    assert "Music" in side
+    assert ">4K<" in side or "4K" in side
+
+
 def test_preview_pages_render(env):
     if not _templates_ready():
         pytest.skip("preview templates are not in the tree yet")
@@ -554,14 +576,50 @@ def test_links_config(env):
     assert links["sonarr_url"] == "https://sonarr.example"
 
 
+def test_static_assets_are_cached(env):
+    client = _client(env)
+    css = client.get("/headroom/static/preview/preview.css")
+    assert css.status_code == 200
+    assert "max-age=86400" in css.headers.get("Cache-Control", "")
+
+
+def test_codec_family_normalizes_common_names():
+    assert model.codec_family("x264") == "H.264"
+    assert model.codec_family("AVC") == "H.264"
+    assert model.codec_family("h265") == "HEVC"
+    assert model.codec_family("HEVC") == "HEVC"
+    assert model.codec_family("av1") == "AV1"
+    assert model.decade_label(2019) == "2010s"
+
+
 def test_tree_and_empty_state():
     tree = model.build_tree()
     assert tree["name"] == "Used"
     assert tree["bytes"] == model.build_quota()["used"]
     keys = [child["key"] for child in tree["children"]]
-    assert keys == ["movies", "tv", "other", "junk"]
+    assert keys == ["movies", "tv", "music", "other", "downloads", "junk"]
+    movies = next(child for child in tree["children"] if child["key"] == "movies")
+    movie_groups = [child["name"] for child in movies["children"]]
+    assert "Standalone" in movie_groups
+    assert "Harbor Lights" in movie_groups
+    harbour = next(child for child in movies["children"] if child["name"] == "Harbor Lights")
+    assert harbour["children"]
     tv = next(child for child in tree["children"] if child["key"] == "tv")
     assert tv["children"][0]["children"]
+    season = tv["children"][0]["children"][0]
+    assert season["children"]
+    assert tree["default_view"] == "watched"
+    assert tree["views"]["watched"]
+    watched_names = {child["name"] for child in tree["views"]["watched"]}
+    assert {"Watched", "Partly watched", "Never watched"} <= watched_names
+    assert sum(child["bytes"] for child in tree["views"]["watched"]) == tree["bytes"]
+    look = model.build_look()
+    assert look["incomplete"]["count"] == 2
+    assert look["h264"]["count"] > 0
+    assert look["h264"]["saving_bytes"] == look["h264"]["bytes"] // 2 or look["h264"]["saving_bytes"] > 0
+    assert look["music"]["count"] == 3184
+    assert look["uhd"]["count"] > 0
+    assert look["never"]["count"] > 0
     data = model.page_data("empty")
     assert data["entries"] == []
     assert data["oversized"] == []
@@ -630,6 +688,19 @@ def test_preview_uses_configured_thresholds(env):
     cfg.warning, cfg.high, cfg.critical = 80.0, 90.0, 95.0
     body = create_app(cfg, store, mon).test_client().get("/headroom/").data.decode("utf-8")
     assert "chip-warning" in body
+
+
+def test_incomplete_delete_requires_a_password(env):
+    client = _client(env)
+    denied = client.post("/headroom/api/look/incomplete/plan", json={"ids": ["partial-1"]})
+    assert denied.status_code == 403
+    page = client.get("/headroom/look/incomplete")
+    assert page.status_code == 200
+    assert b"harbour-notes-s02.mkv.part" in page.data
+    h264 = client.get("/headroom/look/h264")
+    assert h264.status_code == 200
+    assert b"estimate" in h264.data
+    assert b"Radarr" in h264.data or b"Sonarr" in h264.data
 
 
 def test_kept_entries_stay_ranked_but_leave_the_plan():

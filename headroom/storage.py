@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS library_hourly (
     total  INTEGER NOT NULL,
     movies INTEGER NOT NULL,
     tv     INTEGER NOT NULL,
-    other  INTEGER NOT NULL
+    other  INTEGER NOT NULL,
+    music  INTEGER NOT NULL DEFAULT 0
 );
 
 -- Assembled library payloads the pages read. Sync writes this; requests do not
@@ -83,7 +84,8 @@ CREATE TABLE IF NOT EXISTS library_state (
     history_complete INTEGER,
     history_max_id INTEGER,
     history_source TEXT,
-    plex_source TEXT
+    plex_source TEXT,
+    view TEXT
 );
 
 CREATE TABLE IF NOT EXISTS plex_meta (
@@ -114,7 +116,8 @@ CREATE TABLE IF NOT EXISTS library_daily (
     total  INTEGER NOT NULL,
     movies INTEGER NOT NULL,
     tv     INTEGER NOT NULL,
-    other  INTEGER NOT NULL
+    other  INTEGER NOT NULL,
+    music  INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -152,9 +155,14 @@ class Store:
                 ("history_cursor", "INTEGER"), ("history_complete", "INTEGER"),
                 ("history_max_id", "INTEGER"), ("history_source", "TEXT"),
                 ("plex_source", "TEXT"),
+                ("view", "TEXT"),
             ):
                 if name not in state_cols:
                     db.execute("ALTER TABLE library_state ADD COLUMN %s %s" % (name, decl))
+            for table in ("library_hourly", "library_daily"):
+                cols = [r[1] for r in db.execute("PRAGMA table_info(%s)" % table)]
+                if "music" not in cols:
+                    db.execute("ALTER TABLE %s ADD COLUMN music INTEGER NOT NULL DEFAULT 0" % table)
 
     @contextmanager
     def _connect(self):
@@ -223,18 +231,18 @@ class Store:
     # -- library snapshots --------------------------------------------------
 
     def add_library_hourly(self, ts: int, used: int, total: int,
-                           movies: int, tv: int, other: int) -> None:
+                           movies: int, tv: int, other: int, music: int = 0) -> None:
         with self._lock, self._connect() as db:
             db.execute(
                 "INSERT OR REPLACE INTO library_hourly "
-                "(ts, used, total, movies, tv, other) VALUES (?, ?, ?, ?, ?, ?)",
-                (int(ts), int(used), int(total), int(movies), int(tv), int(other)),
+                "(ts, used, total, movies, tv, other, music) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (int(ts), int(used), int(total), int(movies), int(tv), int(other), int(music)),
             )
 
     def latest_library_hourly(self) -> Optional[Dict]:
         with self._connect() as db:
             row = db.execute(
-                "SELECT ts, used, total, movies, tv, other FROM library_hourly "
+                "SELECT ts, used, total, movies, tv, other, music FROM library_hourly "
                 "ORDER BY ts DESC LIMIT 1"
             ).fetchone()
         return _library_row(row) if row else None
@@ -242,7 +250,7 @@ class Store:
     def library_hourly_since(self, since: int) -> List[Dict]:
         with self._connect() as db:
             rows = db.execute(
-                "SELECT ts, used, total, movies, tv, other FROM library_hourly "
+                "SELECT ts, used, total, movies, tv, other, music FROM library_hourly "
                 "WHERE ts >= ? ORDER BY ts",
                 (int(since),),
             ).fetchall()
@@ -251,13 +259,13 @@ class Store:
     def library_daily_since(self, since: int) -> List[Dict]:
         with self._connect() as db:
             rows = db.execute(
-                "SELECT ts, used, total, movies, tv, other, day FROM library_daily "
+                "SELECT ts, used, total, movies, tv, other, day, music FROM library_daily "
                 "WHERE day >= ? ORDER BY day",
                 (int(since),),
             ).fetchall()
         out = []
         for row in rows:
-            item = _library_row(row)
+            item = _library_row(row[:6] + (row[7],))
             item["day"] = row[6]
             out.append(item)
         return out
@@ -285,7 +293,7 @@ class Store:
         end = start + 86400
         with self._lock, self._connect() as db:
             row = db.execute(
-                "SELECT ts, used, total, movies, tv, other FROM library_hourly "
+                "SELECT ts, used, total, movies, tv, other, music FROM library_hourly "
                 "WHERE ts >= ? AND ts < ? ORDER BY ts DESC LIMIT 1",
                 (start, end),
             ).fetchone()
@@ -293,8 +301,9 @@ class Store:
                 return None
             db.execute(
                 "INSERT OR REPLACE INTO library_daily "
-                "(day, ts, used, total, movies, tv, other) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (start, row[0], row[1], row[2], row[3], row[4], row[5]),
+                "(day, ts, used, total, movies, tv, other, music) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (start, row[0], row[1], row[2], row[3], row[4], row[5],
+                 row[6] if len(row) > 6 else 0),
             )
             db.execute("DELETE FROM library_hourly WHERE ts >= ? AND ts < ?", (start, end))
         item = _library_row(row)
@@ -310,7 +319,7 @@ class Store:
                 "duration, error, failures, next_at, refresh_at, hourly_at, library_at, "
                 "daily_day, movie_count, movie_bytes, series_count, series_bytes, "
                 "history_latest, dirty, history_cursor, history_complete, "
-                "history_max_id, history_source, plex_source "
+                "history_max_id, history_source, plex_source, view "
                 "FROM library_state WHERE id = 1"
             ).fetchone()
         if not row:
@@ -328,6 +337,7 @@ class Store:
             "history_latest": row[19], "dirty": row[20],
             "history_cursor": row[21], "history_complete": row[22],
             "history_max_id": row[23], "history_source": row[24], "plex_source": row[25],
+            "view": json.loads(row[26]) if row[26] else None,
         }
 
     def save_library_state(self, **fields) -> None:
@@ -340,6 +350,7 @@ class Store:
             "series_bytes": None, "history_latest": None, "dirty": None,
             "history_cursor": 0, "history_complete": 0,
             "history_max_id": 0, "history_source": None, "plex_source": None,
+            "view": None,
         }
         current.update(fields)
         with self._lock, self._connect() as db:
@@ -349,8 +360,8 @@ class Store:
                 "duration, error, failures, next_at, refresh_at, hourly_at, library_at, "
                 "daily_day, movie_count, movie_bytes, series_count, series_bytes, "
                 "history_latest, dirty, history_cursor, history_complete, "
-                "history_max_id, history_source, plex_source) "
-                "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "history_max_id, history_source, plex_source, view) "
+                "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     json.dumps(current["payloads"]) if current["payloads"] is not None else None,
                     json.dumps(current["movies"]) if current["movies"] is not None else None,
@@ -366,6 +377,7 @@ class Store:
                     int(current.get("history_complete") or 0),
                     int(current.get("history_max_id") or 0),
                     current.get("history_source"), current.get("plex_source"),
+                    json.dumps(current["view"]) if current.get("view") is not None else None,
                 ),
             )
 
@@ -528,4 +540,5 @@ def _library_row(row) -> Dict:
     return {
         "ts": int(row[0]), "used": int(row[1]), "total": int(row[2]),
         "movies": int(row[3]), "tv": int(row[4]), "other": int(row[5]),
+        "music": int(row[6]) if len(row) > 6 and row[6] is not None else 0,
     }
