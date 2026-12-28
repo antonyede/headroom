@@ -164,8 +164,11 @@ def _context(active):
         data = _live_storage(data)
     if "look" not in data:
         data["look"] = model.build_look(data.get("entries") or [])
-    if data.get("tree") is not None and "views" not in data["tree"] and data.get("entries"):
-        data["tree"] = model.build_tree(data["entries"])
+    if data.get("chart"):
+        data["tree"] = model.chart_slice(data["chart"], 2)
+    elif data.get("entries"):
+        data["chart"] = model.build_tree(data["entries"])
+        data["tree"] = model.chart_slice(data["chart"], 2)
     links = model.link_settings(_cfg())
     entries, oversized = model.decorate(
         data["entries"], data["oversized"], links, _poster_url)
@@ -322,6 +325,18 @@ def api_item_history():
     inactive = model._inactive_names()
     watchers = model._watchers(rows, inactive, "show" if show else "movie")
     return jsonify({"watchers": watchers})
+
+
+@bp.route("/api/chart")
+def api_chart():
+    _mode, error = _prepare()
+    if error:
+        return jsonify({"error": error}), 502
+    node_id = (request.args.get("id") or "").strip()
+    payload = model.chart_payload(node_id)
+    if node_id and not payload:
+        return jsonify({"error": "Unknown chart segment."}), 404
+    return jsonify(payload)
 
 
 @bp.route("/api/library/history")
