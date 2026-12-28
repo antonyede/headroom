@@ -25,6 +25,9 @@ FIXTURES = Path(model.FIXTURES_DIR)
 TEMPLATES = Path(__file__).resolve().parents[1] / "headroom" / "templates" / "preview"
 PAGES = ("/headroom/preview/", "/headroom/preview/reclaim",
          "/headroom/preview/oversized", "/headroom/preview/storage")
+UNUSED_ENTRY_FIELDS = (
+    "why", "summary", "badges", "score", "unlikelihood", "seeding", "rating", "viewers",
+)
 
 
 @pytest.fixture
@@ -152,24 +155,269 @@ def test_category_sum_equals_used():
     assert movies["count"] == 45
     assert tv["count"] == 32
     assert summary["suggested_bytes"] >= 300 * model.GiB
+    assert "held_count" not in summary
+    assert "held_bytes" not in summary
 
 
-def test_r1_plan_picks_and_trims(env):
+def test_index_math():
+    movie = _entries()["movie-101"]
+    assert movie["status"] == "ranked"
+    assert movie["basis"] == "watched"
+    assert movie["months_idle"] == model.months_idle(movie["basis_ts"])
+    assert movie["index"] == model.reclaim_index(
+        movie["reclaim_bytes"], movie["months_idle"], movie["favourite"])
+    expected_months = round(
+        (model.NOW - movie["last_watched_ts"]) / (model.MONTH_DAYS * model.DAY), 1)
+    assert movie["months_idle"] == expected_months
+    gib = movie["reclaim_bytes"] / float(model.GiB)
+    factor = 0.5 if movie["favourite"] else 1.0
+    assert movie["index"] == int(round(gib * movie["months_idle"] * factor))
+
+    show = _entries()["show-301"]
+    defaults = [s for s in show["seasons"] if s["default"]]
+    assert defaults
+    assert show["reclaim_bytes"] == sum(s["bytes"] for s in defaults)
+    watched = [s["last_watched_ts"] for s in defaults if s["last_watched_ts"]]
+    assert show["basis"] == "watched"
+    assert show["basis_ts"] == max(watched)
+    assert show["index"] == model.reclaim_index(
+        show["reclaim_bytes"], show["months_idle"], show["favourite"])
+
+
+def test_favourite_halves_the_index():
+    movie = _entries()["movie-102"]
+    assert movie["favourite"] is True
+    assert movie["status"] == "ranked"
+    full = model.reclaim_index(movie["reclaim_bytes"], movie["months_idle"], False)
+    assert movie["index"] == model.reclaim_index(
+        movie["reclaim_bytes"], movie["months_idle"], True)
+    assert movie["index"] == int(round(full / 2.0)) or abs(movie["index"] * 2 - full) <= 1
+    assert "Favourite, so its index is halved." in movie["notes"]
+    once = _entries()["movie-101"]
+    assert once["favourite"] is False
+    assert once["index"] == model.reclaim_index(
+        once["reclaim_bytes"], once["months_idle"], False)
+    # Working through a show is several episode plays, not a rewatch.
+    plain = [e for e in _entries().values()
+             if e["kind"] == "show" and e["_plays"] >= 2 and len(e["watchers"]) == 1
+             and not model._show_rewatched(
+                 [row for row in model._rows("get_history.json")
+                  if row.get("grandparent_title") == e["title"]])]
+    assert plain
+    assert all(e["favourite"] is False for e in plain)
+    rewatched = [e for e in _entries().values()
+                 if e["kind"] == "show" and (len(e["watchers"]) >= 2 or model._show_rewatched(
+                     [row for row in model._rows("get_history.json")
+                      if row.get("grandparent_title") == e["title"]]))]
+    assert rewatched
+    assert all(e["favourite"] is True or e.get("_inactive_only") for e in rewatched)
+
+
+def test_never_watched_ranks_by_age_and_size():
+    entries = _entries()
+    movie = entries["movie-103"]
+    show = entries["show-307"]
+    assert movie["never"] and show["never"]
+    assert movie["basis"] == "added" and show["basis"] == "added"
+    assert movie["favourite"] is False and show["favourite"] is False
+    defaults = [s for s in show["seasons"] if s["default"]]
+    assert show["basis_ts"] == max(s["added_ts"] for s in defaults)
+    assert movie["index"] == model.reclaim_index(
+        movie["reclaim_bytes"], movie["months_idle"], False)
+    assert show["index"] == model.reclaim_index(
+        show["reclaim_bytes"], show["months_idle"], False)
+    # Same formula as a watched title: only size and idle time enter the index.
+    assert movie["months_idle"] == model.months_idle(movie["added_ts"])
+
+
+def test_ratings_have_no_effect():
+    entries = model.build_library()["entries"]
+    low = next(m for m in model._load("radarr_movies.json") if m["id"] == 103)
+    high = next(m for m in model._load("radarr_movies.json") if m["id"] == 112)
+    assert low["ratings"]["value"] <= 5.5
+    assert high["ratings"]["value"] >= 7.5
+    for entry in entries:
+        for key in UNUSED_ENTRY_FIELDS:
+            assert key not in entry
+        joined = " ".join(entry["notes"]).lower()
+        assert "rated" not in joined and "rating" not in joined
+        if entry["status"] == "ranked":
+            assert entry["index"] == model.reclaim_index(
+                entry["reclaim_bytes"], entry["months_idle"], entry["favourite"])
+    movie = _entries()["movie-103"]
+    assert movie["never"] and movie["status"] == "ranked"
+
+
+def test_grace_is_ninety_days():
+    assert model.GRACE_DAYS == 90
+    assert model._in_grace(model.NOW - 90 * model.DAY) is False
+    assert model._in_grace(model.NOW - 90 * model.DAY + 1) is True
+    entries = _entries()
+    recent = entries["movie-106"]
+    mid = entries["movie-107"]
+    assert recent["added_ts"] > model.NOW - 60 * model.DAY
+    assert model.NOW - 90 * model.DAY < mid["added_ts"] < model.NOW - 60 * model.DAY
+    for movie in (recent, mid):
+        assert movie["status"] == "new"
+        assert movie["rank"] is None
+        assert movie["index"] is None
+        assert movie["reclaim_bytes"] == 0
+        assert "Added less than 90 days ago." in movie["notes"]
+    plan = model.plan(300 * model.GiB)
+    assert "movie-106" not in plan["picked"]
+    assert "movie-107" not in plan["picked"]
+
+
+def test_torrent_items_are_selectable():
+    entries = _entries()
+    movie = entries["movie-113"]
+    assert movie["torrent"] is True
+    assert movie["status"] == "ranked"
+    assert movie["reclaim_bytes"] == movie["bytes"]
+    show = entries["show-305"]
+    season = next(s for s in show["seasons"] if s["id"] == "season-305-2")
+    assert season["torrent"] is True
+    assert season["selectable"] is True
+    assert season["default"] is True
+    assert show["torrent"] is True
+    assert all(s["selectable"] is True for s in show["seasons"])
+    links = model.entry_links(movie, model.link_settings())
+    assert any(link["app"] == "transmission" for link in links)
+    plain = entries["movie-103"]
+    assert plain["torrent"] is False
+    assert all(link["app"] != "transmission"
+               for link in model.entry_links(plain, model.link_settings()))
+    assert not (FIXTURES / "seeding.json").exists()
+    summary = model.build_summary()
+    assert "held_count" not in summary
+
+
+def test_default_cleanup_is_seasons_before_current():
+    entries = _entries()
+    lantern = entries["show-301"]
+    roles = {s["number"]: s for s in lantern["seasons"]}
+    assert roles[1]["role"] == "past" and roles[1]["default"] is True
+    assert roles[2]["role"] == "current" and roles[2]["default"] is False
+    assert roles[3]["role"] == "future" and roles[3]["default"] is False
+    assert all(s["selectable"] is True for s in lantern["seasons"])
+    assert lantern["reclaim_bytes"] == roles[1]["bytes"]
+    assert "Nora is here" in roles[2]["note"]
+
+    airing = entries["show-311"]
+    ferry = {s["number"]: s for s in airing["seasons"]}
+    assert ferry[2]["role"] != "past"
+    assert ferry[2]["selectable"] is True
+
+    ended = entries["show-305"]
+    assert ended["show_status"] == "ended"
+    assert ended["last_watched_ts"] < model.NOW - 365 * model.DAY
+    assert all(s["role"] == "past" and s["default"] and s["selectable"]
+               for s in ended["seasons"])
+
+    idle = entries["show-308"]
+    assert idle["show_status"] == "continuing"
+    assert idle["last_watched_ts"] < model.NOW - 365 * model.DAY
+    current = [s for s in idle["seasons"] if s["role"] in ("current", "future")]
+    assert current
+    assert all(s["default"] is False and s["selectable"] is True for s in current)
+    assert any(s["role"] == "past" and s["default"] for s in idle["seasons"])
+
+
+def test_abandoned_show_counts_every_season():
+    show = _entries()["show-310"]
+    assert show["_abandoned"] is True
+    assert show["status"] == "ranked"
+    assert all(season["role"] == "past" for season in show["seasons"])
+    assert all(season["default"] and season["selectable"] for season in show["seasons"])
+    assert any("Abandoned after" in note and "every season counts" in note
+               for note in show["notes"])
+    episodes = set()
+    for row in model._rows("get_history.json"):
+        if row.get("grandparent_title") == "Brass Aviary":
+            episodes.add(row["media_index"])
+    assert 0 < len(episodes) <= 3
+    assert show["last_watched_ts"] < model.NOW - 90 * model.DAY
+
+
+def test_inactive_viewer_cancels_favourite():
+    movie = _entries()["movie-110"]
+    assert movie["watchers"]
+    assert all(w["name"] == "Wren" and w["inactive"] for w in movie["watchers"])
+    assert movie["favourite"] is False
+    assert movie["status"] == "ranked"
+    assert movie["index"] == model.reclaim_index(
+        movie["reclaim_bytes"], movie["months_idle"], False)
+    assert any("inactive" in note for note in movie["notes"])
+    users = model._rows("get_users_table.json")
+    wren = next(u for u in users if u["friendly_name"] == "Wren")
+    assert wren["last_seen"] < model.NOW - 182 * model.DAY
+    nora = next(u for u in users if u["friendly_name"] == "Nora")
+    assert nora["last_seen"] > model.NOW - 30 * model.DAY
+
+
+def test_watchers_and_history_shape():
+    entries = _entries()
+    multi = entries["movie-108"]
+    names = [w["name"] for w in multi["watchers"]]
+    assert set(names) == {"Nora", "Theo"}
+    stamps = [w["last_watched_ts"] for w in multi["watchers"]]
+    assert stamps == sorted(stamps, reverse=True)
+    for watcher in multi["watchers"]:
+        assert set(watcher) >= {
+            "name", "initial", "hue", "inactive", "last_watched_ts",
+            "progress", "count", "history",
+        }
+        assert watcher["progress"] == "Finished"
+        assert watcher["count"] == len(watcher["history"])
+        times = [row["ts"] for row in watcher["history"]]
+        assert times == sorted(times, reverse=True)
+        for row in watcher["history"]:
+            assert row["episode"] is None
+            assert 0 <= row["percent"] <= 100
+            assert isinstance(row["complete"], bool)
+
+    partial = entries["movie-112"]
+    sam = partial["watchers"][0]
+    assert sam["name"] == "Sam"
+    assert sam["progress"] == "42% in"
+    assert sam["history"][0]["percent"] == 42
+    assert sam["history"][0]["complete"] is False
+
+    show = entries["show-301"]
+    nora = next(w for w in show["watchers"] if w["name"] == "Nora")
+    assert nora["progress"].startswith("Reached S")
+    assert nora["count"] >= 1
+    assert nora["history"][0]["episode"].startswith("S")
+    assert any(not row["complete"] for row in nora["history"])
+
+    history = model._rows("get_history.json")
+    assert history
+    assert all("percent_complete" in row and "watched_status" in row for row in history)
+    assert any(str(row.get("watched_status")) == "0" for row in history)
+
+
+def test_plan_is_a_prefix_of_the_ranking(env):
     entries = model.build_library()["entries"]
     target = 300 * model.GiB
     result = model.plan(target, entries=entries)
     assert result["met"] is True
     assert result["bytes"] >= target
     assert result["available_bytes"] >= result["bytes"]
-    suggested = {e["id"]: e for e in entries if e["status"] == "suggested"}
-    assert result["picked"]
-    assert set(result["picked"]) <= set(suggested)
-    scores = [suggested[i]["score"] for i in result["picked"]]
-    assert scores == sorted(scores, reverse=True)
-    # Dropping the lowest remaining pick would fall short, and no cheaper
-    # unused suggestion was preferred over a higher score already taken.
-    lowest = min(result["picked"], key=lambda i: suggested[i]["score"])
-    assert result["bytes"] - suggested[lowest]["reclaim_bytes"] < target
+    ranked = [e for e in entries if e["status"] == "ranked"]
+    expected = []
+    total = 0
+    for entry in ranked:
+        if total >= target:
+            break
+        if entry["kept"] or entry["reclaim_bytes"] <= 0:
+            continue
+        expected.append(entry["id"])
+        total += entry["reclaim_bytes"]
+    assert result["picked"] == expected
+    assert result["bytes"] == total
+    # The last pick is required: dropping it falls short, and nothing after it was taken.
+    last = next(e for e in ranked if e["id"] == result["picked"][-1])
+    assert result["bytes"] - last["reclaim_bytes"] < target
 
     excluded = model.plan(target, exclude_ids=result["picked"][:1], entries=entries)
     assert result["picked"][0] not in excluded["picked"]
@@ -180,7 +428,7 @@ def test_r1_plan_picks_and_trims(env):
     body = ok.get_json()
     assert set(body) >= {"target_bytes", "picked", "bytes", "met", "available_bytes"}
     assert body["target_bytes"] == target
-    assert body["met"] is True
+    assert body["picked"] == result["picked"]
     for bad in ("", "0", "-4", "nope", "2001"):
         resp = client.get("/headroom/preview/api/plan?target_gb=" + bad)
         assert resp.status_code == 400
@@ -191,124 +439,7 @@ def test_r1_plan_picks_and_trims(env):
     assert short["bytes"] == short["available_bytes"]
 
 
-def test_r2_rewatch_signal():
-    entries = _entries()
-    once = entries["movie-101"]
-    favourite = entries["movie-102"]
-    assert once["status"] == "suggested"
-    assert any(b["key"] == "watched_once" for b in once["badges"])
-    assert favourite["status"] == "later"
-    assert any(b["key"] == "favourite" for b in favourite["badges"])
-    assert once["unlikelihood"] > favourite["unlikelihood"]
-    history = model._rows("get_history.json")
-    assert history
-    assert all("percent_complete" in row and "watched_status" in row for row in history)
-    completed = [row for row in history if row["title"] == "The Glass Harbor"]
-    assert completed and all(row["watched_status"] == "1" for row in completed)
-    assert all(row["percent_complete"] == "100" for row in completed)
-
-
-def test_r3_abandoned_show():
-    show = _entries()["show-310"]
-    assert any(b["key"] == "abandoned" for b in show["badges"])
-    assert show["status"] == "suggested"
-    assert all(season["role"] == "past" for season in show["seasons"])
-    assert all(season["default"] for season in show["seasons"])
-    episodes = set()
-    for row in model._rows("get_history.json"):
-        if row.get("grandparent_title") == "Brass Aviary":
-            episodes.add(row["media_index"])
-    assert 0 < len(episodes) <= 3
-    assert show["last_watched_ts"] < model.NOW - 90 * model.DAY
-
-
-def test_r4_expiring_protection():
-    entries = _entries()
-    active = entries["show-301"]
-    roles = {s["number"]: s for s in active["seasons"]}
-    assert roles[1]["role"] == "past" and roles[1]["default"] is True
-    assert roles[2]["role"] == "current" and roles[2]["weight"] == 0
-    assert roles[3]["role"] == "future" and roles[3]["default"] is False
-
-    airing = entries["show-311"]
-    ferry = {s["number"]: s for s in airing["seasons"]}
-    assert ferry[2]["role"] != "past"
-    assert any(b["key"] == "airing" for b in airing["badges"])
-
-    ended = entries["show-305"]
-    assert ended["show_status"] == "ended"
-    assert ended["last_watched_ts"] < model.NOW - 365 * model.DAY
-    assert all(s["role"] == "past" and s["weight"] == 1 for s in ended["seasons"])
-    assert ended["status"] == "suggested"
-
-    idle = entries["show-308"]
-    assert idle["show_status"] == "continuing"
-    assert idle["last_watched_ts"] < model.NOW - 365 * model.DAY
-    current = [s for s in idle["seasons"] if s["role"] in ("current", "future")]
-    assert current
-    assert all(s["weight"] == 0.25 and s["default"] is False for s in current)
-    assert any(s["role"] == "past" and s["default"] for s in idle["seasons"])
-
-
-def test_r5_recent_additions_are_not_suggested():
-    movie = _entries()["movie-106"]
-    assert movie["added_ts"] > model.NOW - 60 * model.DAY
-    assert movie["status"] == "later"
-    assert any(b["key"] == "new" for b in movie["badges"])
-    plan = model.plan(300 * model.GiB)
-    assert "movie-106" not in plan["picked"]
-
-
-def test_r6_inactive_viewer_overrides_favourite():
-    movie = _entries()["movie-110"]
-    assert movie["viewers"]
-    assert all(v["name"] == "Wren" and v["inactive"] for v in movie["viewers"])
-    assert not any(b["key"] == "favourite" for b in movie["badges"])
-    assert any(b["key"] == "inactive" for b in movie["badges"])
-    assert movie["status"] == "suggested"
-    users = model._rows("get_users_table.json")
-    wren = next(u for u in users if u["friendly_name"] == "Wren")
-    assert wren["last_seen"] < model.NOW - 182 * model.DAY
-    nora = next(u for u in users if u["friendly_name"] == "Nora")
-    assert nora["last_seen"] > model.NOW - 30 * model.DAY
-
-
-def test_r7_unwatched_ratings():
-    entries = _entries()
-    low = entries["movie-103"]
-    high = entries["movie-112"]
-    assert low["never"] and high["never"]
-    assert low["rating"] <= 5.5 and high["rating"] >= 7.5
-    assert low["status"] == "suggested"
-    assert high["status"] == "later"
-    assert low["unlikelihood"] > high["unlikelihood"]
-    assert any(b["key"] == "low_rated" for b in low["badges"])
-    assert any(b["key"] == "high_rated" for b in high["badges"])
-    movie = next(m for m in model._load("radarr_movies.json") if m["id"] == 103)
-    assert "ratings" in movie and movie["ratings"]["value"] == low["rating"]
-
-
-def test_r8_seeding_hold():
-    entries = _entries()
-    held = entries["movie-113"]
-    assert held["status"] == "held"
-    assert held["seeding"]["held"] is True
-    assert held["seeding"]["days_left"] == (
-        held["seeding"]["required_days"] - held["seeding"]["seeded_days"])
-    assert held["seeding"]["days_left"] > 0
-    assert "movie-113" not in model.plan(300 * model.GiB)["picked"]
-    public = entries["movie-104"]
-    assert public["seeding"]["required_days"] == 0
-    assert public["seeding"]["held"] is False
-    clock = entries["show-305"]
-    season = next(s for s in clock["seasons"] if s["id"] == "season-305-2")
-    assert season["seeding"]["held"] is True
-    assert season["selectable"] is False
-    assert season["default"] is False
-    assert "days left" in season["note"]
-
-
-def test_r9_oversized_skips_favourites_and_rewatches():
+def test_oversized_skips_favourites_and_rewatches():
     library = model.build_library()
     oversized = model.build_oversized(library)
     assert 6 <= len(oversized) <= 12
@@ -320,30 +451,14 @@ def test_r9_oversized_skips_favourites_and_rewatches():
         assert row["savings_bytes"] >= 5 * model.GiB
         assert row["ratio"] >= 2.0
         assert row["summary"]
-        assert "poster_url" not in row or True
-    # Favourites and multi-play files that are large stay off the list.
+        assert "watchers" in row
+        assert "viewers" not in row
+        assert "seeding" not in row
+        assert "torrent" in row
     for entry in library["entries"]:
         if entry["kind"] == "movie" and entry["id"] in ids:
             assert entry["never"] or entry["_plays"] == 1
             assert not entry["_favourite"]
-
-
-def test_show_roles_and_never_watched_show():
-    entries = _entries()
-    moth = entries["show-307"]
-    assert moth["never"] is True
-    assert moth["status"] == "suggested"
-    assert all(s["role"] == "past" for s in moth["seasons"])
-    harbor = entries["show-302"]
-    assert harbor["status"] == "suggested"
-    assert sum(1 for s in harbor["seasons"] if s["default"]) >= 2
-    lantern = entries["show-301"]
-    assert lantern["status"] == "suggested"
-    assert lantern["seasons"][0]["default"] is True
-    assert all(s["role"] != "past" or s["default"] for s in lantern["seasons"])
-    suggested_shows = [e for e in entries.values()
-                       if e["kind"] == "show" and e["status"] == "suggested"]
-    assert len(suggested_shows) >= 3
 
 
 def test_entries_contract_and_links(env):
@@ -353,20 +468,36 @@ def test_entries_contract_and_links(env):
     body = client.get("/headroom/preview/reclaim").data.decode("utf-8")
     assert "Copper Lanterns" in body
     entries = model.build_library()["entries"]
-    scores = [e["score"] for e in entries]
-    assert scores == sorted(scores, reverse=True)
+    ranked = [e for e in entries if e["status"] == "ranked"]
+    others = [e for e in entries if e["status"] != "ranked"]
+    assert [e["index"] for e in ranked] == sorted(
+        [e["index"] for e in ranked], reverse=True)
+    assert [e["bytes"] for e in others] == sorted(
+        [e["bytes"] for e in others], reverse=True)
+    assert entries[:len(ranked)] == ranked
+    assert [e["rank"] for e in ranked] == list(range(1, len(ranked) + 1))
     sample = next(e for e in entries if e["id"] == "movie-103")
-    for key in ("id", "kind", "title", "year", "bytes", "reclaim_bytes", "score",
-                "unlikelihood", "status", "kept", "summary", "why", "badges",
-                "rating", "never", "last_watched_ts", "added_ts", "viewers",
-                "seeding", "manager", "monitored", "quality", "codec", "path",
+    for key in ("id", "kind", "title", "year", "bytes", "reclaim_bytes", "status",
+                "rank", "index", "months_idle", "basis", "basis_ts", "favourite",
+                "kept", "never", "added_ts", "last_watched_ts", "torrent", "notes",
+                "watchers", "manager", "monitored", "quality", "codec", "path",
                 "episodes"):
         assert key in sample
-    assert 2 <= len(sample["why"]) <= 4
-    assert all("0." not in line for line in sample["why"])
+    assert sample["status"] in ("ranked", "new", "protected")
+    assert 0 <= len(sample["notes"]) <= 3
+    joined = " ".join(sample["notes"]).lower()
+    assert "index" not in joined and "month" not in joined
     show = next(e for e in entries if e["kind"] == "show")
     assert show["show_status"] in ("continuing", "ended")
     assert show["seasons"]
+    for season in show["seasons"]:
+        assert set(season) >= {
+            "id", "number", "bytes", "episodes", "role", "default", "selectable",
+            "new", "note", "last_watched_ts", "added_ts", "torrent",
+        }
+        assert season["id"].startswith("season-")
+        assert season["selectable"] is True
+        assert season["role"] in ("past", "current", "future")
     links = model.entry_links(sample, model.link_settings())
     apps = {link["app"] for link in links}
     assert {"radarr", "plex", "tautulli"} <= apps
@@ -375,13 +506,19 @@ def test_entries_contract_and_links(env):
                for link in links)
     radarr = next(link for link in links if link["app"] == "radarr")
     assert "/movie/" in radarr["url"]
-    held = next(e for e in entries if e["id"] == "movie-104")
-    t_links = model.entry_links(held, model.link_settings())
+    torrent = next(e for e in entries if e["id"] == "movie-104")
+    t_links = model.entry_links(torrent, model.link_settings())
     assert any(link["app"] == "transmission" and link["url"].endswith("/transmission/web/")
                for link in t_links)
-    plain = next(e for e in entries if e["id"] == "movie-103")
-    assert all(link["app"] != "transmission"
-               for link in model.entry_links(plain, model.link_settings()))
+    public = []
+    for entry in entries:
+        row = model.public_entry(entry)
+        row["poster_url"] = None
+        row["links"] = []
+        public.append(row)
+    decorated, _over = model.decorate(entries, [], model.link_settings(), lambda key: "/art/" + key)
+    assert decorated[0]["poster_url"]
+    assert "links" in decorated[0]
     nulls = [e for e in entries if e["poster_key"] is None]
     assert nulls
 
@@ -495,94 +632,23 @@ def test_preview_uses_configured_thresholds(env):
     assert "chip-warning" in body
 
 
-def test_kept_entries_are_not_suggested():
+def test_kept_entries_stay_ranked_but_leave_the_plan():
     entries = _entries()
+    kept_movie = entries["movie-108"]
     kept_show = entries["show-304"]
-    assert entries["movie-108"]["kept"] is True
+    assert kept_movie["kept"] is True
     assert kept_show["kept"] is True
-    assert all(season["selectable"] or (season["seeding"] and season["seeding"]["held"])
-               for season in kept_show["seasons"])
-    assert any(season["selectable"] for season in kept_show["seasons"])
+    assert kept_movie["status"] == "ranked"
+    assert kept_show["status"] == "ranked"
+    assert kept_movie["rank"] is not None
+    assert kept_show["rank"] is not None
+    assert all(season["selectable"] for season in kept_show["seasons"])
     summary = model.build_summary()
-    suggested_ids = {e["id"] for e in entries.values()
-                     if e["status"] == "suggested" and not e["kept"]}
-    assert summary["suggested_count"] == len(suggested_ids)
+    ranked_ids = {e["id"] for e in entries.values()
+                  if e["status"] == "ranked" and not e["kept"]}
+    assert summary["suggested_count"] == len(ranked_ids)
     assert "movie-108" not in model.plan(300 * model.GiB)["picked"]
     assert "show-304" not in model.plan(300 * model.GiB)["picked"]
-
-
-def test_favourite_kept_longer_than_watched_once():
-    viewers = [{"name": "Nora"}]
-    once_soon = model._unlikelihood(
-        False, 7.0, model.NOW - 200 * model.DAY, model.NOW - 400 * model.DAY,
-        1, viewers, False, True, False, False)
-    fav_soon = model._unlikelihood(
-        False, 7.0, model.NOW - 200 * model.DAY, model.NOW - 400 * model.DAY,
-        3, viewers, True, False, False, False)
-    fav_late = model._unlikelihood(
-        False, 7.0, model.NOW - 800 * model.DAY, model.NOW - 900 * model.DAY,
-        3, viewers, True, False, False, False)
-    once_same = model._unlikelihood(
-        False, 7.0, model.NOW - 800 * model.DAY, model.NOW - 900 * model.DAY,
-        1, viewers, False, True, False, False)
-    assert once_soon >= model.SUGGEST_AT
-    assert fav_soon < model.SUGGEST_AT
-    assert fav_late >= model.SUGGEST_AT
-    assert fav_late < once_same
-    assert fav_soon < once_soon
-
-
-def test_never_watched_rating_order():
-    added_grace = model.NOW - 60 * model.DAY
-    added_mid = model.NOW - 160 * model.DAY
-    added_late = model.NOW - 560 * model.DAY
-    low = model._unlikelihood(True, 4.1, None, added_grace, 0, [], False, False, False, False)
-    mid = model._unlikelihood(True, 6.4, None, added_grace, 0, [], False, False, False, False)
-    high = model._unlikelihood(True, 8.4, None, added_grace, 0, [], False, False, False, False)
-    assert low >= model.SUGGEST_AT
-    assert mid < model.SUGGEST_AT
-    assert high < mid
-    mid_later = model._unlikelihood(True, 6.4, None, added_mid, 0, [], False, False, False, False)
-    high_mid = model._unlikelihood(True, 8.4, None, added_mid, 0, [], False, False, False, False)
-    assert mid_later >= model.SUGGEST_AT
-    assert high_mid < model.SUGGEST_AT
-    high_late = model._unlikelihood(True, 8.4, None, added_late, 0, [], False, False, False, False)
-    assert high_late >= model.SUGGEST_AT
-    entries = _entries()
-    assert entries["movie-103"]["status"] == "suggested"
-    assert entries["movie-107"]["never"] and entries["movie-107"]["status"] == "later"
-    assert entries["movie-112"]["never"] and entries["movie-112"]["status"] == "later"
-    assert entries["movie-103"]["unlikelihood"] > entries["movie-107"]["unlikelihood"]
-    assert entries["movie-107"]["unlikelihood"] > entries["movie-112"]["unlikelihood"]
-
-
-def test_active_show_past_seasons_can_be_suggested():
-    lantern = _entries()["show-301"]
-    assert lantern["status"] == "suggested"
-    roles = {s["number"]: s["role"] for s in lantern["seasons"]}
-    assert roles[1] == "past" and roles[2] == "current" and roles[3] == "future"
-    assert lantern["reclaim_bytes"] == lantern["seasons"][0]["bytes"]
-    why = " ".join(lantern["why"])
-    assert "Nora" in why
-    assert "1 season sit" not in why
-    assert "last watched never" not in lantern["summary"]
-
-
-def test_keep_ids_replace_fixture_list(env):
-    entries = model.build_library()["entries"]
-    target = 300 * model.GiB
-    default = model.plan(target, entries=entries)
-    replaced = model.plan(target, entries=entries, keep_ids=["show-302"])
-    assert "show-302" in default["picked"] or "show-302" in {
-        e["id"] for e in entries if e["status"] == "suggested"}
-    assert "show-302" not in replaced["picked"]
-    cleared = model.plan(target, entries=entries, keep_ids=[])
-    assert cleared["available_bytes"] >= default["available_bytes"]
-    client = _client(env)
-    body = client.get("/headroom/preview/api/plan?target_gb=300&keep=show-302").get_json()
-    assert "show-302" not in body["picked"]
-    empty = client.get("/headroom/preview/api/plan?target_gb=300&keep=").get_json()
-    assert empty["met"] is True
 
 
 def test_abandoned_requires_unfinished_show():
@@ -601,74 +667,26 @@ def test_abandoned_requires_unfinished_show():
     assert brass["_abandoned"] is True
 
 
-def test_never_show_summary_and_why_grammar():
-    moth = _entries()["show-307"]
-    assert moth["summary"] == "Never watched, rated 4.3"
-    assert "last watched never" not in moth["summary"]
-    text = " ".join(moth["why"])
-    assert "current place" not in text
-    assert "1 season sit" not in text
-    lantern = _entries()["show-301"]
-    nora = next(v for v in lantern["viewers"] if v["name"] == "Nora")
-    assert model.format_day(nora["last_watched_ts"]) in " ".join(lantern["why"])
+def test_keep_ids_replace_fixture_list(env):
+    entries = model.build_library()["entries"]
+    target = 300 * model.GiB
+    default = model.plan(target, entries=entries)
+    replaced = model.plan(target, entries=entries, keep_ids=["show-302"])
+    assert "show-302" in default["picked"]
+    assert "show-302" not in replaced["picked"]
+    cleared = model.plan(target, entries=entries, keep_ids=[])
+    assert cleared["available_bytes"] >= default["available_bytes"]
+    client = _client(env)
+    body = client.get("/headroom/preview/api/plan?target_gb=300&keep=show-302").get_json()
+    assert "show-302" not in body["picked"]
+    empty = client.get("/headroom/preview/api/plan?target_gb=300&keep=").get_json()
+    assert empty["met"] is True
+
+
+def test_notes_do_not_restate_the_index():
     for entry in model.build_library()["entries"]:
-        assert 2 <= len(entry["why"]) <= 4
-        joined = " ".join(entry["why"])
-        assert "1 season sit" not in joined
-        assert "season sit" not in joined or "seasons sit" in joined
-
-
-def test_favourite_show_uses_favourite_delay():
-    entries = _entries()
-    for show_id in ("show-303", "show-309"):
-        show = entries[show_id]
-        assert any(b["key"] == "favourite" for b in show["badges"])
-        assert show["status"] == "later"
-        assert show["unlikelihood"] < model.SUGGEST_AT
-    once_active = [entries["show-301"], entries["show-312"]]
-    assert all(show["status"] == "suggested" for show in once_active)
-    assert entries["show-301"]["_active"]
-    assert not any(b["key"] == "favourite" for b in entries["show-301"]["badges"])
-
-
-def test_movie_why_uses_singular_has():
-    why = " ".join(_entries()["movie-102"]["why"])
-    assert "Priya has played it" in why
-    assert "Priya have played it" not in why
-
-
-def test_default_cleanup_count_skips_held_season():
-    show = _entries()["show-305"]
-    held = next(s for s in show["seasons"] if s["id"] == "season-305-2")
-    assert held["default"] is False
-    defaults = [s for s in show["seasons"] if s["default"]]
-    assert len(defaults) == 2
-    why = " ".join(show["why"])
-    assert "2 past seasons" in why
-    assert "3 past seasons" not in why
-
-
-def test_current_season_line_names_the_viewer_who_keeps_it():
-    entries = _entries()
-    signal = " ".join(entries["show-306"]["why"])
-    assert "current and later seasons stay" not in signal
-    paper = " ".join(entries["show-303"]["why"])
-    assert "Theo last watched" in paper
-    assert "current and later seasons stay" in paper
-    assert "Nora last watched" not in paper
-
-
-def test_never_movie_why_does_not_say_sample_library():
-    why = " ".join(_entries()["movie-103"]["why"])
-    assert why.startswith("Nobody has played")
-    assert "sample library" not in why
-
-
-def test_show_summary_uses_default_season_watches():
-    show = _entries()["show-303"]
-    defaults = [s for s in show["seasons"] if s["default"] and s["last_watched_ts"]]
-    latest_default = max(s["last_watched_ts"] for s in defaults)
-    assert latest_default < show["last_watched_ts"]
-    assert model.format_ago(latest_default) in show["summary"]
-    if model.format_ago(show["last_watched_ts"]) != model.format_ago(latest_default):
-        assert model.format_ago(show["last_watched_ts"]) not in show["summary"]
+        assert len(entry["notes"]) <= 3
+        joined = " ".join(entry["notes"]).lower()
+        assert "month" not in joined
+        assert "gib" not in joined and " gb" not in joined
+        assert str(entry["index"]) not in joined if entry["index"] is not None else True

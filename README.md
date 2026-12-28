@@ -188,15 +188,18 @@ is read from Tautulli, Sonarr or Radarr, and nothing is deleted. Add
 The new design is intended to replace `/` once approved; the swap happens
 with the backend work.
 
-The preview ranks films and shows by space freed times how unlikely a rewatch
-is. Favourites are kept longer than titles watched once, and unwatched titles
-come up sooner when they are poorly rated. Nothing added in the last 60 days
-is suggested. For a show, the default action removes past seasons and keeps
-the season someone is watching and anything after it. A kept title stays out
-of the plan until it is unkept. `GET /preview/api/plan?target_gb=300` returns
-a suggested set for a space target, and `keep=` replaces the sample keep list.
-`GET /preview/api/history?range=90d` returns category history.
-Poster images come from `/preview/art/<id>` and are generated placeholders.
+The preview ranks films and shows by one index: the space the default action
+would free, times the months since anyone watched it, or since it was added if
+nobody has. A favourite counts half. A film is a favourite after a second play
+or a second viewer. A show is a favourite when two people watched it or an
+episode was replayed. Nothing else changes the index. Ratings do not affect it. Anything added in the last 90 days stays off the ranked
+list. For a show, the default action removes every season before the current
+one, and any season can still be ticked by hand. A kept title stays ranked
+and stays out of the plan until it is unkept. `GET /preview/api/plan?target_gb=300`
+walks that ranked list from the top until the space target is met, and
+`keep=` replaces the sample keep list. `GET /preview/api/history?range=90d`
+returns category history. Poster images come from `/preview/art/<id>` and
+are generated placeholders.
 
 ## Project layout
 
