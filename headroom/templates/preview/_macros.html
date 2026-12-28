@@ -61,7 +61,7 @@
 {%- endmacro %}
 
 {% macro how_far(progress) -%}
-{{ progress|replace('Reached ', 'up to ')|replace('Finished', 'finished') }}
+{{ progress|replace('Reached ', 'up to ') }}
 {%- endmacro %}
 
 {# Who, how far and when, newest first. #}
@@ -101,7 +101,7 @@
             <tr>
               <td>{{ h.ts|day }}</td>
               {% if item.kind != 'movie' %}<td>{{ h.episode or '–' }}</td>{% endif %}
-              <td>{% if h.complete %}Finished{% else %}{{ h.percent }}%{% endif %}</td>
+              <td>{{ h.label or ('Watched' if h.complete else 'Started') }}</td>
             </tr>
             {% endfor %}
           </tbody>
@@ -156,7 +156,7 @@ Not ranked: nothing before the current season
     <button type="button" class="item-main" aria-expanded="false" aria-controls="detail-{{ e.id }}">
       <span class="art">{{ poster(e.kind, e.poster_url) }}</span>
       <span class="item-text">
-        <span class="item-title">{{ e.title }} <span class="item-subtitle">{{ e.year }}</span></span>
+        <span class="item-title">{{ e.title }}{% if e.year %} <span class="item-subtitle">{{ e.year }}</span>{% endif %}</span>
         {{ watch_lines(e) }}
         <span class="watch-line added-line" data-tip="{% if e.added_note %}{{ e.added_note }} · {% endif %}{{ e.added_ts|day }}">Added {{ e.added_ts|ago }}</span>
       </span>
