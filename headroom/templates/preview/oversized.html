@@ -1,12 +1,40 @@
 {% extends "preview/base.html" %}
-{% from "preview/_macros.html" import icon, state_panel, skeleton_rows, watched_summary, viewer_list %}
+{% from "preview/_macros.html" import icon, state_panel, skeleton_rows, poster, viewer_list, open_in %}
 {% block title %}Oversized{% endblock %}
 
-{% macro big_row(item, largest) %}
-    {% set name = item.title ~ (', ' ~ item.subtitle if item.kind == 'season' else '') %}
+{% block content %}
+<header class="page-head">
+  <h1>Oversized</h1>
+  {% if state == 'ready' and oversized %}
+  <p class="lede"><span data-oversized-count>{{ summary.oversized_count }}</span> big files that get little use. Smaller versions would save about <strong data-oversized-bytes>{{ summary.oversized_bytes|size }}</strong>.</p>
+  {% else %}
+  <p class="lede">Big files that get little use.</p>
+  {% endif %}
+</header>
+
+{% if state == 'loading' %}
+  {{ skeleton_rows(5) }}
+{% elif state == 'error' %}
+  <section class="card">
+    {{ state_panel('error', 'Couldn’t compare sizes', 'Radarr and Sonarr didn’t respond. Nothing has been changed.',
+                   'Try again', url_for('preview.oversized')) }}
+  </section>
+{% elif not oversized %}
+  <section class="card">
+    {{ state_panel('empty', 'Nothing worth shrinking', 'No large file is sitting mostly unused.', glyph='check') }}
+  </section>
+{% else %}
+  {% set largest = oversized|map(attribute='bytes')|max %}
+  <div class="key" aria-hidden="true">
+    <span><i class="key-typical"></i>Typical size</span>
+    <span><i class="key-extra"></i>Above typical</span>
+  </div>
+  <h2 class="sr-only">Large versions</h2>
+  <ul class="group">
+    {% for item in oversized %}
     <li class="item big-item" data-id="{{ item.id }}" data-savings="{{ item.savings_bytes }}">
       <button type="button" class="item-main" aria-expanded="false" aria-controls="big-{{ item.id }}">
-        <span class="tile tile-{{ 'movies' if item.kind == 'movie' else 'tv' }}">{{ icon(item.kind) }}</span>
+        {{ poster('movie' if item.kind == 'movie' else 'show', item.poster_url) }}
         <span class="item-text">
           <span class="item-title">{{ item.title }} <span class="item-subtitle">{{ item.subtitle }}</span></span>
           <span class="item-meta"><span class="badge">{{ item.quality }}</span> Save about {{ item.savings_bytes|size }}</span>
@@ -22,70 +50,28 @@
         <span class="compare-text">Typical {{ item.typical_bytes|size }}</span>
       </div>
       <div class="item-detail" id="big-{{ item.id }}" hidden>
+        {% if item.summary %}<p class="why">{{ item.summary }}</p>{% endif %}
         <dl class="facts">
           <div><dt>Video</dt><dd>{{ item.resolution }} · {{ item.codec }}</dd></div>
           <div><dt>Bitrate</dt><dd>{{ '%.0f'|format(item.bitrate_mbps) }} Mbps</dd></div>
           <div><dt>Length</dt><dd>{% if item.runtime_min >= 60 %}{{ item.runtime_min // 60 }} h {% endif %}{{ item.runtime_min % 60 }} min{% if item.episodes %} · {{ item.episodes }} episodes{% endif %}</dd></div>
-          <div><dt>Last watched</dt><dd>{{ item.last_watched_ts|ago|capitalize }}</dd></div>
-          <div class="facts-wide"><dt>Possible saving</dt><dd>About {{ item.savings_bytes|size }}, from a version {{ '%.1f'|format(item.ratio) }}× the typical size</dd></div>
+          <div><dt>Compared with typical</dt><dd>{{ '%.1f'|format(item.ratio) }}× the size</dd></div>
         </dl>
         <h3>Who has watched</h3>
         {{ viewer_list(item) }}
         <div class="replace">
-          <button type="button" class="btn" disabled aria-describedby="soon-{{ item.id }}">Replace with smaller</button>
+          {{ open_in(item.links, item.title) }}
+          <button type="button" class="btn btn-small" disabled aria-describedby="soon-{{ item.id }}">Replace with smaller</button>
           <span class="soon" id="soon-{{ item.id }}">Coming soon</span>
         </div>
       </div>
     </li>
-{% endmacro %}
-
-{% block content %}
-<header class="page-head">
-  <h1>Oversized</h1>
-  {% if state == 'ready' and oversized %}
-  <p class="lede" data-oversized-lede><span data-oversized-count>{{ summary.oversized_count }}</span> items are far bigger than usual. Typical versions would save about <strong data-oversized-bytes>{{ summary.oversized_bytes|size }}</strong>.</p>
-  {% else %}
-  <p class="lede">Versions that take far more space than usual.</p>
-  {% endif %}
-</header>
-
-{% if state == 'loading' %}
-  {{ skeleton_rows(5) }}
-{% elif state == 'error' %}
-  <section class="card">
-    {{ state_panel('error', 'Couldn’t compare sizes', 'Radarr and Sonarr didn’t respond. Nothing has been changed.',
-                   'Try again', url_for('preview.oversized')) }}
-  </section>
-{% elif not oversized %}
-  <section class="card">
-    {{ state_panel('empty', 'Nothing unusually large', 'Every film and season is a sensible size for its length and resolution.', glyph='check') }}
-  </section>
-{% else %}
-  {% set largest = oversized|map(attribute='bytes')|max %}
-  <div class="key" aria-hidden="true">
-    <span><i class="key-typical"></i>Typical size</span>
-    <span><i class="key-extra"></i>Above typical</span>
-  </div>
-  {# Big savings lead; if there are none, everything is listed. #}
-  {% set over = oversized|selectattr('savings_bytes', 'ge', 10 * 1024 ** 3)|list %}
-  {% set small = oversized|selectattr('savings_bytes', 'lt', 10 * 1024 ** 3)|list if over else [] %}
-  {% set big = over or oversized %}
-  <h2 class="sr-only">Large versions</h2>
-  <ul class="group">
-    {% for item in big %}{{ big_row(item, largest) }}{% endfor %}
+    {% endfor %}
   </ul>
-  {% if small %}
-  <details class="smaller">
-    <summary>{{ icon('chevron', 'disclosure') }}<span><span data-small-count>{{ small|length }}</span> more, each less than 10 GB over</span></summary>
-    <ul class="group">
-      {% for item in small %}{{ big_row(item, largest) }}{% endfor %}
-    </ul>
-  </details>
-  {% endif %}
 
   <details class="explain explain-block">
-    <summary>How “typical” is estimated</summary>
-    <p>From the length of the film or season and a usual bitrate for its resolution. An item appears here when it is at least twice that size and at least 5 GB over. A large remux can be exactly what you want, so these are only suggestions.</p>
+    <summary>What appears here</summary>
+    <p>Files at least twice the usual size for their length and resolution, and at least 5 GB over, that have been watched once or never. Favourites are left alone. A large remux can be exactly what you want, so these are only suggestions.</p>
   </details>
 {% endif %}
 {% endblock %}

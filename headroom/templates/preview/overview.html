@@ -1,5 +1,5 @@
 {% extends "preview/base.html" %}
-{% from "preview/_macros.html" import icon, page_head, state_panel %}
+{% from "preview/_macros.html" import icon, page_head, state_panel, target_form %}
 {% block title %}Overview{% endblock %}
 
 {% block content %}
@@ -16,7 +16,6 @@
       <span data-free-text>{{ quota.free|size }} free</span>
     </div>
   </div>
-
   <div class="capacity-bar" role="img"
        aria-label="{{ quota.percent|round|int }}% used: {% for c in summary.categories %}{{ c.label }} {{ c.bytes|size }}{% if not loop.last %}, {% endif %}{% endfor %}">
     {% for c in summary.categories %}
@@ -24,86 +23,99 @@
     {% endfor %}
   </div>
 
-  <ul class="legend">
-    {% for c in summary.categories %}
-    <li><i class="swatch seg-{{ c.key }}" aria-hidden="true"></i>{{ c.label }} <span data-cat-bytes="{{ c.key }}">{{ c.bytes|size }}</span></li>
-    {% endfor %}
-  </ul>
+  {% if state == 'loading' %}
+  <div class="free-up" role="status">
+    <span class="sr-only">Checking what has been watched…</span>
+    <span class="sk sk-title w2" aria-hidden="true"></span>
+    <span class="sk sk-button" aria-hidden="true"></span>
+  </div>
+  {% elif state == 'error' %}
+  <div class="free-up">
+    {{ state_panel('error', 'Watch history is unavailable',
+                   'Headroom couldn’t reach Tautulli, so it can’t rank anything. Disk usage above is still up to date.',
+                   'Try again', url_for('preview.overview')) }}
+  </div>
+  {% elif not summary.suggested_count %}
+  <div class="free-up">
+    {{ state_panel('empty', 'Nothing to reclaim', 'Everything on disk is new, being watched, kept or still seeding.', glyph='check') }}
+  </div>
+  {% else %}
+  <div class="free-up">
+    <h3><span data-suggested-bytes>{{ summary.suggested_bytes|size }}</span> is unlikely to be watched again</h3>
+    <p>Say how much room you need. Headroom picks from <span data-suggested-count>{{ summary.suggested_count }}</span> suggestions, best first, until you have it. You review everything before anything is deleted.</p>
+    {{ target_form(url_for('preview.reclaim')) }}
+    <details class="explain">
+      <summary>How things are ranked</summary>
+      <p>Space freed, weighed against how likely a rewatch is. Favourites, anything added in the last 60 days, seasons someone is still working through and files that must keep seeding are held back. Each item explains its own ranking.</p>
+    </details>
+  </div>
+  {% endif %}
 </section>
 
-{% if state == 'loading' %}
-<section class="card hero" role="status">
-  <span class="sr-only">Checking what has been watched…</span>
-  <span class="sk sk-line w1" aria-hidden="true"></span>
-  <span class="sk sk-title" aria-hidden="true"></span>
-  <span class="sk sk-title w2" aria-hidden="true"></span>
-  <span class="sk sk-button" aria-hidden="true"></span>
-</section>
-{% elif state == 'error' %}
-<section class="card">
-  {{ state_panel('error', 'Watch history is unavailable',
-                 'Headroom couldn’t reach Tautulli, so it can’t tell what has been watched. Disk usage above is still up to date.',
-                 'Try again', url_for('preview.overview')) }}
-</section>
-{% elif not summary.reclaimable_count %}
-<section class="card">
-  {{ state_panel('empty', 'Nothing to reclaim', 'Everything on disk has been watched in the last ' ~ summary.stale_months ~ ' months, or is marked to keep.', glyph='check') }}
-</section>
-{% else %}
-<section class="card hero" aria-labelledby="hero-title" data-hero
-         data-total="{{ quota.total }}" data-used="{{ quota.used }}" data-months="{{ summary.stale_months }}">
-  <h2 id="hero-title"><span class="accent" data-hero-bytes>{{ summary.reclaimable_bytes|size }}</span> could be freed from things nobody has watched in {{ summary.stale_months }} months.</h2>
-  <p class="hero-sub">
-    <span data-hero-count>{{ summary.reclaimable_count }}</span> films and TV seasons.
-    Removing them all would take you from <span data-hero-from>{{ quota.percent|round|int }}</span>% to
-    <span data-hero-after>{{ ((quota.used - summary.reclaimable_bytes) / quota.total * 100)|round|int }}</span>% full.
-  </p>
-  <div class="hero-actions">
-    <a class="btn btn-primary btn-large" href="{{ url_for('preview.reclaim') }}">Review items</a>
+{% if state == 'ready' %}
+<section class="card" id="space" aria-labelledby="space-title">
+  <h2 id="space-title" class="card-title">Where it goes</h2>
+  <div class="space-grid" data-space>
+    <div class="sunburst" data-sunburst>
+      <svg viewBox="-100 -100 200 200" aria-hidden="true" focusable="false"></svg>
+      <button type="button" class="sunburst-center" data-up disabled></button>
+    </div>
+    <div class="space-side">
+      <nav class="crumbs" aria-label="Chart path" data-space-crumbs></nav>
+      <ol class="space-list" data-space-list></ol>
+    </div>
   </div>
-  <details class="explain">
-    <summary>How this is counted</summary>
-    <p>A film or season counts if nobody has played it for {{ summary.stale_months }} months, or if it was added more than {{ summary.stale_months }} months ago and never played. Watching part of a season counts. Later seasons of a series someone has started, seasons still airing and anything you keep are left out. Play history comes from Plex via Tautulli; sizes come from Radarr and Sonarr.</p>
-  </details>
+  <noscript><ul>{% for c in summary.categories %}<li>{{ c.label }}: {{ c.bytes|size }}</li>{% endfor %}</ul></noscript>
+  <script type="application/json" id="tree-data">{{ tree|tojson }}</script>
 </section>
 {% endif %}
 
-<section aria-labelledby="where-title">
-  <h2 id="where-title" class="group-title">Where it goes</h2>
-  <ul class="group">
-    {% for c in summary.categories %}
-    {% set href = url_for('preview.reclaim', type=c.key) if c.key in ('movies', 'tv')
-                  else url_for('preview.storage', _anchor='cleanup' if c.key == 'junk' else 'folders') %}
-    <li>
-      <a class="row" href="{{ href }}">
-        <span class="tile tile-{{ c.key }}">{{ icon({'movies': 'movie', 'tv': 'season', 'other': 'other', 'junk': 'junk'}[c.key]) }}</span>
-        <span class="row-text">
-          <span class="row-title">{{ c.label }}</span>
-          <span class="row-sub">
-            {%- if c.key == 'movies' %}<span data-cat-count="movies">{{ c.count }}</span> films
-            {%- elif c.key == 'tv' %}<span data-cat-count="tv">{{ c.count }}</span> seasons
-            {%- elif c.key == 'other' %}Downloads outside your libraries
-            {%- else %}Caches, logs, trash and leftovers{% endif -%}
-          </span>
-        </span>
-        <span class="row-value" data-cat-bytes="{{ c.key }}">{{ c.bytes|size }}</span>
-        {{ icon('chevron', 'row-chevron') }}
-      </a>
-    </li>
-    {% endfor %}
+<section class="card" id="usage" aria-labelledby="usage-title">
+  <div class="card-head">
+    <div>
+      <h2 id="usage-title" class="card-title">Over time</h2>
+      <p class="card-sub">
+        {% if quota.change_7d is not none %}{{ 'Up' if quota.change_7d >= 0 else 'Down' }} {{ quota.change_7d|abs|size }} this week{% endif %}
+      </p>
+    </div>
+    <fieldset class="segmented" data-range>
+      <legend class="sr-only">Time range</legend>
+      <label><input type="radio" name="range" value="7d"><span>Week</span></label>
+      <label><input type="radio" name="range" value="30d"><span>Month</span></label>
+      <label><input type="radio" name="range" value="90d" checked><span>3 months</span></label>
+      <label><input type="radio" name="range" value="1y"><span>Year</span></label>
+    </fieldset>
+  </div>
+  <div class="chart" data-chart data-src="{{ url_for('preview.api_history') }}"></div>
+  <ul class="chart-key">
+    <li><i class="swatch seg-movies" aria-hidden="true"></i>Movies</li>
+    <li><i class="swatch seg-tv" aria-hidden="true"></i>TV Shows</li>
+    <li><i class="swatch seg-other" aria-hidden="true"></i>Torrents &amp; other</li>
+    <li><i class="dash" aria-hidden="true"></i>Capacity</li>
   </ul>
+  <details class="explain">
+    <summary>Show as a table</summary>
+    <table class="chart-table" data-chart-table>
+      <thead><tr><th scope="col">Date</th><th scope="col">Movies</th><th scope="col">TV</th><th scope="col">Other</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </details>
 </section>
 
-{% if state == 'ready' and (summary.never_count or summary.oversized_count) %}
+{% if state == 'ready' %}
+<script type="application/json" id="entries-data">{{ entries|tojson }}</script>
+{% endif %}
+
+{% if state == 'ready' and (summary.never_count or summary.oversized_count or summary.held_count) %}
 <section aria-labelledby="more-title">
   <h2 id="more-title" class="group-title">Also worth a look</h2>
   <ul class="group">
     {% if summary.never_count %}
     <li>
-      <a class="row" href="{{ url_for('preview.reclaim', when='never') }}">
+      <a class="row" href="{{ url_for('preview.reclaim', view='never') }}">
         <span class="tile tile-plain">{{ icon('never') }}</span>
-        <span class="row-text"><span class="row-title">Never watched</span><span class="row-sub"><span data-never-count>{{ summary.never_count }}</span> items added over 6 months ago</span></span>
-        <span class="row-value" data-never-bytes>{{ summary.never_bytes|size }}</span>
+        <span class="row-text"><span class="row-title">Never watched</span><span class="row-sub">{{ summary.never_count }} suggestions nobody has played</span></span>
+        <span class="row-value">{{ summary.never_bytes|size }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
@@ -112,8 +124,18 @@
     <li>
       <a class="row" href="{{ url_for('preview.oversized') }}">
         <span class="tile tile-plain">{{ icon('oversized') }}</span>
-        <span class="row-text"><span class="row-title">Unusually large versions</span><span class="row-sub"><span data-oversized-count>{{ summary.oversized_count }}</span> items, possible saving</span></span>
-        <span class="row-value" data-oversized-bytes>{{ summary.oversized_bytes|size }}</span>
+        <span class="row-text"><span class="row-title">Unusually large versions</span><span class="row-sub">{{ summary.oversized_count }} worth shrinking</span></span>
+        <span class="row-value">{{ summary.oversized_bytes|size }}</span>
+        {{ icon('chevron', 'row-chevron') }}
+      </a>
+    </li>
+    {% endif %}
+    {% if summary.held_count %}
+    <li>
+      <a class="row" href="{{ url_for('preview.reclaim', show='held') }}">
+        <span class="tile tile-plain">{{ icon('lock') }}</span>
+        <span class="row-text"><span class="row-title">Waiting on seed time</span><span class="row-sub">{{ summary.held_count }} held back for private trackers</span></span>
+        <span class="row-value">{{ summary.held_bytes|size }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
@@ -121,16 +143,4 @@
   </ul>
 </section>
 {% endif %}
-
-<p class="footnote">
-  {% if quota.change_7d is not none %}{{ 'Up' if quota.change_7d >= 0 else 'Down' }} {{ quota.change_7d|abs|size }} this week. {% endif %}
-  <a href="{{ url_for('preview.storage', _anchor='usage') }}">See usage over time</a>
-</p>
-
-<script type="application/json" id="items-data">
-  {{ (items if state == 'ready' else [])|tojson }}
-</script>
-<script type="application/json" id="oversized-data">
-  {{ (oversized if state == 'ready' else [])|tojson }}
-</script>
 {% endblock %}

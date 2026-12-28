@@ -49,54 +49,13 @@
 </div>
 {% endmacro %}
 
-{# Season counts are episodes seen ("all", "3 of 8"); film counts are plays. #}
-{% macro watched_summary(item) -%}
-{%- if item.never -%}
-  <span class="meta-when never">Never watched</span>
-  <span class="meta-who">Added {{ item.added_ts|ago }}</span>
-{%- else -%}
-  <span class="meta-when">Watched {{ item.last_watched_ts|ago }}</span>
-  <span class="meta-who">
-    {%- for v in item.viewers[:2] -%}
-      {{ v.name }}
-      {%- if item.kind == 'movie' %} {{ v.plays }}×
-      {%- elif v.episodes and v.episodes >= item.episodes %} all {{ item.episodes }} eps
-      {%- else %} {{ v.episodes or v.plays }} of {{ item.episodes }} eps
-      {%- endif %}{% if not loop.last %}, {% endif %}
-    {%- endfor %}
-    {%- if item.viewers|length > 2 %} +{{ item.viewers|length - 2 }}{% endif -%}
-  </span>
-{%- endif -%}
+{# The icon sits underneath, so missing or broken art still reads as a film or show. #}
+{% macro poster(kind, url) -%}
+<span class="poster poster-{{ kind }}" aria-hidden="true">
+  {{ icon('movie' if kind == 'movie' else 'season') }}
+  {%- if url %}<img src="{{ url }}" alt="" loading="lazy" width="40" height="60">{% endif %}
+</span>
 {%- endmacro %}
-
-{% macro auto_summary(item) -%}
-{%- if item.auto_keep.reason == 'airing' -%}
-  <span class="meta-when auto">Still airing</span>
-  <span class="meta-who">{{ item.auto_keep.viewer }} watches this</span>
-{%- else -%}
-  <span class="meta-when auto">Next up for {{ item.auto_keep.viewer }}</span>
-  <span class="meta-who">Watched up to Season {{ item.auto_keep.season }}</span>
-{%- endif -%}
-{%- endmacro %}
-
-{% macro why(item, later_kept) %}
-{% set auto = item.auto_keep %}
-{% set most = item.viewers|map(attribute='episodes')|select('number')|max if item.kind == 'season' and item.viewers else None %}
-<p class="why">
-  <strong>{{ 'Why it’s kept' if auto or item.protected else 'Why it’s suggested' if item.stale_12 else 'Why it isn’t suggested' }}</strong>
-  <span data-why-text>
-  {%- if auto and auto.reason == 'airing' %}New episodes are still to come, and {{ auto.viewer }} watches this series.
-  {%- elif auto %}{{ auto.viewer }} has watched up to Season {{ auto.season }}, so later seasons are kept for next time.
-  {%- elif item.never and item.stale_12 %}Nobody has played it since it was added {{ item.added_ts|ago }}.
-  {%- elif item.never %}Nobody has played it yet, but it was only added {{ item.added_ts|ago }}.
-  {%- elif item.stale_12 %}The last play was {{ item.last_watched_ts|ago }}, past the 12-month limit.
-  {%- else %}It was watched {{ item.last_watched_ts|ago }}, within the last 12 months.
-  {%- endif %}
-  {%- if not auto and most and most < item.episodes %} A part-watched season counts as watched.{% endif %}
-  {%- if not auto and later_kept %} Only this season would be deleted; later seasons are kept.{% endif -%}
-  </span>
-</p>
-{% endmacro %}
 
 {% macro viewer_list(item) %}
 {% if item.viewers %}
@@ -104,15 +63,130 @@
   {% for v in item.viewers %}
   <li>
     <span class="avatar" style="--hue: {{ v.hue }}" aria-hidden="true">{{ v.initial }}</span>
-    <span class="viewer-name">{{ v.name }}</span>
+    <span class="viewer-name">{{ v.name }}{% if v.inactive %}<small>Not on Plex lately</small>{% endif %}</span>
     <span class="viewer-stat">
-      {% if item.kind == 'season' %}{{ v.episodes or v.plays }} of {{ item.episodes }} episodes{% else %}{{ v.plays }} {{ 'play' if v.plays == 1 else 'plays' }}{% endif %}
+      {%- if v.episodes is not none and v.episodes is defined %}{{ v.episodes }}{% if item.episodes %} of {{ item.episodes }}{% endif %} episodes
+      {%- else %}{{ v.plays }} {{ 'play' if v.plays == 1 else 'plays' }}{% endif -%}
     </span>
     <span class="viewer-when">{{ v.last_watched_ts|ago }}</span>
   </li>
   {% endfor %}
 </ul>
 {% else %}
-<p class="detail-note">No one in the household has played this.</p>
+<p class="card-sub">No one in the household has played this.</p>
 {% endif %}
+{% endmacro %}
+
+{% macro open_in(links, name) %}
+{% if links %}
+<details class="menu" data-menu>
+  <summary class="btn btn-small">Open in…<span class="sr-only"> ({{ name }})</span></summary>
+  <ul class="menu-panel">
+    {% for link in links %}
+    <li><a href="{{ link.url }}" target="_blank" rel="noopener noreferrer" data-ext>{{ link.label }}{{ icon('open') }}</a></li>
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}
+{% endmacro %}
+
+{% macro entry_row(e) %}
+<li class="item" data-id="{{ e.id }}">
+  <div class="item-row">
+    <label class="check">
+      <input type="checkbox" data-select>
+      <span class="sr-only">Select {{ e.title }}</span>
+    </label>
+    <button type="button" class="item-main" aria-expanded="false" aria-controls="detail-{{ e.id }}">
+      {{ poster(e.kind, e.poster_url) }}
+      <span class="item-text">
+        <span class="item-title">{{ e.title }} <span class="item-subtitle">{{ e.year }}</span></span>
+        <span class="item-meta">{{ e.summary }}</span>
+        <span class="chips">
+          {%- for b in e.badges[:3] %}
+          {%- set locked = b.key == 'seeding' and e.seeding and e.seeding.held %}
+          <span class="badge{% if b.key != 'seeding' or locked %} badge-{{ b.key }}{% endif %}">{% if locked %}{{ icon('lock') }}{% endif %}{{ b.label }}</span>
+          {%- endfor -%}
+        </span>
+      </span>
+      <span class="item-size"><span data-size>{{ e.reclaim_bytes|size }}</span><small data-size-note></small></span>
+    </button>
+    <button type="button" class="keep" data-keep aria-pressed="{{ 'true' if e.kept else 'false' }}" aria-label="Keep {{ e.title }}" title="Keep">
+      <span class="keep-off">{{ icon('shield') }}</span><span class="keep-on">{{ icon('shield-on') }}</span>
+    </button>
+  </div>
+  <div class="item-detail" id="detail-{{ e.id }}" hidden>
+    <h3 class="why-title">Why it ranks here</h3>
+    <p class="score-line">
+      {%- if e.status == 'held' %}Would free {{ e.bytes|size }}, but not until seeding ends.
+      {%- else %}
+      <span><b>{{ (e.reclaim_bytes or e.bytes)|size }}</b> {{ 'freed' if e.reclaim_bytes else 'on disk' }}</span>
+      <span aria-hidden="true">×</span><span class="sr-only">and</span>
+      <span>rewatch <b>{% if e.unlikelihood >= 0.8 %}very unlikely{% elif e.unlikelihood >= 0.5 %}unlikely{% elif e.unlikelihood >= 0.3 %}possible{% else %}likely{% endif %}</b></span>
+      {%- endif %}
+    </p>
+    <ul class="why">
+      {% for line in e.why %}<li>{{ line }}</li>{% endfor %}
+    </ul>
+
+    {% if e.kind == 'show' %}
+    <div class="show-actions">
+      <fieldset class="segmented" data-action>
+        <legend class="sr-only">What to delete from {{ e.title }}</legend>
+        <label><input type="radio" name="action-{{ e.id }}" value="past" checked><span>Past seasons</span></label>
+        <label><input type="radio" name="action-{{ e.id }}" value="choose"><span>Choose</span></label>
+        <label><input type="radio" name="action-{{ e.id }}" value="all"><span>Whole show</span></label>
+      </fieldset>
+      <p class="action-note" data-action-note aria-live="polite"></p>
+      <ul class="seasons">
+        {% for s in e.seasons %}
+        <li data-season="{{ s.id }}">
+          <label class="season">
+            <input type="checkbox" data-season-check disabled aria-label="Season {{ s.number }} of {{ e.title }}">
+            <span class="season-text">
+              <span class="season-name">Season {{ s.number }}
+                <span class="badge{% if s.role == 'current' %} badge-airing{% elif s.role == 'future' %} badge-new{% endif %}">{{ {'past': 'Past', 'current': 'Current', 'future': 'Upcoming'}[s.role] }}</span>
+                {% if s.seeding and s.seeding.held %}<span class="badge badge-seeding">{{ icon('lock') }}{{ s.seeding.days_left }} days left</span>{% endif %}
+              </span>
+              <span class="season-note">{{ s.note }}</span>
+            </span>
+            <span class="season-size">{{ s.bytes|size }}</span>
+          </label>
+        </li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+
+    {% if e.kind == 'movie' and e.seeding and e.seeding.held %}
+    <p class="detail-note">{{ icon('lock') }}<span>Held for seeding: {{ e.seeding.days_left }} more days on {{ e.seeding.tracker }}, which asks for {{ e.seeding.required_days }}. It can’t be deleted until then.</span></p>
+    {% endif %}
+
+    <h3>Who has watched</h3>
+    {{ viewer_list(e) }}
+    <dl class="facts">
+      <div><dt>Quality</dt><dd>{{ e.quality }}{% if e.codec %} · {{ e.codec }}{% endif %}</dd></div>
+      <div><dt>Rating</dt><dd>{{ '%.1f out of 10'|format(e.rating) if e.rating is not none else 'Not rated' }}</dd></div>
+      <div><dt>Added</dt><dd>{{ e.added_ts|day }}</dd></div>
+      <div><dt>{{ e.manager }}</dt><dd>{{ 'Monitored' if e.monitored else 'Not monitored' }}</dd></div>
+      <div class="facts-wide"><dt>Location</dt><dd class="path">{{ e.path }}</dd></div>
+    </dl>
+    {{ open_in(e.links, e.title) }}
+  </div>
+</li>
+{% endmacro %}
+
+{% macro target_form(action, value=300) %}
+<form class="target-form" data-target-form method="get" action="{{ action }}">
+  <label class="target-field">
+    <span>Free</span>
+    <input type="number" name="target" inputmode="numeric" min="1" max="100000" step="1" value="{{ value }}" required aria-label="Space to free, in GB">
+    <small>GB</small>
+  </label>
+  <button type="submit" class="btn btn-primary">Pick for me</button>
+  <span class="presets">
+    {% for n in [100, 300, 500] %}<button type="button" class="btn btn-small" data-preset="{{ n }}">{{ n }} GB</button>{% endfor %}
+  </span>
+</form>
+<p class="target-result" data-target-result role="status"></p>
 {% endmacro %}

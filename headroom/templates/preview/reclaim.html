@@ -1,15 +1,11 @@
 {% extends "preview/base.html" %}
-{% from "preview/_macros.html" import icon, page_head, state_panel, skeleton_rows, watched_summary, auto_summary, why, viewer_list %}
+{% from "preview/_macros.html" import icon, page_head, state_panel, skeleton_rows, entry_row, target_form %}
 {% block title %}Reclaim{% endblock %}
 
 {% block content %}
 <header class="page-head">
   <h1>Reclaim</h1>
-  {% if state == 'ready' and items %}
-  <p class="lede" aria-live="polite"><span data-result-summary>Things nobody has watched in a while.</span></p>
-  {% else %}
-  <p class="lede">Things nobody has watched in a while.</p>
-  {% endif %}
+  <p class="lede" aria-live="polite"><span data-result-summary>Ranked by space freed and how unlikely anyone is to watch it again.</span></p>
 </header>
 
 {% if state == 'loading' %}
@@ -20,32 +16,36 @@
                    'Tautulli didn’t respond, so Headroom can’t tell what has been watched. Nothing has been changed.',
                    'Try again', url_for('preview.reclaim')) }}
   </section>
-{% elif not items %}
+{% elif not entries %}
   <section class="card">
-    {{ state_panel('empty', 'Nothing to reclaim', 'Everything on disk has been watched recently. New suggestions appear here as things go unwatched.', glyph='check') }}
+    {{ state_panel('empty', 'Nothing to reclaim', 'Everything on disk is new, being watched or still seeding. Suggestions appear here as that changes.', glyph='check') }}
   </section>
 {% else %}
+  <section class="card target-card" aria-labelledby="target-title">
+    <h2 id="target-title">How much space do you need?</h2>
+    {{ target_form(url_for('preview.reclaim')) }}
+  </section>
+
   <form class="toolbar" data-filters aria-label="Filter and sort">
-    <fieldset class="segmented segmented-when">
-      <legend class="sr-only">Watch history</legend>
-      <label><input type="radio" name="when" value="6"><span>6+ months</span></label>
-      <label><input type="radio" name="when" value="12" checked><span>12+ months</span></label>
-      <label><input type="radio" name="when" value="never"><span>Never watched</span></label>
-      <label><input type="radio" name="when" value="all"><span>Everything</span></label>
+    <fieldset class="segmented">
+      <legend class="sr-only">Show</legend>
+      <label><input type="radio" name="view" value="suggested" checked><span>Suggested</span></label>
+      <label><input type="radio" name="view" value="never"><span>Never watched</span></label>
+      <label><input type="radio" name="view" value="all"><span>Everything</span></label>
     </fieldset>
     <div class="toolbar-row">
       <fieldset class="segmented">
         <legend class="sr-only">Type</legend>
         <label><input type="radio" name="type" value="all" checked><span>All</span></label>
-        <label><input type="radio" name="type" value="movies"><span>Films</span></label>
-        <label><input type="radio" name="type" value="tv"><span>TV</span></label>
+        <label><input type="radio" name="type" value="movie"><span>Films</span></label>
+        <label><input type="radio" name="type" value="show"><span>TV</span></label>
       </fieldset>
       <label class="sort">
         <span class="sr-only">Sort by</span>
         <select name="sort">
-          <option value="size">Largest first</option>
+          <option value="best">Best first</option>
+          <option value="size">Largest</option>
           <option value="idle">Longest unwatched</option>
-          <option value="added">Oldest on disk</option>
           <option value="title">Title</option>
         </select>
       </label>
@@ -59,75 +59,29 @@
     </label>
   </div>
 
-  {% set started = items|selectattr('auto_keep')|map(attribute='title')|list %}
-  <h2 class="sr-only">Suggestions</h2>
-  <ul class="group items" data-items data-used="{{ quota.used }}" data-total="{{ quota.total }}">
-    {% for item in items %}
-    {% set auto = item.auto_keep %}
-    {% set name = item.title ~ (', ' ~ item.subtitle if item.kind == 'season' else '') %}
-    <li class="item" data-id="{{ item.id }}" data-kind="{{ 'movies' if item.kind == 'movie' else 'tv' }}"
-        data-bytes="{{ item.bytes }}" data-title="{{ item.title }}" data-name="{{ name }}" data-subtitle="{{ item.subtitle }}"
-        data-never="{{ item.never|int }}" data-stale6="{{ item.stale_6|int }}" data-stale12="{{ item.stale_12|int }}"
-        data-last="{{ item.last_watched_ts or 0 }}" data-added="{{ item.added_ts }}"
-        data-protected="{{ item.protected|int }}" data-seeding="{{ item.seeding|int }}"
-        data-manager="{{ item.manager }}" data-auto="{{ auto.reason if auto else '' }}">
-      <div class="item-row">
-        <label class="check">
-          <input type="checkbox" data-select>
-          <span class="sr-only">Select {{ name }}</span>
-        </label>
-        <button type="button" class="item-main" aria-expanded="false" aria-controls="detail-{{ item.id }}">
-          <span class="tile tile-{{ 'movies' if item.kind == 'movie' else 'tv' }}">{{ icon(item.kind) }}</span>
-          <span class="item-text">
-            <span class="item-title">{{ item.title }} <span class="item-subtitle">{{ item.subtitle }}</span></span>
-            <span class="item-meta">{% if auto %}{{ auto_summary(item) }}{% else %}{{ watched_summary(item) }}{% endif %}</span>
-          </span>
-          <span class="item-size">{{ item.bytes|size }}</span>
-        </button>
-        {% if auto %}
-        <span class="keep keep-auto" title="Kept automatically">{{ icon('shield-on') }}<span class="sr-only">Kept automatically</span></span>
-        {% else %}
-        <button type="button" class="keep" data-keep aria-pressed="{{ 'true' if item.protected else 'false' }}"
-                aria-label="Keep {{ name }}" title="Keep">
-          <span class="keep-off">{{ icon('shield') }}</span><span class="keep-on">{{ icon('shield-on') }}</span>
-        </button>
-        {% endif %}
-      </div>
-      <div class="item-detail" id="detail-{{ item.id }}" hidden>
-        {{ why(item, item.title in started) }}
-        <h3>Who has watched</h3>
-        {{ viewer_list(item) }}
-        <dl class="facts">
-          <div><dt>Quality</dt><dd>{{ item.quality }} · {{ item.codec }}</dd></div>
-          {% if item.episodes %}<div><dt>Episodes</dt><dd>{{ item.episodes }} on disk</dd></div>{% endif %}
-          <div><dt>Added</dt><dd>{{ item.added_ts|day }}</dd></div>
-          <div><dt>{{ item.manager }}</dt><dd>{{ 'Monitored' if item.monitored else 'Not monitored' }}</dd></div>
-          <div class="facts-wide"><dt>Location</dt><dd class="path">{{ item.path }}</dd></div>
-        </dl>
-        {% if item.seeding %}
-        <p class="detail-note">{{ icon('alert') }} Also seeding in Transmission. The space is only freed once the torrent is removed too.</p>
-        {% endif %}
-      </div>
-    </li>
-    {% endfor %}
-  </ul>
+  <h2 class="sr-only">Ranked list</h2>
+  <ol class="group items" data-items data-used="{{ quota.used }}" data-total="{{ quota.total }}" data-now="{{ now }}"
+      data-plan="{{ url_for('preview.api_plan') }}">
+    {% for e in entries %}{{ entry_row(e) }}{% endfor %}
+  </ol>
 
   <div class="card filter-empty" data-filter-empty hidden>
-    {{ state_panel('empty', 'No matches', 'Nothing fits these filters. Try a shorter time or a different type.', glyph='check') }}
+    {{ state_panel('empty', 'No matches', 'Nothing fits these filters. Try Everything, or a different type.', glyph='check') }}
   </div>
 
-  <details class="kept" data-kept hidden>
-    <summary>{{ icon('chevron', 'disclosure') }}Kept <span class="count" data-kept-count></span></summary>
-    <p class="kept-note">Never suggested for removal. Headroom remembers what you keep; Sonarr and Radarr aren’t changed.</p>
-    <div data-kept-group="you">
-      <h2 class="kept-title">Kept by you</h2>
-      <ul class="group items" data-kept-list></ul>
-    </div>
-    <div data-kept-group="auto">
-      <h2 class="kept-title">Kept automatically</h2>
-      <ul class="group items" data-auto-list></ul>
-    </div>
+  <details class="fold" data-fold="held" hidden>
+    <summary>{{ icon('chevron', 'disclosure') }}Waiting on seed time <span class="count" data-fold-count></span></summary>
+    <p class="fold-note">Private trackers ask you to seed for a minimum time. These can’t be deleted until that has passed.</p>
+    <ol class="group items" data-held-list></ol>
   </details>
+
+  <details class="fold" data-fold="kept" hidden>
+    <summary>{{ icon('chevron', 'disclosure') }}Kept by you <span class="count" data-fold-count></span></summary>
+    <p class="fold-note">Never suggested. Headroom remembers what you keep; Sonarr and Radarr aren’t changed.</p>
+    <ol class="group items" data-kept-list></ol>
+  </details>
+
+  <script type="application/json" id="entries-data">{{ entries|tojson }}</script>
 {% endif %}
 {% endblock %}
 
@@ -142,29 +96,29 @@
   <div class="sheet-inner" data-step="review" data-label="sheet-title">
     <header class="sheet-head">
       <h2 id="sheet-title" data-sheet-title>Review removal</h2>
-      <button type="button" class="icon-btn" data-sheet-close aria-label="Close">{{ icon('close') }}</button>
+      <button type="button" class="icon-btn" data-sheet-close aria-label="Cancel">{{ icon('close') }}</button>
     </header>
     <div class="sheet-scroll">
       <p class="sheet-total"><span class="figure" data-sheet-bytes></span> will be freed</p>
       <p class="sheet-after" data-sheet-after></p>
       <ul class="sheet-list" data-sheet-list></ul>
       <ul class="notes">
-        <li data-sheet-seeding>{{ icon('reclaim') }}<span></span></li>
+        <li>{{ icon('reclaim') }}<span data-sheet-seeding></span></li>
         <li>{{ icon('shield') }}<span data-sheet-monitor></span></li>
         <li data-sheet-recent hidden>{{ icon('alert') }}<span></span></li>
       </ul>
     </div>
     <footer class="sheet-actions">
-      <button type="button" class="btn" data-sheet-close>Cancel</button>
       <button type="button" class="btn btn-primary" data-continue>Continue</button>
     </footer>
   </div>
 
-  <div class="sheet-inner sheet-center" data-step="confirm" data-label="confirm-title" hidden>
+  <div class="sheet-inner sheet-alert" data-step="confirm" data-label="confirm-title" hidden>
     <div class="sheet-scroll">
       <span class="glyph glyph-danger">{{ icon('reclaim') }}</span>
       <h2 id="confirm-title" data-confirm-title></h2>
       <p data-confirm-text></p>
+      <p class="warn-line" data-confirm-warn></p>
       <ul class="confirm-names" data-confirm-names></ul>
     </div>
     <p class="sheet-error" role="alert" data-sheet-error hidden>{{ icon('alert') }}<span>Couldn’t reach <span data-sheet-error-manager>Radarr</span>, so nothing was deleted. Check that it’s running, then try again.</span></p>
@@ -174,7 +128,7 @@
     </footer>
   </div>
 
-  <div class="sheet-inner sheet-center" data-step="done" data-label="done-title" hidden>
+  <div class="sheet-inner sheet-alert" data-step="done" data-label="done-title" hidden>
     <div class="sheet-scroll">
       <span class="glyph glyph-done">{{ icon('check') }}</span>
       <h2 id="done-title" tabindex="-1"><span data-done-bytes></span> freed</h2>

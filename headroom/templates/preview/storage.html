@@ -30,32 +30,12 @@
   <p class="lede">What’s on disk, folder by folder. Headroom only reports here; it never deletes these.</p>
 </header>
 
-<section class="card" id="usage" aria-labelledby="usage-title">
-  <div class="card-head">
-    <div>
-      <h2 id="usage-title">{{ quota.used|size }} used</h2>
-      <p class="card-sub">
-        {% if quota.change_24h is not none %}{{ '+' if quota.change_24h >= 0 else '−' }}{{ quota.change_24h|abs|size }} today{% endif %}
-        {% if quota.change_7d is not none %} · {{ '+' if quota.change_7d >= 0 else '−' }}{{ quota.change_7d|abs|size }} this week{% endif %}
-      </p>
-    </div>
-    <fieldset class="segmented" data-range>
-      <legend class="sr-only">Time range</legend>
-      <label><input type="radio" name="range" value="24h"><span>24h</span></label>
-      <label><input type="radio" name="range" value="7d"><span>7d</span></label>
-      <label><input type="radio" name="range" value="30d" checked><span>30d</span></label>
-      <label><input type="radio" name="range" value="1y"><span>1y</span></label>
-    </fieldset>
-  </div>
-  <div class="chart" data-chart data-src="{{ url_for('preview.api_history') }}"></div>
-</section>
-
 {% if state == 'loading' %}
   <h2 class="group-title">Largest folders</h2>
   {{ skeleton_rows(5) }}
 {% elif state == 'error' %}
   <section class="card">
-    {{ state_panel('error', 'The last scan failed', 'The directory scan timed out. The usage history above is unaffected.',
+    {{ state_panel('error', 'The last scan failed', 'The directory scan timed out. Nothing has been changed.',
                    'Try again', url_for('preview.storage')) }}
   </section>
 {% elif state == 'empty' %}
