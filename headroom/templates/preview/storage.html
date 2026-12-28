@@ -1,11 +1,11 @@
 {% extends "preview/base.html" %}
-{% from "preview/_macros.html" import icon, state_panel, skeleton_rows %}
+{% from "preview/_macros.html" import icon, info, state_panel, skeleton_rows %}
 {% block title %}Files{% endblock %}
 
-{% macro disclosure_head(title, sub, total) %}
+{% macro disclosure_head(title, total) %}
 <summary>
   {{ icon('chevron', 'disclosure') }}
-  <span class="row-text"><span class="row-title">{{ title }}</span><span class="row-sub">{{ sub }}</span></span>
+  <span class="row-text"><span class="row-title">{{ title }}</span></span>
   {% if total %}<span class="row-value">{{ total }}</span>{% endif %}
 </summary>
 {% endmacro %}
@@ -27,7 +27,7 @@
 {% block content %}
 <header class="page-head">
   <h1>Files</h1>
-  <p class="lede">What’s on disk, folder by folder. Headroom only reports here; it never deletes these.</p>
+  <p class="lede">What’s on disk. {{ info('Headroom only reports here; it never deletes these.', 'About this page') }}</p>
 </header>
 
 {% if state == 'loading' %}
@@ -44,15 +44,11 @@
   </section>
 {% else %}
   <section id="folders" aria-labelledby="folders-title">
-    <h2 id="folders-title" class="group-title">Largest folders</h2>
+    <h2 id="folders-title" class="group-title">Largest folders {{ info('Sonarr and Radarr hard-link files from your downloads into your libraries. Those files only free space once every copy is gone, so “frees” shows what deleting a folder would actually give back.', 'Why some folders free less than their size') }}</h2>
     <div class="group folders" data-folders data-src="{{ url_for('preview.api_directories') }}">
       <nav class="crumbs" aria-label="Folder path" data-crumbs hidden></nav>
       <ol class="dirs" data-dirs><li class="dirs-empty">Loading folders…</li></ol>
     </div>
-    <details class="explain explain-block">
-      <summary>Why some folders free less than their size</summary>
-      <p>Sonarr and Radarr hard-link files from your downloads into your libraries. Those files only free space once every copy is gone, so “frees” shows what deleting a folder would actually give back.</p>
-    </details>
   </section>
 
   {% set L = report.leftovers %}
@@ -60,7 +56,7 @@
     <h2 id="cleanup-title" class="group-title">Clean up</h2>
     <div class="group disclosures">
       <details class="disclose">
-        {{ disclosure_head('Leftover downloads', 'Files no torrent uses any more',
+        {{ disclosure_head('Leftover downloads',
                            L['items']|sum(attribute='freeable')|size if L['items'] else None) }}
         <div class="disclose-body">
           {% if not L.enabled %}
@@ -81,7 +77,7 @@
       </details>
 
       <details class="disclose">
-        {{ disclosure_head('Caches, logs and trash', 'Folders that apps rebuild on their own',
+        {{ disclosure_head('Caches, logs and trash',
                            report.junk|sum(attribute='freeable')|size if report.junk else None) }}
         <div class="disclose-body">
           {% if report.junk %}
@@ -94,7 +90,7 @@
       </details>
 
       <details class="disclose">
-        {{ disclosure_head('Largest files', 'The biggest single files', None) }}
+        {{ disclosure_head('Largest files', None) }}
         <div class="disclose-body">
           {% if report.files %}
           <ol class="paths">
@@ -105,7 +101,7 @@
       </details>
 
       <details class="disclose">
-        {{ disclosure_head('Likely duplicates', 'Separate files with matching content',
+        {{ disclosure_head('Likely duplicates',
                            ('up to ' ~ (report.duplicates|sum(attribute='saving')|size)) if report.duplicates else None) }}
         <div class="disclose-body">
           {% if report.duplicates %}

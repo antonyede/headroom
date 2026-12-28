@@ -1,11 +1,11 @@
 {% extends "preview/base.html" %}
-{% from "preview/_macros.html" import icon, page_head, state_panel, skeleton_rows, entry_row, target_form %}
+{% from "preview/_macros.html" import icon, info, page_head, state_panel, skeleton_rows, entry_row, target_form %}
 {% block title %}Reclaim{% endblock %}
 
 {% block content %}
 <header class="page-head">
   <h1>Reclaim</h1>
-  <p class="lede" aria-live="polite"><span data-result-summary>Ranked by space freed and how unlikely anyone is to watch it again.</span></p>
+  <p class="lede">Biggest and stalest first. {{ info('Index = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.', 'How the list is ranked') }}</p>
 </header>
 
 {% if state == 'loading' %}
@@ -18,44 +18,28 @@
   </section>
 {% elif not entries %}
   <section class="card">
-    {{ state_panel('empty', 'Nothing to reclaim', 'Everything on disk is new, being watched or still seeding. Suggestions appear here as that changes.', glyph='check') }}
+    {{ state_panel('empty', 'Nothing to reclaim', 'Everything on disk is new, current or kept. Items appear here as that changes.', glyph='check') }}
   </section>
 {% else %}
   <section class="card target-card" aria-labelledby="target-title">
-    <h2 id="target-title">How much space do you need?</h2>
-    {{ target_form(url_for('preview.reclaim')) }}
+    <h2 id="target-title">Make room</h2>
+    {{ target_form(url_for('preview.reclaim'), 'Select') }}
   </section>
 
-  <form class="toolbar" data-filters aria-label="Filter and sort">
+  <form class="toolbar" data-filters aria-label="Filter">
     <fieldset class="segmented">
-      <legend class="sr-only">Show</legend>
-      <label><input type="radio" name="view" value="suggested" checked><span>Suggested</span></label>
-      <label><input type="radio" name="view" value="never"><span>Never watched</span></label>
-      <label><input type="radio" name="view" value="all"><span>Everything</span></label>
+      <legend class="sr-only">Type</legend>
+      <label><input type="radio" name="type" value="all" checked><span>All</span></label>
+      <label><input type="radio" name="type" value="movie"><span>Films</span></label>
+      <label><input type="radio" name="type" value="show"><span>TV</span></label>
     </fieldset>
-    <div class="toolbar-row">
-      <fieldset class="segmented">
-        <legend class="sr-only">Type</legend>
-        <label><input type="radio" name="type" value="all" checked><span>All</span></label>
-        <label><input type="radio" name="type" value="movie"><span>Films</span></label>
-        <label><input type="radio" name="type" value="show"><span>TV</span></label>
-      </fieldset>
-      <label class="sort">
-        <span class="sr-only">Sort by</span>
-        <select name="sort">
-          <option value="best">Best first</option>
-          <option value="size">Largest</option>
-          <option value="idle">Longest unwatched</option>
-          <option value="title">Title</option>
-        </select>
-      </label>
-    </div>
+    <label class="toggle"><input type="checkbox" name="never"><span>Never watched</span></label>
   </form>
 
   <div class="list-head">
     <label class="check">
       <input type="checkbox" data-select-all>
-      <span>Select all</span>
+      <span>Select shown</span>
     </label>
   </div>
 
@@ -65,19 +49,21 @@
     {% for e in entries %}{{ entry_row(e) }}{% endfor %}
   </ol>
 
+  <button type="button" class="btn show-more" data-more hidden>Show more</button>
+
   <div class="card filter-empty" data-filter-empty hidden>
-    {{ state_panel('empty', 'No matches', 'Nothing fits these filters. Try Everything, or a different type.', glyph='check') }}
+    {{ state_panel('empty', 'No matches', 'Nothing fits these filters.', glyph='check') }}
   </div>
 
-  <details class="fold" data-fold="held" hidden>
-    <summary>{{ icon('chevron', 'disclosure') }}Waiting on seed time <span class="count" data-fold-count></span></summary>
-    <p class="fold-note">Private trackers ask you to seed for a minimum time. These can’t be deleted until that has passed.</p>
-    <ol class="group items" data-held-list></ol>
+  <details class="fold" data-fold="unranked" hidden>
+    <summary>{{ icon('chevron', 'disclosure') }}Not ranked <span class="count" data-fold-count></span></summary>
+    <p class="fold-note">Added in the last 90 days, or only the current season is left. You can still pick them by hand.</p>
+    <ol class="group items" data-unranked-list></ol>
   </details>
 
   <details class="fold" data-fold="kept" hidden>
     <summary>{{ icon('chevron', 'disclosure') }}Kept by you <span class="count" data-fold-count></span></summary>
-    <p class="fold-note">Never suggested. Headroom remembers what you keep; Sonarr and Radarr aren’t changed.</p>
+    <p class="fold-note">Left off the list. Headroom remembers what you keep; Sonarr and Radarr aren’t changed.</p>
     <ol class="group items" data-kept-list></ol>
   </details>
 
@@ -103,8 +89,8 @@
       <p class="sheet-after" data-sheet-after></p>
       <ul class="sheet-list" data-sheet-list></ul>
       <ul class="notes">
-        <li>{{ icon('reclaim') }}<span data-sheet-seeding></span></li>
-        <li>{{ icon('shield') }}<span data-sheet-monitor></span></li>
+        <li>{{ icon('reclaim') }}<span data-sheet-torrents></span></li>
+        <li>{{ icon('shield') }}<span><span data-sheet-monitor></span> <button type="button" class="tip-btn info" data-sheet-monitor-tip data-tip="" aria-label="What unmonitoring means">{{ icon('info') }}</button></span></li>
         <li data-sheet-recent hidden>{{ icon('alert') }}<span></span></li>
       </ul>
     </div>

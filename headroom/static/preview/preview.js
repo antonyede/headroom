@@ -3,7 +3,8 @@
 (function () {
   "use strict";
 
-  var STORE_KEY = "headroom.preview.v3";
+  var STORE_KEY = "headroom.preview.v4";
+  var PAGE_SIZE = 20;
   var GiB = Math.pow(1024, 3);
   var page = document.body.getAttribute("data-page");
   var params = new URLSearchParams(location.search);
@@ -81,6 +82,157 @@
     }, 0);
   }
 
+  /* ---------- tooltips ---------- */
+
+  var tipCount = 0;
+
+  // The bubble is only visual. Screen readers get the same text as each trigger's description.
+  function setTip(node, text) {
+    node.setAttribute("data-tip", text);
+    if (!node.matches("a, button, summary, input, [tabindex]")) return;
+    var id = node.getAttribute("aria-describedby");
+    var desc = id && document.getElementById(id);
+    if (!desc) {
+      var host = node.closest("dialog") || document.body;
+      var store = $(":scope > [data-tip-text]", host);
+      if (!store) {
+        store = el("div");
+        store.setAttribute("data-tip-text", "");
+        store.hidden = true;
+        host.appendChild(store);
+      }
+      desc = el("span");
+      desc.id = "tip-" + (++tipCount);
+      store.appendChild(desc);
+      node.setAttribute("aria-describedby", desc.id);
+    }
+    desc.textContent = text;
+  }
+
+  var hideTip = function () {};
+
+  function initTips() {
+    var bubble = el("div", "bubble");
+    bubble.setAttribute("aria-hidden", "true");
+    bubble.hidden = true;
+    var layered = typeof bubble.showPopover === "function";
+    if (layered) bubble.setAttribute("popover", "manual");
+
+    var current = null, pinned = false, held = false, showTimer, hideTimer, holdTimer, start;
+
+    function place() {
+      var r = current.getBoundingClientRect();
+      var w = bubble.offsetWidth, h = bubble.offsetHeight;
+      var x = Math.max(8, Math.min(r.left + r.width / 2 - w / 2, document.documentElement.clientWidth - w - 8));
+      var y = r.top - h - 8;
+      if (y < 8) y = Math.min(r.bottom + 8, window.innerHeight - h - 8);
+      bubble.style.left = x + "px";
+      bubble.style.top = y + "px";
+    }
+    function show(trigger) {
+      clearTimeout(hideTimer);
+      var text = trigger.getAttribute("data-tip");
+      if (!text) return;
+      hide();
+      current = trigger;
+      // Anything outside an open modal dialog is inert, so the bubble moves in with its trigger.
+      var host = trigger.closest("dialog") || document.body;
+      if (bubble.parentNode !== host) host.appendChild(bubble);
+      bubble.textContent = text;
+      bubble.hidden = false;
+      if (layered) bubble.showPopover();
+      place();
+    }
+    function hide() {
+      clearTimeout(showTimer);
+      if (!current) return;
+      current = null;
+      pinned = false;
+      if (layered && bubble.matches(":popover-open")) bubble.hidePopover();
+      bubble.hidden = true;
+    }
+    hideTip = hide;
+
+    function trigger(node) { return node && node.closest ? node.closest("[data-tip]") : null; }
+    function hasOwnAction(node) { return node.matches("a, button:not(.tip-btn)"); }
+
+    document.addEventListener("pointerover", function (ev) {
+      if (ev.pointerType !== "mouse") return;
+      if (bubble.contains(ev.target)) { clearTimeout(hideTimer); return; }
+      var t = trigger(ev.target);
+      if (!t) return;
+      clearTimeout(hideTimer);
+      if (t === current) return;
+      clearTimeout(showTimer);
+      showTimer = setTimeout(function () { show(t); }, 150);
+    });
+    document.addEventListener("pointerout", function (ev) {
+      if (ev.pointerType !== "mouse") return;
+      var from = bubble.contains(ev.target) ? bubble : trigger(ev.target);
+      var to = ev.relatedTarget;
+      if (!from || (to && (from.contains(to) || bubble.contains(to) || (current && current.contains(to))))) return;
+      clearTimeout(showTimer);
+      if (!pinned) hideTimer = setTimeout(hide, 180);
+    });
+    document.addEventListener("focusin", function (ev) {
+      var t = trigger(ev.target);
+      if (t && ev.target.matches(":focus-visible")) show(t);
+    });
+    document.addEventListener("focusout", function (ev) {
+      if (current && current === trigger(ev.target) && !pinned) hide();
+    });
+
+    // Touch: a tap opens the bubble, except on controls that do something else, which use a long press.
+    document.addEventListener("pointerdown", function (ev) {
+      var t = trigger(ev.target);
+      held = false;
+      if (current && t !== current && !bubble.contains(ev.target)) hide();
+      if (ev.pointerType !== "mouse" && t && hasOwnAction(t)) {
+        start = { x: ev.clientX, y: ev.clientY };
+        holdTimer = setTimeout(function () { held = true; show(t); pinned = true; }, 450);
+      }
+    });
+    ["pointerup", "pointercancel"].forEach(function (name) {
+      document.addEventListener(name, function () { clearTimeout(holdTimer); });
+    });
+    document.addEventListener("pointermove", function (ev) {
+      if (start && Math.abs(ev.clientX - start.x) + Math.abs(ev.clientY - start.y) > 10) clearTimeout(holdTimer);
+    });
+    document.addEventListener("contextmenu", function (ev) {
+      if (held && trigger(ev.target)) ev.preventDefault();
+    });
+    document.addEventListener("click", function (ev) {
+      if (held) {
+        held = false;
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
+      var t = trigger(ev.target);
+      if (!t || hasOwnAction(t)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (current === t && pinned) { hide(); return; }
+      if (current !== t) show(t);
+      pinned = true;
+    }, true);
+    window.addEventListener("keydown", function (ev) {
+      if (ev.key !== "Escape" || !current) return;
+      hide();
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+    }, true);
+    function follow() {
+      if (!current) return;
+      var r = current.getBoundingClientRect();
+      if (r.bottom < 0 || r.top > window.innerHeight) hide(); else place();
+    }
+    document.addEventListener("scroll", follow, { capture: true, passive: true });
+    window.addEventListener("resize", follow);
+
+    $$("[data-tip]").forEach(function (node) { setTip(node, node.getAttribute("data-tip")); });
+  }
+
   /* ---------- shell ---------- */
 
   var toast = $("[data-toast]"), toastTimer;
@@ -92,6 +244,7 @@
   }
 
   function initShell() {
+    initTips();
     var title = $(".page-head h1"), bar = $("[data-topbar]");
     if (title && bar && "IntersectionObserver" in window) {
       bar.textContent = title.textContent;
@@ -143,13 +296,38 @@
       if (preset) {
         var form = preset.closest("form");
         form.elements.target.value = preset.getAttribute("data-preset");
-        form.requestSubmit();
+        if (page === "reclaim") form.requestSubmit();
+        else form.elements.target.dispatchEvent(new Event("input", { bubbles: true }));
         return;
       }
       if (ev.target.closest("[data-reset-preview]")) {
         try { localStorage.removeItem(STORE_KEY); } catch (e) { /* nothing stored */ }
         location.href = location.pathname;
       }
+    });
+  }
+
+  /* ---------- what an entry can delete ---------- */
+
+  function seasonsLeft(e) { return e.seasons.filter(function (s) { return !store.removed[s.id]; }); }
+  function gone(e) { return e.kind === "movie" ? !!store.removed[e.id] : !seasonsLeft(e).length; }
+  function defaultSeasons(e) { return seasonsLeft(e).filter(function (s) { return s["default"]; }); }
+  function isRanked(e) {
+    return e.status === "ranked" && !gone(e) && (e.kind === "movie" || !!defaultSeasons(e).length);
+  }
+  // The server ranks the untouched library, so tell it what has been kept or deleted here.
+  function planUrl(base, gb, entries) {
+    var ids = function (test) {
+      return encodeURIComponent(entries.filter(test).map(function (e) { return e.id; }).join(","));
+    };
+    return base + "?target_gb=" + encodeURIComponent(gb) + "&keep=" + ids(isKept) + "&exclude=" + ids(function (e) {
+      return gone(e) || (e.kind === "show" && seasonsLeft(e).length < e.seasons.length);
+    });
+  }
+  function fetchJson(url) {
+    return fetch(url, { credentials: "same-origin" }).then(function (res) {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.json();
     });
   }
 
@@ -160,159 +338,130 @@
     if (!list) return;
 
     var entries = readJson("entries-data", []);
-    var heldList = $("[data-held-list]"), keptList = $("[data-kept-list]");
+    var lists = { "": list, unranked: $("[data-unranked-list]"), kept: $("[data-kept-list]") };
     var filters = $("[data-filters]"), dock = $("[data-dock]"), sheet = $("[data-sheet]");
     var targetForm = $("[data-target-form]"), targetResult = $("[data-target-result]");
-    var selectAll = $("[data-select-all]");
+    var selectAll = $("[data-select-all]"), more = $("[data-more]");
     var failNext = params.get("fail") === "1";
     var now = +list.getAttribute("data-now");
     var total = +list.getAttribute("data-total");
     var used = +list.getAttribute("data-used") - removedBytes();
-    var selected = {}, modes = {}, chosen = {}, visible = [], busy = false, shownAt = 0;
+    var selected = {}, chosen = {}, preset = {}, visible = [], limit = PAGE_SIZE, busy = false, shownAt = 0;
 
-    var rows = entries.map(function (e, rank) {
+    var rows = entries.map(function (e, order) {
       var li = $('.item[data-id="' + e.id + '"]');
       $$("[data-season]", li).forEach(function (s) { if (store.removed[s.getAttribute("data-season")]) s.remove(); });
-      return { e: e, id: e.id, li: li, rank: rank, check: $("[data-select]", li), keep: $("[data-keep]", li) };
+      var score = $("[data-score]", li);
+      return { e: e, id: e.id, li: li, order: order, check: $("[data-select]", li), keep: $("[data-keep]", li),
+        score: score, tip: score.getAttribute("data-tip") };
     });
     var byId = {};
     rows.forEach(function (r) { byId[r.id] = r; });
 
-    /* what an entry would delete */
-
-    function held(x) { return !!(x.seeding && x.seeding.held); }
-    function seasonsLeft(e) { return e.seasons.filter(function (s) { return !store.removed[s.id]; }); }
-    function gone(e) { return e.kind === "movie" ? !!store.removed[e.id] : !seasonsLeft(e).length; }
-    function mode(e) { return modes[e.id] || "past"; }
-    function onDisk(e) { return e.kind === "movie" ? e.bytes : sum(seasonsLeft(e), "bytes"); }
-
-    function unitsFor(e, how) {
+    function picks(e) {
+      if (chosen[e.id]) return chosen[e.id];
+      var set = {};
+      defaultSeasons(e).forEach(function (s) { set[s.id] = true; });
+      return set;
+    }
+    function units(e) {
       if (e.kind === "movie") {
-        return store.removed[e.id] || held(e) ? [] : [{ id: e.id, bytes: e.bytes, kind: "movies",
-          seeding: !!e.seeding, last: e.last_watched_ts }];
+        return store.removed[e.id] ? [] : [{ id: e.id, bytes: e.bytes, kind: "movies", torrent: e.torrent, last: e.last_watched_ts }];
       }
-      return seasonsLeft(e).filter(function (s) {
-        if (!s.selectable) return false;
-        if (how === "all") return true;
-        if (how === "choose") return !!(chosen[e.id] || {})[s.id];
-        return s["default"];
-      }).map(function (s) {
-        return { id: s.id, bytes: s.bytes, kind: "tv", number: s.number, role: s.role,
-          seeding: !!s.seeding, last: s.last_watched_ts };
+      var set = picks(e);
+      return seasonsLeft(e).filter(function (s) { return set[s.id]; }).map(function (s) {
+        return { id: s.id, bytes: s.bytes, kind: "tv", number: s.number, role: s.role, torrent: s.torrent, last: s.last_watched_ts };
       });
     }
-    function units(e) { return unitsFor(e, mode(e)); }
     function bytesOf(e) { return sum(units(e), "bytes"); }
-    function status(e) {
-      if (e.status === "suggested" && !unitsFor(e, "past").length) return "protected";
-      return e.status;
+    function onDisk(e) { return e.kind === "movie" ? e.bytes : sum(seasonsLeft(e), "bytes"); }
+    function wholeShow(e) {
+      return e.kind === "show" && preset[e.id] === "all" && units(e).length === seasonsLeft(e).length;
     }
     function scopeLabel(e) {
       if (e.kind === "movie") return "";
-      var u = units(e);
-      if (mode(e) === "all" && u.length === seasonsLeft(e).length) return "Whole show";
-      return seasonLabel(u.map(function (x) { return x.number; }));
+      if (wholeShow(e)) return "Whole show";
+      return seasonLabel(units(e).map(function (u) { return u.number; }));
     }
 
     function paintRow(r) {
-      var e = r.e, u = units(e), bytes = sum(u, "bytes"), disk = onDisk(e);
-      var note = $("[data-size-note]", r.li), size = $("[data-size]", r.li);
-      var kept = isKept(e);
-      r.li.classList.toggle("is-inert", !u.length || kept);
-      size.textContent = fmtSize(u.length ? bytes : disk);
-      note.textContent = !u.length ? (status(e) === "held" ? "seeding" : "on disk") :
-        bytes < disk ? "of " + fmtSize(disk) : "";
+      var e = r.e, u = units(e), bytes = sum(u, "bytes"), disk = onDisk(e), ranked = isRanked(e), kept = isKept(e);
+      var usual = e.kind === "movie" ? e.bytes : sum(defaultSeasons(e), "bytes");
+      $("[data-size]", r.li).textContent = fmtSize(bytes || usual || disk);
+      $("[data-size-note]", r.li).textContent = ranked ? "index " + e.index.toLocaleString() : "not ranked";
+      var tip = ranked || e.status !== "ranked" ? r.tip : "Not ranked: nothing before the current season";
+      if (e.kind === "show" && bytes && bytes !== usual) {
+        tip += "\nYour choice: " + fmtSize(bytes) + " of " + fmtSize(disk) + " on disk";
+      }
+      setTip(r.score, tip);
       r.check.disabled = !u.length || kept;
       r.keep.setAttribute("aria-pressed", String(kept));
-      r.keep.title = kept ? "Kept: never suggested" : "Keep";
+      setTip(r.keep, kept ? "Kept. Press to put it back on the list." : "Keep: leave it off the list");
       if (e.kind === "show") paintSeasons(r, u);
     }
 
     function paintSeasons(r, u) {
-      var e = r.e, how = mode(e), inUse = {};
+      var e = r.e, inUse = {};
       u.forEach(function (x) { inUse[x.id] = true; });
-      seasonsLeft(e).forEach(function (s) {
-        var box = $('[data-season="' + s.id + '"] [data-season-check]', r.li);
-        box.checked = !!inUse[s.id];
-        box.disabled = !(how === "choose" && s.role === "past" && s.selectable);
+      var left = seasonsLeft(e), usual = defaultSeasons(e);
+      left.forEach(function (s) { $('[data-season="' + s.id + '"] [data-season-check]', r.li).checked = !!inUse[s.id]; });
+
+      var isUsual = usual.length && u.length === usual.length && usual.every(function (s) { return inUse[s.id]; });
+      var isAll = left.length && u.length === left.length;
+      var which = isAll && preset[e.id] === "all" ? "all" : isUsual ? "past" : isAll ? "all" : "";
+      $$("[data-action] input", r.li).forEach(function (radio) {
+        radio.checked = radio.value === which;
+        radio.disabled = radio.value === "past" && !usual.length;
       });
-      var stays = seasonsLeft(e).filter(function (s) { return !s.selectable; });
-      var staysText = stays.length ? " " + seasonLabel(stays.map(function (s) { return s.number; })) +
-        (stays.length === 1 ? " stays until its" : " stay until their") + " seed time is up." : "";
+
       var numbers = u.map(function (x) { return x.number; });
-      var keepsNewer = seasonsLeft(e).some(function (s) { return s.role !== "past"; });
-      var text;
-      if (how === "all") {
-        text = u.length ? "Deletes " + (stays.length ? seasonLabel(numbers) : "everything on disk") +
-          " and stops Sonarr downloading more." + staysText : "Nothing can be deleted yet." + staysText;
-      } else if (how === "choose") {
-        text = u.length ? "Deletes " + seasonLabel(numbers) + "." : "Tick the past seasons to delete.";
-      } else {
-        text = !u.length ? "No past season can be deleted right now." :
-          "Deletes " + seasonLabel(numbers) + ". " +
-          (keepsNewer ? "Current and upcoming seasons stay." : "New episodes would still download.");
-      }
+      var inPlay = u.some(function (x) { return x.role !== "past"; });
+      var stays = left.some(function (s) { return !inUse[s.id] && s.role !== "past"; });
+      var text = !u.length ? "Tick the seasons to delete." :
+        wholeShow(e) ? "Deletes every season and stops Sonarr downloading more." :
+        "Deletes " + seasonLabel(numbers) + "." +
+          (inPlay ? " Includes a season still being watched or not yet reached." :
+            stays ? " Current and upcoming seasons stay." : "");
       var note = $("[data-action-note]", r.li);
       if (note.textContent !== text) note.textContent = text;
     }
 
-    /* filtering and sorting */
-
-    var SORTS = {
-      best: function (a, b) { return a.rank - b.rank; },
-      size: function (a, b) { return (bytesOf(b.e) || onDisk(b.e)) - (bytesOf(a.e) || onDisk(a.e)); },
-      idle: function (a, b) { return (a.e.last_watched_ts || a.e.added_ts) - (b.e.last_watched_ts || b.e.added_ts); },
-      title: function (a, b) { return a.e.title.localeCompare(b.e.title, undefined, { numeric: true }); }
-    };
-
-    function matches(e, view) {
-      var s = status(e);
-      if (view === "suggested") return s === "suggested";
-      if (view === "never") return e.never && (s === "suggested" || s === "later");
-      return true;
-    }
-
     function render() {
-      var view = filters.elements.view.value, type = filters.elements.type.value;
-      var counts = { held: 0, kept: 0 };
+      var type = filters.elements.type.value, neverOnly = filters.elements.never.checked;
+      var counts = { unranked: 0, kept: 0 }, position = 0, matched = 0, extra = 0;
       visible = [];
-      rows.slice().sort(SORTS[filters.elements.sort.value]).forEach(function (r) {
+      rows.forEach(function (r) {
         var e = r.e;
         if (gone(e)) { r.li.remove(); delete selected[r.id]; return; }
-        var group = isKept(e) ? "kept" : status(e) === "held" ? "held" : "";
-        var typeOk = type === "all" || e.kind === type;
-        var show = typeOk && (group ? view !== "never" || e.never : matches(e, view));
-        ({ kept: keptList, held: heldList, "": list })[group].appendChild(r.li);
-        r.li.hidden = !show;
+        var group = isKept(e) ? "kept" : isRanked(e) ? "" : "unranked";
+        lists[group].appendChild(r.li);
+        $("[data-rank]", r.li).textContent = group ? "" : ++position;
         paintRow(r);
+        var show = (type === "all" || e.kind === type) && (!neverOnly || e.never);
+        if (show && !group) {
+          matched++;
+          if (matched > limit && !selected[r.id]) { show = false; extra++; }
+        }
+        r.li.hidden = !show;
         if (show && group) counts[group]++;
-        var pickable = show && !isKept(e) && units(e).length;
-        if (pickable && !group) visible.push(r);
-        if (!pickable) delete selected[r.id];
+        if (show && !group && units(e).length) visible.push(r);
+        if (!show || isKept(e) || !units(e).length) delete selected[r.id];
       });
 
-      ["held", "kept"].forEach(function (name) {
+      ["unranked", "kept"].forEach(function (name) {
         var fold = $('[data-fold="' + name + '"]');
         fold.hidden = !counts[name];
         $("[data-fold-count]", fold).textContent = counts[name];
       });
-      var shown = $$(".item:not([hidden])", list).length;
-      list.hidden = !shown;
+      list.hidden = !matched;
+      more.hidden = !extra;
+      more.textContent = "Show " + Math.min(extra, PAGE_SIZE) + " more";
       $(".list-head").hidden = !visible.length;
-      $("[data-filter-empty]").hidden = !!shown;
-
-      var bytes = visible.reduce(function (a, r) { return a + bytesOf(r.e); }, 0);
-      $("[data-result-summary]").textContent = !shown ? "Nothing matches these filters." :
-        view === "suggested" ? fmtSize(bytes) + " across " + plural(visible.length, "suggestion") +
-          ". Best candidates first: most space, least likely to be watched again." :
-        view === "never" ? plural(shown, "item") + " nobody has played." :
-        plural(shown, "item") + ", including ones Headroom wouldn’t suggest.";
+      $("[data-filter-empty]").hidden = !!(matched || counts.unranked || counts.kept);
       renderSelection();
     }
 
-    function selection() {
-      return rows.filter(function (r) { return selected[r.id]; }).sort(function (a, b) { return bytesOf(b.e) - bytesOf(a.e); });
-    }
+    function selection() { return rows.filter(function (r) { return selected[r.id]; }); }
     function selectionBytes() { return selection().reduce(function (a, r) { return a + bytesOf(r.e); }, 0); }
 
     function renderSelection() {
@@ -324,8 +473,7 @@
       var picked = visible.filter(function (r) { return selected[r.id]; }).length;
       selectAll.checked = !!visible.length && picked === visible.length;
       selectAll.indeterminate = !!picked && picked < visible.length;
-      selectAll.nextElementSibling.textContent = picked && picked === visible.length ?
-        "Deselect all" : "Select all " + visible.length;
+      selectAll.nextElementSibling.textContent = picked && picked === visible.length ? "Deselect all" : "Select shown";
       dock.hidden = !sel.length;
       $("[data-dock-count]").textContent = sel.length + " selected";
       $("[data-dock-bytes]").textContent = fmtSize(selectionBytes());
@@ -333,46 +481,34 @@
 
     function syncUrl() {
       var q = new URLSearchParams(location.search);
-      ["view", "type", "sort"].forEach(function (n) { q.set(n, filters.elements[n].value); });
+      q.set("type", filters.elements.type.value);
+      if (filters.elements.never.checked) q.set("view", "never"); else q.delete("view");
       q.delete("target");
+      q.delete("open");
       history.replaceState(null, "", "?" + q.toString());
     }
 
     /* space target */
 
     function pickForTarget(gb) {
-      var ids = function (test) {
-        return encodeURIComponent(rows.filter(function (r) { return test(r.e); }).map(function (r) { return r.id; }).join(","));
-      };
-      // The server ranks the untouched library, so tell it what has been kept or deleted here.
-      var url = list.getAttribute("data-plan") + "?target_gb=" + encodeURIComponent(gb) +
-        "&keep=" + ids(isKept) + "&exclude=" + ids(function (e) {
-          return gone(e) || (e.kind === "show" && seasonsLeft(e).length < e.seasons.length);
-        });
       targetResult.textContent = "Picking…";
-      fetch(url, { credentials: "same-origin" })
-        .then(function (res) {
-          if (!res.ok) throw new Error("HTTP " + res.status);
-          return res.json();
-        })
+      fetchJson(planUrl(list.getAttribute("data-plan"), gb, entries))
         .then(function (plan) {
-          filters.elements.view.value = "suggested";
           filters.elements.type.value = "all";
-          filters.elements.sort.value = "best";
+          filters.elements.never.checked = false;
           selected = {};
-          modes = {};
+          chosen = {};
+          preset = {};
+          plan.picked.forEach(function (id) { if (byId[id]) selected[id] = true; });
+          limit = PAGE_SIZE;
           render();
-          plan.picked.forEach(function (id) { if (byId[id] && !byId[id].check.disabled) selected[id] = true; });
-          renderSelection();
           var n = selection().length;
           targetResult.textContent = "";
-          if (!n) targetResult.textContent = "Nothing is suggested right now.";
-          else {
-            targetResult.appendChild(el("strong", "", (plan.met ? "Selected " : "Only ") +
-              (plan.met ? plural(n, "item") + ", " + fmtSize(selectionBytes()) + ". " :
-                fmtSize(selectionBytes()) + " is suggested, so all of it is selected. ")));
-            targetResult.appendChild(document.createTextNode("Nothing is deleted until you review and confirm."));
-          }
+          if (!n) { targetResult.textContent = "Nothing on the list right now."; return; }
+          targetResult.appendChild(el("strong", "", plan.met ?
+            "Selected the top " + n + ": " + fmtSize(selectionBytes()) + "." :
+            "The whole list is only " + fmtSize(selectionBytes()) + ", so all of it is selected."));
+          targetResult.appendChild(document.createTextNode(" Nothing is deleted until you confirm."));
         })
         .catch(function () { targetResult.textContent = "Couldn’t pick items. Try again."; });
     }
@@ -383,23 +519,31 @@
 
     /* list events */
 
-    ["view", "type"].forEach(function (name) {
-      var value = params.get(name);
-      var input = value && filters.querySelector('input[name="' + name + '"][value="' + CSS.escape(value) + '"]');
-      if (input) input.checked = true;
+    var type = params.get("type");
+    var input = type && filters.querySelector('input[name="type"][value="' + CSS.escape(type) + '"]');
+    if (input) input.checked = true;
+    filters.elements.never.checked = params.get("view") === "never";
+
+    filters.addEventListener("change", function () {
+      limit = PAGE_SIZE;
+      targetResult.textContent = "";
+      syncUrl();
+      render();
     });
-    if (params.get("sort")) filters.elements.sort.value = params.get("sort");
-    if (!filters.elements.sort.value) filters.elements.sort.value = "best";
-
-    filters.addEventListener("change", function () { syncUrl(); targetResult.textContent = ""; render(); });
     filters.addEventListener("submit", function (ev) { ev.preventDefault(); });
-
+    more.addEventListener("click", function () {
+      var before = visible.length;
+      limit += PAGE_SIZE;
+      render();
+      if (visible[before]) $(".item-main", visible[before].li).focus();
+    });
     selectAll.addEventListener("change", function () {
       var on = selectAll.checked;
       selected = {};
       if (on) visible.forEach(function (r) { selected[r.id] = true; });
       renderSelection();
     });
+
     $(".main").addEventListener("change", function (ev) {
       var li = ev.target.closest(".item");
       if (!li) return;
@@ -407,14 +551,14 @@
       if (ev.target.matches("[data-select]")) {
         if (ev.target.checked) selected[r.id] = true; else delete selected[r.id];
       } else if (ev.target.closest("[data-action]")) {
-        if (ev.target.value === "choose" && !chosen[r.id]) {
-          chosen[r.id] = {};
-          unitsFor(r.e, "past").forEach(function (u) { chosen[r.id][u.id] = true; });
-        }
-        modes[r.id] = ev.target.value;
+        preset[r.id] = ev.target.value;
+        chosen[r.id] = {};
+        (ev.target.value === "all" ? seasonsLeft(r.e) : defaultSeasons(r.e)).forEach(function (s) { chosen[r.id][s.id] = true; });
         paintRow(r);
       } else if (ev.target.matches("[data-season-check]")) {
         var id = ev.target.closest("[data-season]").getAttribute("data-season");
+        chosen[r.id] = picks(r.e);
+        delete preset[r.id];
         if (ev.target.checked) chosen[r.id][id] = true; else delete chosen[r.id][id];
         paintRow(r);
       }
@@ -424,7 +568,7 @@
     $("[data-clear]").addEventListener("click", function () {
       selected = {};
       targetResult.textContent = "";
-      renderSelection();
+      render();
     });
     $(".main").addEventListener("click", function (ev) {
       var button = ev.target.closest("button[data-keep]");
@@ -434,12 +578,13 @@
       var index = visible.indexOf(r);
       store.kept[r.id] = value;
       save();
+      hideTip();
       render();
       // The row may have left the list: keep keyboard focus where the user was.
       if (r.li.offsetParent) button.focus();
       else if (visible.length) visible[Math.min(Math.max(index, 0), visible.length - 1)].keep.focus();
-      else $('[data-fold="' + (value ? "kept" : "held") + '"] summary').focus();
-      showToast(value ? "Keeping " + r.e.title : r.e.title + " can be suggested again");
+      else $('[data-fold="' + (value ? "kept" : "unranked") + '"] summary').focus();
+      showToast(value ? "Keeping " + r.e.title : r.e.title + " is back on the list");
     });
 
     /* review, confirm, delete */
@@ -453,9 +598,10 @@
         if (on) sheet.setAttribute("aria-labelledby", s.getAttribute("data-label"));
       });
       shownAt = Date.now();
+      hideTip();
     }
     function allUnits(sel) { return sel.reduce(function (a, r) { return a.concat(units(r.e)); }, []); }
-    function torrents(sel) { return allUnits(sel).filter(function (u) { return u.seeding; }).length; }
+    function torrents(sel) { return allUnits(sel).filter(function (u) { return u.torrent; }).length; }
     function managersOf(sel) {
       return ["Radarr", "Sonarr"].filter(function (m) {
         return sel.some(function (r) { return r.e.manager === m; });
@@ -479,19 +625,7 @@
       sel.forEach(function (r) {
         var li = el("li");
         var name = el("span", "name", r.e.title);
-        var tags = [];
-        if (r.e.kind === "show") tags.push(scopeLabel(r.e));
-        if (units(r.e).some(function (u) { return u.seeding; })) tags.push("torrent removed too");
-        if (tags.length) {
-          var line = tags.join(", ");
-          name.appendChild(el("span", "tag", line.charAt(0).toUpperCase() + line.slice(1)));
-        }
-        if (r.e.kind === "show" && mode(r.e) === "all") {
-          seasonsLeft(r.e).filter(held).forEach(function (s) {
-            name.appendChild(el("span", "tag warn", "Season " + s.number + " stays: seeding for " +
-              plural(s.seeding.days_left, "more day")));
-          });
-        }
+        if (r.e.kind === "show") name.appendChild(el("span", "tag", scopeLabel(r.e)));
         li.appendChild(name);
         li.appendChild(el("span", "size", fmtSize(bytesOf(r.e))));
         var x = el("button", "icon-btn");
@@ -500,7 +634,7 @@
         x.appendChild(icon("close"));
         x.addEventListener("click", function () {
           delete selected[r.id];
-          renderSelection();
+          render();
           renderSheet();
           if (sheet.open) $("[data-continue]", sheet).focus();
         });
@@ -508,17 +642,16 @@
         ul.appendChild(li);
       });
 
-      var seeding = torrents(sel);
-      $("[data-sheet-seeding]").textContent = seeding ?
-        "Files are deleted, and " + (seeding === 1 ? "the torrent still seeding in Transmission is" :
-          "the " + seeding + " torrents still seeding in Transmission are") + " removed, so the space is really freed." :
-        "Files are deleted, along with any torrent still seeding them, so the space is really freed.";
-      var whole = sel.filter(function (r) { return r.e.kind === "show" && mode(r.e) === "all"; });
-      var partial = sel.some(function (r) { return r.e.kind === "show" && mode(r.e) !== "all"; });
-      $("[data-sheet-monitor]").textContent = "Also unmonitored in " + managersOf(sel).join(" and ") +
-        ", so nothing is downloaded again." +
-        (partial ? " For shows, only the seasons listed; new episodes still download." : "") +
-        (whole.length ? " " + whole.map(function (r) { return r.e.title; }).join(", ") + " stops downloading altogether." : "");
+      var count = torrents(sel);
+      $("[data-sheet-torrents]").textContent = count ?
+        "Files are deleted, and " + plural(count, "torrent") + " removed from Transmission." :
+        "Files are deleted from disk.";
+      var whole = sel.filter(function (r) { return wholeShow(r.e); });
+      var partial = sel.some(function (r) { return r.e.kind === "show" && !wholeShow(r.e); });
+      $("[data-sheet-monitor]").textContent = "Unmonitored in " + managersOf(sel).join(" and ") + ".";
+      setTip($("[data-sheet-monitor-tip]"), "So nothing is downloaded again." +
+        (partial ? "\nFor shows, only the seasons listed. New episodes still download." : "") +
+        (whole.length ? "\n" + whole.map(function (r) { return r.e.title; }).join(", ") + " stops downloading altogether." : ""));
 
       var recent = sel.filter(function (r) {
         return units(r.e).some(function (u) { return u.last && now - u.last < 182 * 86400; });
@@ -534,14 +667,14 @@
       var first = sel[0];
       var title = !one ? "Permanently delete " + sel.length + " items?" :
         first.e.kind === "movie" ? "Permanently delete “" + first.e.title + "”?" :
-        "Permanently delete " + (scopeLabel(first.e) === "Whole show" ? "all of" : scopeLabel(first.e) + " of") +
+        "Permanently delete " + (wholeShow(first.e) ? "all of" : scopeLabel(first.e) + " of") +
           " “" + first.e.title + "”?";
       $("[data-confirm-title]").textContent = title;
-      var seeding = torrents(sel), single = allUnits(sel).length === 1;
+      var count = torrents(sel), single = allUnits(sel).length === 1;
       var text = $("[data-confirm-text]");
       text.textContent = "";
       text.appendChild(document.createTextNode((single ? "It" : "They") + " will be deleted from disk" +
-        (!seeding ? "" : single ? " and its torrent removed" : ", along with " + plural(seeding, "seeding torrent")) +
+        (!count ? "" : single ? " and its torrent removed" : ", along with " + plural(count, "torrent")) +
         ". This frees "));
       text.appendChild(el("strong", "", fmtSize(selectionBytes())));
       text.appendChild(document.createTextNode(" and can’t be undone."));
@@ -597,6 +730,7 @@
     sheet.addEventListener("cancel", function (ev) { if (busy) ev.preventDefault(); });
     sheet.addEventListener("keydown", function (ev) { if (busy && ev.key === "Escape") ev.preventDefault(); });
     sheet.addEventListener("close", function () {
+      hideTip();
       if (!dock.hidden) $("[data-review]").focus();
       else if (visible.length) selectAll.focus();
     });
@@ -624,10 +758,8 @@
         used -= freed;
         save();
         sel.forEach(function (r) {
-          delete modes[r.id];
           delete chosen[r.id];
-          var radio = $('[data-action] input[value="past"]', r.li);
-          if (radio) radio.checked = true;
+          delete preset[r.id];
           doomed.forEach(function (u) {
             var season = $('[data-season="' + u.id + '"]', r.li);
             if (season) season.remove();
@@ -650,10 +782,14 @@
       targetForm.elements.target.value = wanted;
       pickForTarget(wanted);
     }
-    if (params.get("show") === "held") {
-      var fold = $('[data-fold="held"]');
-      fold.open = true;
-      fold.scrollIntoView({ block: "start" });
+    var openRow = byId[params.get("open")];
+    if (openRow && !gone(openRow.e)) {
+      limit = Math.max(limit, openRow.order + 1);
+      render();
+      var fold = openRow.li.closest("details.fold");
+      if (fold) fold.open = true;
+      $(".item-main", openRow.li).click();
+      openRow.li.scrollIntoView({ block: "center" });
     }
   }
 
@@ -670,31 +806,57 @@
       var seg = $('[data-cat-seg="' + kind + '"]', box);
       var bytes = +seg.dataset.bytes - removedBytes(kind);
       seg.style.flexBasis = (bytes / total * 100).toFixed(2) + "%";
-      seg.title = seg.title.replace(/:.*/, ": " + fmtSize(bytes));
+      setTip(seg, seg.getAttribute("data-tip").replace(/:.*/, ": " + fmtSize(bytes)));
     });
     var level = ["critical", "high", "warning"].filter(function (l) { return percent >= +d[l]; })[0];
     var chip = $(".chip", box);
     if (chip && !level) chip.remove();
     else if (chip) {
-      chip.className = "chip chip-" + level;
-      chip.lastChild.textContent = { warning: "Getting full", high: "Almost full", critical: "Critically full" }[level];
+      chip.className = "tip-btn chip chip-" + level;
+      $("span", chip).textContent = { warning: "Getting full", high: "Almost full", critical: "Critically full" }[level];
+      setTip(chip, "More than " + Math.round(+d[level]) + "% of the disk is used.");
     }
+  }
+
+  function initTop() {
+    var box = $("[data-top]");
+    if (!box) return;
+    var entries = readJson("entries-data", []);
+    var byId = {};
+    entries.forEach(function (e) { byId[e.id] = e; });
+    var position = 0;
+    $$("li", box).forEach(function (li) {
+      var e = byId[li.getAttribute("data-id")];
+      var on = isRanked(e) && !isKept(e);
+      if (on) position++;
+      li.hidden = !on || position > 5;
+      if (on) $("[data-rank]", li).textContent = position;
+    });
+
+    var wrap = $(".next-target"), form = $("[data-target-form]", wrap), out = $("[data-target-result]", wrap), timer, latest = 0;
+    function preview() {
+      var gb = parseFloat(form.elements.target.value), ticket = ++latest;
+      if (!(gb > 0 && gb <= 2000)) { out.textContent = ""; return; }
+      fetchJson(planUrl(wrap.getAttribute("data-plan"), gb, entries))
+        .then(function (plan) {
+          if (ticket !== latest) return;
+          out.textContent = "";
+          out.appendChild(el("strong", "", !plan.picked.length ? "Nothing on the list." :
+            plan.met ? "The top " + plan.picked.length + " free " + fmtSize(plan.bytes) + "." :
+            "The whole list frees " + fmtSize(plan.bytes) + "."));
+        })
+        .catch(function () { if (ticket === latest) out.textContent = ""; });
+    }
+    form.addEventListener("input", function () {
+      clearTimeout(timer);
+      timer = setTimeout(preview, 200);
+    });
+    preview();
   }
 
   function initOverview() {
     initCapacity();
-    var entries = readJson("entries-data", []);
-    if (entries.length && Object.keys(store.removed).length + Object.keys(store.kept).length) {
-      var bytes = 0, count = 0;
-      entries.forEach(function (e) {
-        if (e.status !== "suggested" || isKept(e)) return;
-        var left = e.kind === "movie" ? (store.removed[e.id] ? 0 : e.bytes) :
-          sum(e.seasons.filter(function (s) { return s["default"] && !store.removed[s.id]; }), "bytes");
-        if (left) { bytes += left; count++; }
-      });
-      setText("[data-suggested-bytes]", fmtSize(bytes));
-      setText("[data-suggested-count]", count);
-    }
+    initTop();
     initSunburst();
     initChart();
   }
@@ -1033,11 +1195,12 @@
       fill.style.width = (item.bytes / max * 100).toFixed(1) + "%";
       bar.appendChild(fill);
       node.appendChild(bar);
-      if (item.freeable !== null && item.freeable !== undefined && item.freeable < item.bytes * 0.98) {
-        node.appendChild(el("span", "dir-frees", item.freeable < item.bytes * 0.02 ?
-          "Hard-linked elsewhere: frees nothing" : "Frees " + fmtSize(item.freeable)));
-      }
       li.appendChild(node);
+      if (item.freeable !== null && item.freeable !== undefined && item.freeable < item.bytes * 0.98) {
+        node.classList.add("shares");
+        setTip(node, item.freeable < item.bytes * 0.02 ? "Hard-linked elsewhere: deleting it frees nothing." :
+          "Deleting it frees " + fmtSize(item.freeable) + "; the rest is hard-linked elsewhere.");
+      }
       return li;
     }
 
@@ -1085,6 +1248,7 @@
           }
           if (!items.length) list.appendChild(el("li", "dirs-empty", "This folder is empty."));
           var max = Math.max.apply(null, items.map(function (x) { return x.bytes; }).concat(1));
+          hideTip();
           items.forEach(function (x) { list.appendChild(row(x, max)); });
           if (moveFocus) {
             var target = $(".here", crumbs) || $("button.dir", list);

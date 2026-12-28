@@ -1,12 +1,12 @@
 {% extends "preview/base.html" %}
-{% from "preview/_macros.html" import icon, state_panel, skeleton_rows, poster, viewer_list, open_in %}
+{% from "preview/_macros.html" import icon, info, state_panel, skeleton_rows, poster, watch_history, open_in %}
 {% block title %}Oversized{% endblock %}
 
 {% block content %}
 <header class="page-head">
   <h1>Oversized</h1>
   {% if state == 'ready' and oversized %}
-  <p class="lede"><span data-oversized-count>{{ summary.oversized_count }}</span> big files that get little use. Smaller versions would save about <strong data-oversized-bytes>{{ summary.oversized_bytes|size }}</strong>.</p>
+  <p class="lede"><span data-oversized-count>{{ summary.oversized_count }}</span> big files. Smaller versions would save about <strong data-oversized-bytes>{{ summary.oversized_bytes|size }}</strong>. {{ info('Files at least twice the usual size for their length and resolution, and at least 5 GB over, watched once or never. Favourites are left alone.\nA large remux can be exactly what you want, so these are only suggestions.', 'What appears here') }}</p>
   {% else %}
   <p class="lede">Big files that get little use.</p>
   {% endif %}
@@ -25,10 +25,6 @@
   </section>
 {% else %}
   {% set largest = oversized|map(attribute='bytes')|max %}
-  <div class="key" aria-hidden="true">
-    <span><i class="key-typical"></i>Typical size</span>
-    <span><i class="key-extra"></i>Above typical</span>
-  </div>
   <h2 class="sr-only">Large versions</h2>
   <ul class="group">
     {% for item in oversized %}
@@ -42,36 +38,25 @@
         <span class="item-size">{{ item.bytes|size }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </button>
-      <div class="compare" role="img" aria-label="{{ item.bytes|size }} on disk, typical is {{ item.typical_bytes|size }}">
+      <div class="compare" role="img" tabindex="0" aria-label="{{ item.bytes|size }} on disk, typical is {{ item.typical_bytes|size }}"
+           data-tip="{{ item.bytes|size }} on disk&#10;Typical {{ item.typical_bytes|size }} ({{ '%.1f'|format(item.ratio) }}× over)">
         <span class="compare-track">
           <span class="compare-actual" style="width: {{ (item.bytes / largest * 100)|round(1) }}%"></span>
           <span class="compare-typical" style="width: {{ (item.typical_bytes / largest * 100)|round(1) }}%"></span>
         </span>
-        <span class="compare-text">Typical {{ item.typical_bytes|size }}</span>
       </div>
       <div class="item-detail" id="big-{{ item.id }}" hidden>
-        {% if item.summary %}<p class="why">{{ item.summary }}</p>{% endif %}
-        <dl class="facts">
-          <div><dt>Video</dt><dd>{{ item.resolution }} · {{ item.codec }}</dd></div>
-          <div><dt>Bitrate</dt><dd>{{ '%.0f'|format(item.bitrate_mbps) }} Mbps</dd></div>
-          <div><dt>Length</dt><dd>{% if item.runtime_min >= 60 %}{{ item.runtime_min // 60 }} h {% endif %}{{ item.runtime_min % 60 }} min{% if item.episodes %} · {{ item.episodes }} episodes{% endif %}</dd></div>
-          <div><dt>Compared with typical</dt><dd>{{ '%.1f'|format(item.ratio) }}× the size</dd></div>
-        </dl>
-        <h3>Who has watched</h3>
-        {{ viewer_list(item) }}
-        <div class="replace">
+        {% if item.summary %}<p class="index-line">{{ item.summary }}</p>{% endif %}
+        <h3>Watch history</h3>
+        {{ watch_history(item) }}
+        <div class="detail-foot">
           {{ open_in(item.links, item.title) }}
-          <button type="button" class="btn btn-small" disabled aria-describedby="soon-{{ item.id }}">Replace with smaller</button>
-          <span class="soon" id="soon-{{ item.id }}">Coming soon</span>
+          <button type="button" class="tip-btn btn btn-small" data-tip="{{ item.resolution }} · {{ item.codec }}&#10;{{ '%.0f'|format(item.bitrate_mbps) }} Mbps&#10;{% if item.runtime_min >= 60 %}{{ item.runtime_min // 60 }} h {% endif %}{{ item.runtime_min % 60 }} min{% if item.episodes %} · {{ item.episodes }} episodes{% endif %}">File details</button>
+          <button type="button" class="btn btn-small" disabled>Replace with smaller (soon)</button>
         </div>
       </div>
     </li>
     {% endfor %}
   </ul>
-
-  <details class="explain explain-block">
-    <summary>What appears here</summary>
-    <p>Files at least twice the usual size for their length and resolution, and at least 5 GB over, that have been watched once or never. Favourites are left alone. A large remux can be exactly what you want, so these are only suggestions.</p>
-  </details>
 {% endif %}
 {% endblock %}
