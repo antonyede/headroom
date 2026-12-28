@@ -128,7 +128,7 @@ def _cleanup_copy(path: str) -> None:
 
 
 def _columns(conn: sqlite3.Connection, table: str) -> List[str]:
-    rows = conn.execute("PRAGMA table_info(%s)" % table).fetchall()
+    rows = conn.execute("PRAGMA table_info(%s)" % _ident(table)).fetchall()
     return [str(row[1]) for row in rows]
 
 
@@ -147,6 +147,11 @@ def _pick(columns: Iterable[str], *names: str) -> Optional[str]:
     return None
 
 
+def _ident(name: str) -> str:
+    """Quote a SQLite identifier. Plex names a metadata_items column index."""
+    return '"%s"' % str(name).replace('"', '""')
+
+
 def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, Any]], int]:
     """Return history rows newer than after_id, and the highest id seen."""
     conn = open_readonly(path)
@@ -159,7 +164,7 @@ def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, 
             raise LocalDbError("session_history has no id column")
         meta_cols = _columns(conn, "session_history_metadata") if _has_table(conn, "session_history_metadata") else []
         user_cols = _columns(conn, "users") if _has_table(conn, "users") else []
-        select = ["h.%s AS hist_id" % id_col]
+        select = ["h.%s AS hist_id" % _ident(id_col)]
         for alias, names in (
             ("rating_key", ("rating_key",)),
             ("parent_rating_key", ("parent_rating_key",)),
@@ -175,12 +180,12 @@ def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, 
         ):
             col = _pick(history_cols, *names)
             if col:
-                select.append("h.%s AS %s" % (col, alias))
+                select.append("h.%s AS %s" % (_ident(col), alias))
         join = ""
         if meta_cols:
             meta_id = _pick(meta_cols, "id", "row_id")
             if meta_id:
-                join = " LEFT JOIN session_history_metadata m ON m.%s = h.%s" % (meta_id, id_col)
+                join = " LEFT JOIN session_history_metadata m ON m.%s = h.%s" % (_ident(meta_id), _ident(id_col))
                 for alias, names in (
                     ("title", ("title",)),
                     ("year", ("year",)),
@@ -190,7 +195,7 @@ def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, 
                 ):
                     col = _pick(meta_cols, *names)
                     if col:
-                        select.append("m.%s AS %s" % (col, alias))
+                        select.append("m.%s AS %s" % (_ident(col), alias))
         if user_cols and _pick(history_cols, "user_id") and _pick(user_cols, "user_id"):
             join += " LEFT JOIN users u ON u.user_id = h.user_id"
             if _pick(user_cols, "friendly_name"):
@@ -198,7 +203,7 @@ def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, 
             if _pick(user_cols, "username"):
                 select.append("u.username AS user_name")
         sql = "SELECT %s FROM session_history h%s WHERE h.%s > ? ORDER BY h.%s" % (
-            ", ".join(select), join, id_col, id_col)
+            ", ".join(select), join, _ident(id_col), _ident(id_col))
         rows = []
         highest = int(after_id or 0)
         for raw in conn.execute(sql, (int(after_id or 0),)):
@@ -246,7 +251,7 @@ def read_tautulli_users(path: str) -> List[Dict[str, Any]]:
         ):
             col = _pick(cols, *names)
             if col:
-                fields.append("%s AS %s" % (col, alias))
+                fields.append("%s AS %s" % (_ident(col), alias))
         if not fields:
             raise LocalDbError("users table has no usable columns")
         rows = []
@@ -283,23 +288,23 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
         parent_col = _pick(cols, "parent_id", "parentId")
         section_col = _pick(cols, "library_section_id", "librarySectionID", "librarySectionId")
         index_col = _pick(cols, "index", "media_index", "mediaIndex")
-        select = ["%s AS id" % id_col]
+        select = ["%s AS id" % _ident(id_col)]
         if type_col:
-            select.append("%s AS metadata_type" % type_col)
+            select.append("%s AS metadata_type" % _ident(type_col))
         if title_col:
-            select.append("%s AS title" % title_col)
+            select.append("%s AS title" % _ident(title_col))
         if year_col:
-            select.append("%s AS year" % year_col)
+            select.append("%s AS year" % _ident(year_col))
         if added_col:
-            select.append("%s AS added_at" % added_col)
+            select.append("%s AS added_at" % _ident(added_col))
         if guid_col:
-            select.append("%s AS guid" % guid_col)
+            select.append("%s AS guid" % _ident(guid_col))
         if parent_col:
-            select.append("%s AS parent_id" % parent_col)
+            select.append("%s AS parent_id" % _ident(parent_col))
         if section_col:
-            select.append("%s AS library_section_id" % section_col)
+            select.append("%s AS library_section_id" % _ident(section_col))
         if index_col:
-            select.append("%s AS item_index" % index_col)
+            select.append("%s AS item_index" % _ident(index_col))
         items = {}
         for raw in conn.execute("SELECT %s FROM metadata_items" % ", ".join(select)):
             item = dict(raw)
@@ -340,11 +345,11 @@ def _attach_files(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
     size_col = _pick(part_cols, "size")
     if not (media_id and meta_id and part_media and file_col):
         return
-    size_sql = (", p.%s AS size" % size_col) if size_col else ", 0 AS size"
+    size_sql = (", p.%s AS size" % _ident(size_col)) if size_col else ", 0 AS size"
     sql = (
         "SELECT m.%s AS rating_key, p.%s AS file%s "
         "FROM media_items m JOIN media_parts p ON p.%s = m.%s"
-        % (meta_id, file_col, size_sql, part_media, media_id)
+        % (_ident(meta_id), _ident(file_col), size_sql, _ident(part_media), _ident(media_id))
     )
     for raw in conn.execute(sql):
         item = items.get(str(raw["rating_key"]))
@@ -372,12 +377,13 @@ def _attach_guids(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
         if tag_id and tag_text and tagging_tag and tagging_meta:
             sql = (
                 "SELECT g.%s AS rating_key, t.%s AS tag FROM taggings g "
-                "JOIN tags t ON t.%s = g.%s" % (tagging_meta, tag_text, tag_id, tagging_tag)
+                "JOIN tags t ON t.%s = g.%s" % (
+                    _ident(tagging_meta), _ident(tag_text), _ident(tag_id), _ident(tagging_tag))
             )
             tag_type = _pick(tag_cols, "tag_type", "tagType")
             if tag_type:
                 # 314 is Plex's external-id tag. Other tags are genres and labels.
-                sql += " WHERE t.%s = 314" % tag_type
+                sql += " WHERE t.%s = 314" % _ident(tag_type)
             for raw in conn.execute(sql):
                 item = items.get(str(raw["rating_key"]))
                 if item:
@@ -390,7 +396,9 @@ def _attach_guids(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
         guid = _pick(cols, "guid", "tag", "external_id")
         if not (meta and guid):
             continue
-        for raw in conn.execute("SELECT %s AS rating_key, %s AS guid FROM %s" % (meta, guid, table)):
+        for raw in conn.execute(
+            "SELECT %s AS rating_key, %s AS guid FROM %s" % (_ident(meta), _ident(guid), _ident(table))
+        ):
             item = items.get(str(raw["rating_key"]))
             if item:
                 item["guids"].extend(_guid_tokens(str(raw["guid"] or "")))
@@ -447,11 +455,11 @@ def read_plex_sections(path: str) -> List[Dict[str, Any]]:
         if not (section_id and loc_section and root_col):
             return []
         sections = {}
-        select = ["%s AS id" % section_id]
+        select = ["%s AS id" % _ident(section_id)]
         if name_col:
-            select.append("%s AS name" % name_col)
+            select.append("%s AS name" % _ident(name_col))
         if type_col:
-            select.append("%s AS section_type" % type_col)
+            select.append("%s AS section_type" % _ident(type_col))
         for raw in conn.execute("SELECT %s FROM library_sections" % ", ".join(select)):
             item = dict(raw)
             key = str(item.get("id"))
@@ -462,7 +470,8 @@ def read_plex_sections(path: str) -> List[Dict[str, Any]]:
                 "roots": [],
             }
         for raw in conn.execute(
-            "SELECT %s AS section_id, %s AS root_path FROM section_locations" % (loc_section, root_col)
+            "SELECT %s AS section_id, %s AS root_path FROM section_locations" % (
+                _ident(loc_section), _ident(root_col))
         ):
             section = sections.get(str(raw["section_id"]))
             if section is not None and raw["root_path"]:
