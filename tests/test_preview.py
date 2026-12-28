@@ -73,6 +73,23 @@ def test_existing_dashboard_still_works(env):
     assert b"Headroom" in client.get("/headroom/").data
 
 
+
+def test_overview_side_column_links_to_reclaim(env):
+    if not _templates_ready():
+        pytest.skip("preview templates are not in the tree yet")
+    client = _client(env)
+    body = client.get("/headroom/").data.decode("utf-8")
+    assert "Whole list" not in body
+    side = body.split('class="overview-side"', 1)[1]
+    assert 'href="/headroom/reclaim"' in side
+    assert ">Reclaim</a>" in side
+    assert side.index("Next to go") < side.index("Also worth a look")
+    main = body.split('class="overview-main"', 1)[1].split('class="overview-side"', 1)[0]
+    assert "Also worth a look" not in main
+    assert "Where it goes" in main
+    assert "Over time" in main
+
+
 def test_preview_pages_render(env):
     if not _templates_ready():
         pytest.skip("preview templates are not in the tree yet")

@@ -83,39 +83,14 @@
   </details>
 </section>
 
-{% if state == 'ready' %}
-<section aria-labelledby="more-title">
-  <h2 id="more-title" class="group-title">Also worth a look</h2>
-  <ul class="group">
-    <li>
-      <a class="row" href="{{ url_for('preview.reclaim', view='never') }}">
-        <span class="tile tile-plain">{{ icon('never') }}</span>
-        <span class="row-text"><span class="row-title">Never watched</span></span>
-        {{ icon('chevron', 'row-chevron') }}
-      </a>
-    </li>
-    {% if summary.oversized_count %}
-    <li>
-      <a class="row" href="{{ url_for('preview.oversized') }}">
-        <span class="tile tile-plain">{{ icon('oversized') }}</span>
-        <span class="row-text"><span class="row-title">Unusually large versions</span></span>
-        <span class="row-value">save {{ summary.oversized_bytes|size }}</span>
-        {{ icon('chevron', 'row-chevron') }}
-      </a>
-    </li>
-    {% endif %}
-  </ul>
-</section>
-{% endif %}
 </div>
 
 <aside class="overview-side">
 {% set ranked = entries|selectattr('status', 'equalto', 'ranked')|list %}
-<script type="application/json" id="entries-data">{{ entries|tojson }}</script>
 <section class="card next" aria-labelledby="next-title">
   <div class="card-head">
     <h2 id="next-title" class="card-title">Next to go {{ info('One list, biggest and stalest first.\nIndex = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.', 'How the list is ranked') }}</h2>
-    {% if state == 'ready' and ranked %}<a class="more" href="{{ url_for('preview.reclaim') }}">Whole list</a>{% endif %}
+    {% if state == 'ready' and ranked %}<a class="more" href="{{ url_for('preview.reclaim') }}">Reclaim</a>{% endif %}
   </div>
 
   {% if state == 'loading' %}
@@ -146,6 +121,31 @@
     </div>
   {% endif %}
 </section>
+{% if state == 'ready' %}
+<section aria-labelledby="more-title">
+  <h2 id="more-title" class="group-title">Also worth a look</h2>
+  <ul class="group">
+    <li>
+      <a class="row" href="{{ url_for('preview.reclaim', view='never') }}">
+        <span class="tile tile-plain">{{ icon('never') }}</span>
+        <span class="row-text"><span class="row-title">Never watched</span></span>
+        {{ icon('chevron', 'row-chevron') }}
+      </a>
+    </li>
+    {% if summary.oversized_count %}
+    <li>
+      <a class="row" href="{{ url_for('preview.oversized') }}">
+        <span class="tile tile-plain">{{ icon('oversized') }}</span>
+        <span class="row-text"><span class="row-title">Unusually large versions</span></span>
+        <span class="row-value">save {{ summary.oversized_bytes|size }}</span>
+        {{ icon('chevron', 'row-chevron') }}
+      </a>
+    </li>
+    {% endif %}
+  </ul>
+</section>
+{% endif %}
 </aside>
 </div>
+<script type="application/json" id="entries-data">{{ entries|tojson }}</script>
 {% endblock %}
