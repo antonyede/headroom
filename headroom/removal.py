@@ -26,7 +26,7 @@ class RemovalError(RuntimeError):
 
 
 def _entries() -> Dict[str, Dict]:
-    return {entry["id"]: entry for entry in model.build_library()["entries"]}
+    return {entry["id"]: entry for entry in model.library_entries()}
 
 
 def _season_map(entry: Dict) -> Dict[str, Dict]:

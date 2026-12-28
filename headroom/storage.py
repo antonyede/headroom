@@ -138,6 +138,8 @@ class Store:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+        self._state_cache = None
+        self._meta_cache = None
         with self._connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
             legacy = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
@@ -351,6 +353,8 @@ class Store:
     # -- library sync cache -------------------------------------------------
 
     def library_state(self) -> Optional[Dict]:
+        if self._state_cache is not None:
+            return self._state_cache
         with self._connect() as db:
             row = db.execute(
                 "SELECT payloads, movies, series, synced_at, full_at, kind, calls, "
@@ -362,7 +366,7 @@ class Store:
             ).fetchone()
         if not row:
             return None
-        return {
+        state = {
             "payloads": json.loads(row[0]) if row[0] else None,
             "movies": json.loads(row[1]) if row[1] else None,
             "series": json.loads(row[2]) if row[2] else None,
@@ -376,9 +380,55 @@ class Store:
             "history_cursor": row[21], "history_complete": row[22],
             "history_max_id": row[23], "history_source": row[24], "plex_source": row[25],
             "view": json.loads(row[26]) if row[26] else None,
+            "has_payloads": bool(row[0]),
         }
+        self._state_cache = state
+        self._meta_cache = None
+        return state
+
+    def library_meta(self) -> Optional[Dict]:
+        """Library state without the payloads, movies and series blobs."""
+        if self._meta_cache is not None:
+            return self._meta_cache
+        if self._state_cache is not None:
+            state = dict(self._state_cache)
+            state["has_payloads"] = state.get("payloads") is not None or bool(state.get("has_payloads"))
+            state["payloads"] = None
+            state["movies"] = None
+            state["series"] = None
+            self._meta_cache = state
+            return state
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT payloads IS NOT NULL, synced_at, full_at, kind, calls, "
+                "duration, error, failures, next_at, refresh_at, hourly_at, library_at, "
+                "daily_day, movie_count, movie_bytes, series_count, series_bytes, "
+                "history_latest, dirty, history_cursor, history_complete, "
+                "history_max_id, history_source, plex_source, view "
+                "FROM library_state WHERE id = 1"
+            ).fetchone()
+        if not row:
+            return None
+        state = {
+            "payloads": None, "movies": None, "series": None,
+            "has_payloads": bool(row[0]),
+            "synced_at": row[1], "full_at": row[2], "kind": row[3],
+            "calls": row[4], "duration": row[5], "error": row[6],
+            "failures": row[7] or 0, "next_at": row[8], "refresh_at": row[9],
+            "hourly_at": row[10], "library_at": row[11], "daily_day": row[12],
+            "movie_count": row[13], "movie_bytes": row[14],
+            "series_count": row[15], "series_bytes": row[16],
+            "history_latest": row[17], "dirty": row[18],
+            "history_cursor": row[19], "history_complete": row[20],
+            "history_max_id": row[21], "history_source": row[22], "plex_source": row[23],
+            "view": json.loads(row[24]) if row[24] else None,
+        }
+        self._meta_cache = state
+        return state
 
     def save_library_state(self, **fields) -> None:
+        self._state_cache = None
+        self._meta_cache = None
         current = self.library_state() or {
             "payloads": None, "movies": None, "series": None, "synced_at": None,
             "full_at": None, "kind": None, "calls": None, "duration": None,
@@ -418,6 +468,9 @@ class Store:
                     json.dumps(current["view"]) if current.get("view") is not None else None,
                 ),
             )
+        current["has_payloads"] = current.get("payloads") is not None
+        self._state_cache = current
+        self._meta_cache = None
 
     def plex_meta(self, rating_key: str) -> Optional[Dict]:
         with self._connect() as db:
@@ -441,6 +494,15 @@ class Store:
         with self._connect() as db:
             rows = db.execute("SELECT row_id FROM plex_history").fetchall()
         return {row[0] for row in rows}
+
+    def history_needs_guid(self) -> bool:
+        with self._connect() as db:
+            rows = db.execute("SELECT json FROM plex_history LIMIT 40").fetchall()
+        for raw in rows:
+            item = json.loads(raw[0])
+            if "guid" not in item and "grandparent_guid" not in item:
+                return True
+        return False
 
     def history_rows(self) -> List[Dict]:
         with self._connect() as db:

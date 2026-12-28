@@ -308,7 +308,7 @@
         row.setAttribute("aria-expanded", String(!open));
         var detail = document.getElementById(row.getAttribute("aria-controls"));
         detail.hidden = open;
-        if (!open) loadItemHistory(detail);
+        if (!open) ensureDetail(detail).then(function () { loadItemHistory(detail); });
         return;
       }
       var preset = ev.target.closest("[data-preset]");
@@ -326,6 +326,28 @@
     });
   }
 
+  function ensureDetail(detail) {
+    if (!detail || !detail.dataset.detailUrl || detail.dataset.ready === "1") {
+      return Promise.resolve();
+    }
+    if (detail._loading) return detail._loading;
+    detail._loading = fetch(detail.dataset.detailUrl, {
+      credentials: "same-origin",
+      headers: { "Accept": "text/html" }
+    }).then(function (resp) {
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      return resp.text();
+    }).then(function (html) {
+      detail.innerHTML = html;
+      detail.dataset.ready = "1";
+      var li = detail.closest(".item");
+      if (li && window.headroomPaint) window.headroomPaint(li.getAttribute("data-id"));
+    }).catch(function () {
+      detail._loading = null;
+    });
+    return detail._loading;
+  }
+
   function loadItemHistory(detail) {
     var box = detail && $("[data-item-history]", detail);
     if (!box || box.dataset.pending !== "1" || box.dataset.loaded === "1") return;
@@ -341,14 +363,31 @@
       }
       var html = '<ul class="watchers">';
       watchers.forEach(function (w) {
+        var rows = w.history || [];
+        var episode = rows.some(function (h) { return h.episode; });
         html += "<li><details class=\"watcher\"><summary><span class=\"watcher-name\">" +
-          escapeHtml(w.name) + "</span> <span class=\"watcher-when\">" +
-          escapeHtml(w.progress || "") + "</span></summary></details></li>";
+          escapeHtml(w.name) + "</span> <span class=\"watcher-far\">" +
+          escapeHtml(w.progress || "") + "</span></summary><div class=\"history\"><table><thead><tr>" +
+          "<th scope=\"col\">Date</th>" + (episode ? "<th scope=\"col\">Episode</th>" : "") +
+          "<th scope=\"col\">Watched</th></tr></thead><tbody>";
+        rows.forEach(function (h) {
+          html += "<tr><td>" + escapeHtml(dayLabel(h.ts)) + "</td>" +
+            (episode ? "<td>" + escapeHtml(h.episode || "–") + "</td>" : "") +
+            "<td>" + (h.complete ? "Finished" : escapeHtml(String(h.percent || 0)) + "%") + "</td></tr>";
+        });
+        html += "</tbody></table></div></details></li>";
       });
       html += "</ul>";
       box.innerHTML = html;
       box.dataset.pending = "0";
     }).catch(function () { box.dataset.loaded = "0"; });
+  }
+
+  function dayLabel(ts) {
+    if (!ts) return "–";
+    var d = new Date(Number(ts) * 1000);
+    var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    return d.getUTCDate() + " " + months[d.getUTCMonth()] + " " + d.getUTCFullYear();
   }
 
   function escapeHtml(value) {
@@ -407,6 +446,14 @@
     });
     var byId = {};
     rows.forEach(function (r) { byId[r.id] = r; });
+    window.headroomPaint = function (id) {
+      var row = byId[id];
+      if (!row) return;
+      $$("[data-season]", row.li).forEach(function (s) {
+        if (store.removed[s.getAttribute("data-season")]) s.remove();
+      });
+      paintRow(row);
+    };
 
     function picks(e) {
       if (chosen[e.id]) return chosen[e.id];
@@ -454,7 +501,10 @@
       var e = r.e, inUse = {};
       u.forEach(function (x) { inUse[x.id] = true; });
       var left = seasonsLeft(e), usual = defaultSeasons(e);
-      left.forEach(function (s) { $('[data-season="' + s.id + '"] [data-season-check]', r.li).checked = !!inUse[s.id]; });
+      left.forEach(function (s) {
+        var box = $('[data-season="' + s.id + '"] [data-season-check]', r.li);
+        if (box) box.checked = !!inUse[s.id];
+      });
 
       var isUsual = usual.length && u.length === usual.length && usual.every(function (s) { return inUse[s.id]; });
       var isAll = left.length && u.length === left.length;
@@ -473,7 +523,7 @@
           (inPlay ? " Includes a season still being watched or not yet reached." :
             stays ? " Current and upcoming seasons stay." : "");
       var note = $("[data-action-note]", r.li);
-      if (note.textContent !== text) note.textContent = text;
+      if (note && note.textContent !== text) note.textContent = text;
     }
 
     function render() {

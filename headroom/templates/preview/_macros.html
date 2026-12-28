@@ -69,7 +69,11 @@
 {%- for w in item.watchers[:limit] %}
 <span class="watch-line"><b>{{ w.name }}</b> <span>{{ how_far(w.progress) }}</span> <span>{{ w.last_watched_ts|ago }}</span></span>
 {%- else %}
+{%- if item.never %}
 <span class="watch-line"><b>Never watched</b> <span>added {{ item.added_ts|ago }}</span></span>
+{%- else %}
+<span class="watch-line"><b>Watched</b>{% if item.last_watched_ts %} <span>{{ item.last_watched_ts|ago }}</span>{% endif %}</span>
+{%- endif %}
 {%- endfor %}
 {%- if item.watchers|length > limit %}
 <span class="watch-line">and {{ item.watchers|length - limit }} more</span>
@@ -77,7 +81,7 @@
 {%- endmacro %}
 
 {% macro watch_history(item) %}
-{% if item.watchers %}
+{% if item.watchers and item.watchers[0].history %}
 <ul class="watchers">
   {% for w in item.watchers %}
   <li>
@@ -164,7 +168,12 @@ Not ranked: nothing before the current season
       <span class="keep-off">{{ icon('shield') }}</span><span class="keep-on">{{ icon('shield-on') }}</span>
     </button>
   </div>
-  <div class="item-detail" id="detail-{{ e.id }}" hidden>
+  <div class="item-detail" id="detail-{{ e.id }}" hidden
+       data-detail-url="{{ url_for('preview.api_item_detail', id=e.id) }}"></div>
+</li>
+{% endmacro %}
+
+{% macro entry_detail(e) %}
     <p class="index-line">{{ index_sentence(e) }}</p>
     {% if e.notes %}<p class="index-note">{{ e.notes|join(' ') }}</p>{% endif %}
 
@@ -196,17 +205,15 @@ Not ranked: nothing before the current season
     {% endif %}
 
     <h3>Watch history</h3>
-    <div data-item-history data-id="{{ e.id }}" data-pending="{{ '1' if e.history_pending else '0' }}"
+    <div data-item-history data-id="{{ e.id }}" data-pending="1"
          data-url="{{ url_for('preview.api_item_history') }}">
-    {{ watch_history(e) }}
+    <p class="card-sub">Loading watch history…</p>
     </div>
 
     <div class="detail-foot">
       {{ open_in(e.links, e.title) }}
       <button type="button" class="tip-btn btn btn-small" data-tip="{{ file_details(e) }}">File details</button>
     </div>
-  </div>
-</li>
 {% endmacro %}
 
 {% macro target_form(action, submit, value=300) %}

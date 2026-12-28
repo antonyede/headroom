@@ -192,6 +192,8 @@ def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, 
                     ("grandparent_title", ("grandparent_title",)),
                     ("parent_media_index", ("parent_media_index",)),
                     ("media_index", ("media_index",)),
+                    ("guid", ("guid",)),
+                    ("grandparent_guid", ("grandparent_guid",)),
                 ):
                     col = _pick(meta_cols, *names)
                     if col:
@@ -226,6 +228,8 @@ def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, 
                 "grandparent_title": item.get("grandparent_title"),
                 "parent_media_index": item.get("parent_media_index"),
                 "media_index": item.get("media_index"),
+                "guid": item.get("guid") or "",
+                "grandparent_guid": item.get("grandparent_guid") or "",
                 "watched_status": item.get("watched_status"),
                 "percent_complete": item.get("percent_complete"),
             })
@@ -325,7 +329,9 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
             }
         _attach_files(conn, items)
         _attach_guids(conn, items)
+        _attach_watch(conn, items)
         _roll_show_files(items)
+        _roll_watch(items)
         return items
     except sqlite3.Error as exc:
         raise LocalDbError("plex library read failed: %s" % exc) from exc
@@ -410,6 +416,147 @@ def _attach_guids(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
                 seen.add(guid)
                 unique.append(guid)
         item["guids"] = unique
+
+
+def _as_int(value: Any) -> Optional[int]:
+    if value in (None, ""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _empty_watch() -> Dict[str, Any]:
+    return {"view_count": 0, "view_rows": 0, "last_viewed_at": None, "partial": False}
+
+
+def _watch_from(view_count: int, view_rows: int, last_viewed_at: Optional[int]) -> Dict[str, Any]:
+    views = int(view_count or 0) + int(view_rows or 0)
+    seen = int(last_viewed_at) if last_viewed_at else None
+    return {
+        "view_count": int(view_count or 0),
+        "view_rows": int(view_rows or 0),
+        "last_viewed_at": seen,
+        "partial": bool(seen and views <= 0),
+    }
+
+
+def _attach_watch(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) -> None:
+    """Plex's own play counts. view_count or a views row is watched; a timestamp alone is partly."""
+    by_guid = {}
+    for item in items.values():
+        item["watch"] = _empty_watch()
+        guid = str(item.get("guid") or "")
+        if guid:
+            by_guid.setdefault(guid, []).append(item["rating_key"])
+    counts = {}  # type: Dict[str, Dict[str, Any]]
+
+    def bucket(key: str) -> Dict[str, Any]:
+        row = counts.setdefault(key, {"view_count": 0, "view_rows": 0, "last_viewed_at": None})
+        return row
+
+    def remember(key: str, view_count: int = 0, view_rows: int = 0, seen: Optional[int] = None) -> None:
+        row = bucket(str(key))
+        row["view_count"] += int(view_count or 0)
+        row["view_rows"] += int(view_rows or 0)
+        if seen and (row["last_viewed_at"] is None or int(seen) > int(row["last_viewed_at"])):
+            row["last_viewed_at"] = int(seen)
+
+    if _has_table(conn, "metadata_item_settings"):
+        cols = _columns(conn, "metadata_item_settings")
+        count_col = _pick(cols, "view_count", "viewCount")
+        seen_col = _pick(cols, "last_viewed_at", "lastViewedAt")
+        guid_col = _pick(cols, "guid")
+        meta_col = _pick(cols, "metadata_item_id", "metadataItemId")
+        if count_col or seen_col:
+            selected = []
+            if guid_col:
+                selected.append("%s AS guid" % _ident(guid_col))
+            else:
+                selected.append("'' AS guid")
+            if meta_col:
+                selected.append("%s AS metadata_item_id" % _ident(meta_col))
+            else:
+                selected.append("NULL AS metadata_item_id")
+            selected.append("%s AS view_count" % (_ident(count_col) if count_col else "0"))
+            selected.append("%s AS last_viewed_at" % (_ident(seen_col) if seen_col else "NULL"))
+            for raw in conn.execute("SELECT %s FROM metadata_item_settings" % ", ".join(selected)):
+                keys = []
+                if raw["metadata_item_id"] not in (None, ""):
+                    keys.append(str(raw["metadata_item_id"]))
+                keys.extend(by_guid.get(str(raw["guid"] or ""), []))
+                seen_keys = set()
+                for key in keys:
+                    if key in items and key not in seen_keys:
+                        seen_keys.add(key)
+                        remember(key, raw["view_count"] or 0, 0, _as_int(raw["last_viewed_at"]))
+    if _has_table(conn, "metadata_item_views"):
+        cols = _columns(conn, "metadata_item_views")
+        guid_col = _pick(cols, "guid")
+        meta_col = _pick(cols, "metadata_item_id", "metadataItemId")
+        seen_col = _pick(cols, "viewed_at", "viewedAt", "created_at")
+        if guid_col or meta_col:
+            selected = []
+            selected.append("%s AS guid" % (_ident(guid_col) if guid_col else "''"))
+            selected.append("%s AS metadata_item_id" % (_ident(meta_col) if meta_col else "NULL"))
+            selected.append("%s AS viewed_at" % (_ident(seen_col) if seen_col else "NULL"))
+            for raw in conn.execute("SELECT %s FROM metadata_item_views" % ", ".join(selected)):
+                keys = []
+                if raw["metadata_item_id"] not in (None, ""):
+                    keys.append(str(raw["metadata_item_id"]))
+                keys.extend(by_guid.get(str(raw["guid"] or ""), []))
+                seen_keys = set()
+                for key in keys:
+                    if key in items and key not in seen_keys:
+                        seen_keys.add(key)
+                        remember(key, 0, 1, _as_int(raw["viewed_at"]))
+    for key, row in counts.items():
+        if key in items:
+            items[key]["watch"] = _watch_from(row["view_count"], row["view_rows"], row["last_viewed_at"])
+
+
+def _roll_watch(items: Dict[str, Dict[str, Any]]) -> None:
+    """Episode plays count for the season and the show."""
+    by_parent = {}  # type: Dict[str, List[Dict[str, Any]]]
+    for item in items.values():
+        parent = item.get("parent_id")
+        if parent not in (None, "", 0, "0"):
+            by_parent.setdefault(str(parent), []).append(item)
+    for item in items.values():
+        if item.get("metadata_type") not in (2, "2", "show"):
+            continue
+        own = item.get("watch") or _empty_watch()
+        view_count = int(own.get("view_count") or 0)
+        view_rows = int(own.get("view_rows") or 0)
+        last = own.get("last_viewed_at")
+        seasons = {}
+        rolled_count = 0
+        rolled_rows = 0
+        rolled_last = None
+        for season in by_parent.get(item["rating_key"], []):
+            season_count = int((season.get("watch") or {}).get("view_count") or 0)
+            season_rows = int((season.get("watch") or {}).get("view_rows") or 0)
+            season_last = (season.get("watch") or {}).get("last_viewed_at")
+            number = season.get("index")
+            for episode in by_parent.get(season["rating_key"], []):
+                season_count += int((episode.get("watch") or {}).get("view_count") or 0)
+                season_rows += int((episode.get("watch") or {}).get("view_rows") or 0)
+                seen = (episode.get("watch") or {}).get("last_viewed_at")
+                if seen and (season_last is None or int(seen) > int(season_last)):
+                    season_last = int(seen)
+            if number not in (None, "", 0, "0"):
+                seasons[str(int(number))] = _watch_from(season_count, season_rows, season_last)
+            rolled_count += season_count
+            rolled_rows += season_rows
+            if season_last and (rolled_last is None or int(season_last) > int(rolled_last)):
+                rolled_last = int(season_last)
+        if view_count + view_rows <= 0:
+            view_count, view_rows = rolled_count, rolled_rows
+        if rolled_last and (last is None or int(rolled_last) > int(last)):
+            last = int(rolled_last)
+        item["watch"] = _watch_from(view_count, view_rows, last)
+        item["season_watch"] = seasons
 
 
 def _roll_show_files(items: Dict[str, Dict[str, Any]]) -> None:

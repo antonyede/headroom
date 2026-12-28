@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from .. import categories
+from .. import categories, match
 
 NOW = int(datetime(2026, 12, 27, 19, 0, tzinfo=timezone.utc).timestamp())
 GiB = 1024 ** 3
@@ -25,6 +26,8 @@ INACTIVE_DAYS = 182
 ABANDON_DAYS = 90
 PLAN_CAP_GB = 2000
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+WATCH_VERSION = 1
+_YEAR_TAIL = re.compile(r"\s*\((?:19|20)\d{2}\)\s*$")
 _CACHE = {}  # type: Dict[str, Any]
 _RUNTIME = {"payloads": None, "now": None, "view": None}  # type: Dict[str, Any]
 
@@ -169,6 +172,167 @@ def bitrate_mbps(size: int, runtime_min: int) -> float:
 
 def _norm(title: str) -> str:
     return " ".join((title or "").lower().split())
+
+
+def _play_title(title: str) -> str:
+    """Title key for plays. A trailing (YYYY) is the year, not part of the name."""
+    return _norm(_YEAR_TAIL.sub("", str(title or "")))
+
+
+def _guid_keys(value: Any) -> List[str]:
+    text = str(value or "").strip()
+    if not text:
+        return []
+    keys = [text.lower()]
+    for token in match.guid_tokens(text):
+        lowered = token.lower()
+        if lowered not in keys:
+            keys.append(lowered)
+    return keys
+
+
+def _play_id(row: Dict) -> Any:
+    if row.get("id") not in (None, ""):
+        return ("id", row.get("id"))
+    return ("row", row.get("date"), row.get("rating_key"), row.get("user"),
+            row.get("media_index"), row.get("title"), row.get("grandparent_title"))
+
+
+def _take_plays(buckets: List[Optional[List[Dict]]], found: List[Dict], seen: set) -> None:
+    for bucket in buckets:
+        for row in bucket or []:
+            key = _play_id(row)
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append(row)
+
+
+def _watch_payload() -> Dict[str, Any]:
+    payload = _optional_payload("plex_watch.json", {}) or {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _alias_keys(rating_key: str, aliases: Dict[str, List[str]]) -> List[str]:
+    keys = []
+    if rating_key:
+        keys.append(str(rating_key))
+    for key in aliases.get(str(rating_key) or "", []) or []:
+        if str(key) not in keys:
+            keys.append(str(key))
+    return keys
+
+
+def _item_guids(rating_key: str, aliases: Dict[str, List[str]], guid_map: Dict[str, List[str]],
+                extra: Optional[List[str]] = None) -> List[str]:
+    found = []
+    for key in _alias_keys(rating_key, aliases):
+        for guid in guid_map.get(key) or []:
+            if guid and guid not in found:
+                found.append(guid)
+    for guid in extra or []:
+        if guid and guid not in found:
+            found.append(guid)
+    return found
+
+
+def _movie_guids(movie: Dict) -> List[str]:
+    found = []
+    if movie.get("tmdbId") not in (None, "", 0, "0"):
+        found.append("tmdb://%s" % movie["tmdbId"])
+    if movie.get("imdbId") not in (None, "", 0, "0"):
+        ident = str(movie["imdbId"]).lower()
+        if not ident.startswith("tt"):
+            ident = "tt" + ident
+        found.append("imdb://%s" % ident)
+    return found
+
+
+def _show_guids(series: Dict) -> List[str]:
+    found = []
+    if series.get("tvdbId") not in (None, "", 0, "0"):
+        found.append("tvdb://%s" % series["tvdbId"])
+    if series.get("tmdbId") not in (None, "", 0, "0"):
+        found.append("tmdb://%s" % series["tmdbId"])
+    if series.get("imdbId") not in (None, "", 0, "0"):
+        ident = str(series["imdbId"]).lower()
+        if not ident.startswith("tt"):
+            ident = "tt" + ident
+        found.append("imdb://%s" % ident)
+    return found
+
+
+def _merged_watch(keys: List[str], table: Dict[str, Dict]) -> Dict[str, Any]:
+    view_count = 0
+    view_rows = 0
+    last = None
+    partial = False
+    for key in keys:
+        row = table.get(str(key)) or {}
+        view_count += int(row.get("view_count") or 0)
+        view_rows += int(row.get("view_rows") or 0)
+        seen = parse_ts(row.get("last_viewed_at"))
+        if seen and (last is None or seen > last):
+            last = seen
+        partial = partial or bool(row.get("partial"))
+    views = view_count + view_rows
+    return {
+        "view_count": view_count,
+        "view_rows": view_rows,
+        "last_viewed_at": last,
+        "partial": bool(last and views <= 0) or (partial and views <= 0),
+    }
+
+
+def _apply_plex_watch(last: Optional[int], play_count: int, watch: Dict[str, Any]
+                      ) -> Tuple[Optional[int], int, bool, bool]:
+    """Plex view_count or a views row counts as watched. A timestamp alone is partly."""
+    views = int(watch.get("view_count") or 0) + int(watch.get("view_rows") or 0)
+    seen = parse_ts(watch.get("last_viewed_at"))
+    watched = views > 0
+    partial = (not watched) and (bool(watch.get("partial")) or seen is not None)
+    if (watched or partial) and last is None and seen is not None:
+        last = seen
+    if watched:
+        play_count = max(int(play_count or 0), views)
+    return last, play_count, watched, partial
+
+
+def strip_play_history(view: Dict[str, Any]) -> Dict[str, Any]:
+    """Drop per-play rows from a saved view. The detail panel loads them on open."""
+    def slim(watchers):
+        out = []
+        for watcher in watchers or []:
+            row = dict(watcher)
+            row.pop("history", None)
+            out.append(row)
+        return out
+
+    for entry in view.get("entries") or []:
+        if entry.get("watchers"):
+            entry["watchers"] = slim(entry["watchers"])
+    for item in view.get("oversized") or []:
+        if item.get("watchers"):
+            item["watchers"] = slim(item["watchers"])
+    view["watch_version"] = WATCH_VERSION
+    return view
+
+
+def view_has_play_history(view: Optional[Dict[str, Any]]) -> bool:
+    if not view:
+        return False
+    for entry in view.get("entries") or []:
+        for watcher in entry.get("watchers") or []:
+            if watcher.get("history"):
+                return True
+    return False
+
+
+def library_entries() -> List[Dict]:
+    view = _RUNTIME.get("view")
+    if view and view.get("entries") is not None and _RUNTIME.get("payloads") is None:
+        return list(view.get("entries") or [])
+    return build_library()["entries"]
 
 
 def _complete(row: Dict) -> bool:
@@ -337,29 +501,75 @@ def build_library() -> Dict:
     season_quality = flags.get("season_quality") or {}
     history_incomplete = bool(flags.get("history_incomplete"))
     history = _rows("get_history.json")
+    watch_payload = _watch_payload()
+    aliases = watch_payload.get("aliases") or {}
+    guid_map = watch_payload.get("guids") or {}
+    item_watch = watch_payload.get("items") or {}
+    season_watch = watch_payload.get("seasons") or {}
 
     movie_plays = {}  # type: Dict[str, List[Dict]]
     show_plays = {}  # type: Dict[str, List[Dict]]
-    season_plays = {}  # type: Dict[str, List[Dict]]
     movie_plays_by_key = {}  # type: Dict[str, List[Dict]]
     show_plays_by_key = {}  # type: Dict[str, List[Dict]]
-    season_plays_by_key = {}  # type: Dict[str, List[Dict]]
+    movie_plays_by_guid = {}  # type: Dict[str, List[Dict]]
+    show_plays_by_guid = {}  # type: Dict[str, List[Dict]]
     for row in history:
         if row.get("media_type") == "movie":
-            key = _norm(row.get("title") or "") + "|" + str(row.get("year") or "")
-            movie_plays.setdefault(key, []).append(row)
+            title = _play_title(row.get("title") or "")
+            year = str(row.get("year") or "")
+            movie_plays.setdefault(title + "|" + year, []).append(row)
+            if not year:
+                movie_plays.setdefault(title + "|", []).append(row)
             rating_key = str(row.get("rating_key") or "")
             if rating_key:
                 movie_plays_by_key.setdefault(rating_key, []).append(row)
+            for token in _guid_keys(row.get("guid")):
+                movie_plays_by_guid.setdefault(token, []).append(row)
         elif row.get("media_type") == "episode":
-            show = _norm(row.get("grandparent_title") or "")
+            show = _play_title(row.get("grandparent_title") or "")
             show_plays.setdefault(show, []).append(row)
-            season_plays.setdefault(show + "|" + str(row.get("parent_media_index") or ""), []).append(row)
             show_key = str(row.get("grandparent_rating_key") or "")
             if show_key:
                 show_plays_by_key.setdefault(show_key, []).append(row)
-                season_plays_by_key.setdefault(
-                    show_key + "|" + str(row.get("parent_media_index") or ""), []).append(row)
+            for token in _guid_keys(row.get("grandparent_guid") or row.get("guid")):
+                show_plays_by_guid.setdefault(token, []).append(row)
+
+    def movie_plays_for(title, year, plex_key, extra_guids):
+        found = []
+        seen = set()
+        keys = _alias_keys(plex_key, aliases)
+        _take_plays([movie_plays_by_key.get(key) for key in keys], found, seen)
+        guids = _item_guids(plex_key, aliases, guid_map, extra_guids)
+        guid_buckets = []
+        for guid in guids:
+            for token in _guid_keys(guid):
+                guid_buckets.append(movie_plays_by_guid.get(token))
+        _take_plays(guid_buckets, found, seen)
+        if not found:
+            bare = _play_title(title)
+            year_text = str(year or "")
+            _take_plays([
+                movie_plays.get(bare + "|" + year_text),
+                movie_plays.get(bare + "|") if not year_text else None,
+            ], found, seen)
+            if not found and year_text:
+                _take_plays([movie_plays.get(bare + "|")], found, seen)
+        return found
+
+    def show_plays_for(title, plex_key, extra_guids):
+        found = []
+        seen = set()
+        keys = _alias_keys(plex_key, aliases)
+        _take_plays([show_plays_by_key.get(key) for key in keys], found, seen)
+        guids = _item_guids(plex_key, aliases, guid_map, extra_guids)
+        guid_buckets = []
+        for guid in guids:
+            for token in _guid_keys(guid):
+                guid_buckets.append(show_plays_by_guid.get(token))
+        _take_plays(guid_buckets, found, seen)
+        if not found:
+            _take_plays([show_plays.get(_play_title(title))], found, seen)
+        return found
 
     movie_media = {_norm(r["title"]) + "|" + str(r.get("year") or ""): r
                    for r in _rows("get_library_media_info_movies.json")}
@@ -390,16 +600,18 @@ def build_library() -> Dict:
         item_id = "movie-%s" % movie["id"]
         res = resolution_label(quality.get("resolution") or media.get("video_resolution")
                                or media_info.get("resolution"))
-        plays = (movie_plays_by_key.get(plex_key) if plex_key else None) or movie_plays.get(key) or []
+        plays = movie_plays_for(movie["title"], movie.get("year"), plex_key, _movie_guids(movie))
         last, play_count, names = _play_stats(plays)
         if last is None:
             last = parse_ts(media.get("last_played"))
             play_count = int(media.get("play_count") or play_count or 0)
+        plex_seen = _merged_watch(_alias_keys(plex_key, aliases), item_watch)
+        last, play_count, plex_watched, plex_partial = _apply_plex_watch(last, play_count, plex_seen)
         watchers = _watchers(plays, inactive, "movie")
         added = parse_ts(movie.get("added")) or parse_ts(file_info.get("dateAdded")) or parse_ts(media.get("added_at")) or clock()
         size = int(file_info.get("size") or movie.get("sizeOnDisk") or 0)
         runtime = int(movie.get("runtime") or 0)
-        never = last is None
+        never = last is None and not plex_watched
         inactive_only = bool(watchers) and all(w["inactive"] for w in watchers)
         was_favourite = _favourite_raw(play_count, len(watchers))
         favourite = was_favourite and not inactive_only
@@ -424,7 +636,8 @@ def build_library() -> Dict:
             "history_pending": not watchers and last is not None,
             "added_ts": added, "last_watched_ts": last, "torrent": torrent,
             "notes": _notes(grace, favourite, inactive_only, was_favourite,
-                            False, 0, False, is_kept),
+                            False, 0, False, is_kept) + (
+                                ["Partly watched in Plex."] if plex_partial and not plays else []),
             "watchers": watchers,
             "manager": "Radarr", "monitored": bool(movie.get("monitored")),
             "quality": quality_label(quality, res),
@@ -447,16 +660,18 @@ def build_library() -> Dict:
         show_id = "show-%s" % series["id"]
         title = series["title"]
         plex_key = str(series.get("_plex_key") or "")
-        plays = (show_plays_by_key.get(plex_key) if plex_key else None) or show_plays.get(_norm(title)) or []
+        plays = show_plays_for(title, plex_key, _show_guids(series))
         last, play_count, _names = _play_stats(plays)
         watchers = _watchers(plays, inactive, "show")
         show_status = "continuing" if series.get("status") == "continuing" else "ended"
-        media_show = show_media_by_key.get(plex_key) or show_media.get(_norm(title)) or {}
+        media_show = show_media_by_key.get(plex_key) or show_media.get(_play_title(title)) or show_media.get(_norm(title)) or {}
         if last is None:
             last = parse_ts(media_show.get("last_played"))
             play_count = int(media_show.get("play_count") or play_count or 0)
+        plex_seen = _merged_watch(_alias_keys(plex_key, aliases), item_watch)
+        last, play_count, plex_watched, plex_partial = _apply_plex_watch(last, play_count, plex_seen)
         added_show = parse_ts(series.get("added")) or parse_ts(media_show.get("added_at")) or clock()
-        never = last is None
+        never = last is None and not plex_watched
         inactive_only = bool(watchers) and all(w["inactive"] for w in watchers)
         was_favourite = _show_favourite(plays, len(watchers))
         favourite = was_favourite and not inactive_only
@@ -474,9 +689,16 @@ def build_library() -> Dict:
             media = season_media.get(_norm(title) + "|" + str(number)) or {}
             qinfo = season_quality.get(season_id) or {}
             res = resolution_label(qinfo.get("resolution") or media.get("video_resolution"))
-            s_plays = ((season_plays_by_key.get(plex_key + "|" + str(number)) if plex_key else None)
-                       or season_plays.get(_norm(title) + "|" + str(number)) or [])
+            s_plays = [row for row in plays if str(row.get("parent_media_index") or "") == str(number)]
             s_last, s_count, s_names = _play_stats(s_plays)
+            season_seen = {}
+            for key in _alias_keys(plex_key, aliases):
+                row = season_watch.get(key + "|" + str(number))
+                if row:
+                    season_seen = _merged_watch([key + "|" + str(number)], {key + "|" + str(number): row})
+                    if int(season_seen.get("view_count") or 0) + int(season_seen.get("view_rows") or 0) > 0 or season_seen.get("last_viewed_at"):
+                        break
+            s_last, s_count, s_watched, _s_partial = _apply_plex_watch(s_last, s_count, season_seen)
             s_watchers = _watchers(s_plays, inactive, "show")
             added = parse_ts(media.get("added_at")) or added_show
             airing = bool(stats.get("nextAiring")) or (
@@ -496,13 +718,15 @@ def build_library() -> Dict:
                 "_airing": airing, "_plays": s_count, "_resolution": res,
                 "_runtime_min": runtime * files,
                 "_favourite": s_favourite,
-                "_never": s_last is None,
+                "_never": s_last is None and not s_watched,
                 "_once": (s_last is not None and len(s_watchers) == 1
                           and not _show_rewatched(s_plays)),
                 "_watchers": s_watchers,
                 "_names": s_names,
             })
 
+        if not seasons and not plex_key:
+            continue
         on_disk_episodes = sum(s["episodes"] for s in seasons)
         abandoned = _abandoned(plays, last, on_disk_episodes)
         abandon_episodes = _abandon_count(plays) if abandoned else 0
@@ -573,7 +797,8 @@ def build_library() -> Dict:
             "added_ts": min([s["added_ts"] for s in seasons] or [added_show]),
             "last_watched_ts": last, "torrent": torrent,
             "notes": _notes(grace_note, favourite, inactive_only, was_favourite,
-                            abandoned, abandon_episodes, status == "protected", is_kept),
+                            abandoned, abandon_episodes, status == "protected", is_kept) + (
+                                ["Partly watched in Plex."] if plex_partial and not plays else []),
             "watchers": watchers,
             "manager": "Sonarr", "monitored": bool(series.get("monitored")),
             "quality": seasons[0]["quality"] if seasons else "",
@@ -599,12 +824,14 @@ def build_library() -> Dict:
         if not item_id:
             continue
         plex_key = str(movie.get("rating_key") or "")
-        plays = movie_plays_by_key.get(plex_key) or []
+        plays = movie_plays_for(movie.get("title") or "", movie.get("year"), plex_key, list(movie.get("guids") or []))
         last, play_count, _names = _play_stats(plays)
+        plex_seen = _merged_watch(_alias_keys(plex_key, aliases), item_watch)
+        last, play_count, plex_watched, _plex_partial = _apply_plex_watch(last, play_count, plex_seen)
         watchers = _watchers(plays, inactive, "movie")
         added = parse_ts(movie.get("added_at")) or clock()
         size = int(movie.get("bytes") or 0)
-        never = last is None
+        never = last is None and not plex_watched
         grace = _in_grace(added)
         status = "new" if grace else "ranked"
         reclaim = 0 if grace else size
@@ -808,7 +1035,12 @@ def _public_season(season: Dict) -> Dict:
 
 def public_entry(entry: Dict) -> Dict:
     skip = {"links_src", "poster_key"}
-    return {k: v for k, v in entry.items() if not k.startswith("_") and k not in skip}
+    row = {k: v for k, v in entry.items() if not k.startswith("_") and k not in skip}
+    if row.get("watchers"):
+        row["watchers"] = [{k: v for k, v in watcher.items() if k != "history"}
+                           for watcher in row["watchers"]]
+        row["history_pending"] = True
+    return row
 
 
 def build_oversized(library: Optional[Dict] = None) -> List[Dict]:
@@ -1314,6 +1546,10 @@ def decorate(entries: List[Dict], oversized: List[Dict], links: Dict[str, str],
     over = []
     for item in oversized:
         row = {k: v for k, v in item.items() if k not in ("poster_key", "links_src")}
+        if row.get("watchers"):
+            row["watchers"] = [{k: v for k, v in watcher.items() if k != "history"}
+                               for watcher in row["watchers"]]
+            row["history_pending"] = True
         key = item.get("poster_key")
         row["poster_url"] = poster_for(key) if key else None
         kind = "show" if str(item["id"]).startswith("season-") else item["kind"]
@@ -1468,8 +1704,12 @@ def page_data(state: str = "ready") -> Dict:
 
 
 def art_spec(entry_id: str) -> Optional[Dict]:
-    library = build_library()
-    for entry in library["entries"]:
+    view = _RUNTIME.get("view")
+    if view and view.get("entries") is not None and _RUNTIME.get("payloads") is None:
+        entries = view.get("entries") or []
+    else:
+        entries = build_library()["entries"]
+    for entry in entries:
         if entry["id"] == entry_id or any(s["id"] == entry_id for s in entry.get("seasons") or []):
             hue = user_hue(entry["title"]) % 360
             variant = sum(ord(ch) for ch in entry_id) % 4
