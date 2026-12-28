@@ -15,7 +15,7 @@ import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import localdb, match, servarr, transmission
+from . import localdb, match, servarr, space, transmission
 from .config import Config
 from .preview import model
 from .radarr import Radarr
@@ -64,9 +64,21 @@ def activate(cfg: Config, store=None) -> str:
         model.clear_runtime()
         model.use_runtime(None, None)
         return mode
+    state = store.library_state() if store is not None else None
     payloads = load_payloads(store)
-    model.use_runtime(payloads, int(time.time()))
+    view = (state or {}).get("view")
+    if not view:
+        model.use_runtime(payloads, int(time.time()))
+        view = model.page_data()
+        if store is not None:
+            store.save_library_state(view=view)
+    model.use_runtime(payloads, int(time.time()), view)
     return mode
+
+
+def _build_view(payloads: Dict[str, Any], now: int) -> Dict[str, Any]:
+    model.use_runtime(payloads, int(now))
+    return model.page_data()
 
 
 def load_payloads(store) -> Dict[str, Any]:
@@ -97,9 +109,15 @@ def cached_index(cfg: Config, store=None) -> Dict[str, Any]:
     for show in series:
         if show.get("_thumb"):
             thumbs["show-%s" % show["id"]] = show["_thumb"]
+    plex_movies = {}
+    for row in ((state.get("payloads") or {}).get("plex_movies.json") or []):
+        plex_movies[str(row.get("id"))] = row
+        if row.get("thumb"):
+            thumbs[str(row.get("id"))] = row["thumb"]
     index = {
         "movies": {int(m["id"]): m for m in movies},
         "series": {int(s["id"]): s for s in series},
+        "plex_movies": plex_movies,
         "episode_files": {},
         "torrents": (payloads.get("_torrents") or []),
         "thumbs": thumbs,
@@ -267,7 +285,7 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
         shows_media = _payload_rows(payloads, "get_library_media_info_shows.json")
         meta_before = servarr.call_count()
         if movies_media or shows_media:
-            movies_media, shows_media, plex_source, plex_items = _enrich_from_plex(
+            movies_media, shows_media, plex_source, plex_items, plex_sections = _enrich_from_plex(
                 cfg, movies_media, shows_media)
             store.save_library_state(plex_source=plex_source)
             payloads, movies, series = _assemble(
@@ -277,7 +295,7 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
                 history_done,
                 (payloads or {}).get("torrents.json"),
                 (payloads or {}).get("_torrents"),
-                plex_items,
+                plex_items, plex_sections,
             )
             state["payloads"] = payloads
         elif page and payloads and payloads.get("get_history.json"):
@@ -308,6 +326,7 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
             log.info("Hourly job finished in %.1fs with %d calls; library unchanged", duration, calls)
             return {"ok": True, "calls": calls, "duration": duration, "kind": "hourly", "unchanged": True}
         marks = _marks(movies, series, store)
+        store.save_library_state(payloads=state.get("payloads"), movies=movies, series=series)
         snapshots.capture(cfg, store, stamp, movies=movies, series=series)
         calls = servarr.call_count()
         duration = time.time() - started
@@ -317,6 +336,7 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
             calls=calls, duration=round(duration, 2), error=None, failures=0,
             next_at=None, dirty="library",
             history_complete=1 if history_done else 0,
+            view=_build_view(state.get("payloads") or {}, stamp),
             **marks
         )
         log.info("Hourly job finished in %.1fs with %d calls", duration, calls)
@@ -412,7 +432,7 @@ def sync(cfg: Config, store, full: Optional[bool] = None, force: bool = False) -
             library_at=now, full_at=now if full else state.get("full_at"),
             daily_day=time.strftime("%Y-%m-%d") if full else state.get("daily_day"),
             kind=kind, calls=calls, duration=round(duration, 2), error=None,
-            failures=0, next_at=None, dirty=None, **marks
+            failures=0, next_at=None, dirty=None, view=_build_view(payloads, now), **marks
         )
         invalidate()
         log.info("Library %s sync finished in %.1fs with %d calls", kind, duration, calls)
@@ -457,12 +477,13 @@ def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], L
             shows_media.extend(tautulli.library_media(section))
 
     users = _load_users(cfg, tautulli)
-    movies_media, shows_media, plex_source, plex_items = _enrich_from_plex(cfg, movies_media, shows_media)
+    movies_media, shows_media, plex_source, plex_items, plex_sections = _enrich_from_plex(cfg, movies_media, shows_media)
     _fresh, history_done = _pull_history(cfg, store, tautulli, incremental_only=bool((store.library_state() or {}).get("history_complete")))
     store.save_library_state(plex_source=plex_source)
     torrents, torrent_rows = _torrent_flags(cfg, movies, series)
     return _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
-                     users, libraries, history_done, torrents, torrent_rows, plex_items)
+                     users, libraries, history_done, torrents, torrent_rows, plex_items,
+                     plex_sections)
 
 
 def _payload_rows(payloads, name: str) -> List[Dict]:
@@ -476,7 +497,7 @@ def _payload_rows(payloads, name: str) -> List[Dict]:
 
 def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
               users, libraries, history_done, torrents=None, torrent_rows=None,
-              plex_items=None):
+              plex_items=None, plex_sections=None):
     mappings = cfg.library_path_map
     history = store.history_rows()
     budget = {"left": cfg.library_metadata_budget}
@@ -486,27 +507,27 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
     show_by_path = match.show_paths(series)
 
     plex_for_movie = {}
-    for row in movies_media:
-        hit, thumb = _match_row(store, tautulli, row, "movie", movies, movie_by_id,
-                                movie_by_path, mappings, budget, cfg)
-        if hit is None:
-            continue
-        plex_for_movie[int(hit["id"])] = row
-        hit["_plex_key"] = str(row.get("rating_key") or "")
-        hit["_thumb"] = thumb or _plex_thumb(row)
-
     plex_for_show = {}
-    for row in shows_media:
-        hit, thumb = _match_row(store, tautulli, row, "show", series, show_by_id,
-                                show_by_path, mappings, budget, cfg)
-        if hit is None:
-            continue
-        plex_for_show[int(hit["id"])] = row
-        hit["_plex_key"] = str(row.get("rating_key") or "")
-        hit["_thumb"] = thumb or _plex_thumb(row)
-
-    _attach_plex_items(plex_items, movies, series, movie_by_id, movie_by_path,
-                       show_by_id, show_by_path, mappings, plex_for_movie, plex_for_show)
+    if plex_items:
+        _link_managers(movies, series, plex_items, movies_media, shows_media, mappings,
+                       plex_for_movie, plex_for_show)
+    else:
+        for row in movies_media:
+            hit, thumb = _match_row(store, tautulli, row, "movie", movies, movie_by_id,
+                                    movie_by_path, mappings, budget, cfg)
+            if hit is None:
+                continue
+            plex_for_movie[int(hit["id"])] = row
+            hit["_plex_key"] = str(row.get("rating_key") or "")
+            hit["_thumb"] = thumb or _plex_thumb(row)
+        for row in shows_media:
+            hit, thumb = _match_row(store, tautulli, row, "show", series, show_by_id,
+                                    show_by_path, mappings, budget, cfg)
+            if hit is None:
+                continue
+            plex_for_show[int(hit["id"])] = row
+            hit["_plex_key"] = str(row.get("rating_key") or "")
+            hit["_thumb"] = thumb or _plex_thumb(row)
 
     movie_title = {}
     for movie in movies:
@@ -583,8 +604,207 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
         },
         "directories.json": {"ts": int(time.time()), "total": 0, "root_path": "",
                              "root": {"bytes": 0, "children": {}}},
+        "plex_movies.json": _untracked_movies(movies, plex_items, plex_for_movie, plex_sections),
     }
+    space_view = _space_breakdown(
+        cfg, movies, series, plex_sections, payloads["plex_movies.json"], int(quota.get("used") or 0))
+    payloads["space.json"] = space_view
+    quota.update(space_view.get("quota") or {})
+    payloads["quota.json"] = quota
     return payloads, movies, series
+
+
+def _link_managers(movies, series, plex_items, movies_media, shows_media, mappings,
+                  plex_for_movie, plex_for_show):
+    """Link each Radarr movie and Sonarr show to one Plex item.
+
+    External ids from tag_type 314 win, then file paths, then a unique title
+    and year. Tautulli rows only supply the thumb and play counts.
+    """
+    media_by_key = {}
+    for row in list(movies_media or []) + list(shows_media or []):
+        key = str(row.get("rating_key") or "")
+        if key:
+            media_by_key[key] = row
+    movie_rows = _catalog(plex_items, 1)
+    show_rows = _catalog(plex_items, 2)
+    _link_kind(movies, movie_rows, "movie", mappings, media_by_key, plex_for_movie,
+               {"tmdb": "tmdbId", "imdb": "imdbId"})
+    _link_kind(series, show_rows, "show", mappings, media_by_key, plex_for_show,
+               {"tvdb": "tvdbId", "imdb": "imdbId", "tmdb": "tmdbId"})
+
+
+def _catalog(plex_items, metadata_type: int) -> List[Dict]:
+    rows = []
+    for item in (plex_items or {}).values():
+        if item.get("metadata_type") not in (metadata_type, str(metadata_type)):
+            continue
+        rows.append({
+            "rating_key": str(item.get("rating_key") or ""),
+            "title": item.get("title") or "",
+            "year": item.get("year"),
+            "guids": list(item.get("guids") or []),
+            "guid": item.get("guid") or "",
+            "files": list(item.get("files") or []),
+            "file": (item.get("files") or [""])[0],
+            "added_at": item.get("added_at"),
+            "size": item.get("size") or 0,
+            "library_section_id": item.get("library_section_id"),
+            "thumb": "",
+        })
+    return rows
+
+
+def _link_kind(managers, plex_rows, kind, mappings, media_by_key, bucket, fields):
+    by_guid = {}
+    by_path = {}
+    for row in plex_rows:
+        for guid_kind, ident in match.guids_from_metadata(row).items():
+            by_guid.setdefault((guid_kind, ident), []).append(row)
+        for path in _row_paths(row):
+            rewritten = match.rewrite_path(path, mappings)
+            by_path.setdefault(rewritten, row)
+            parent = os.path.dirname(rewritten)
+            by_path.setdefault(parent, row)
+            if kind == "show":
+                by_path.setdefault(os.path.dirname(parent), row)
+    taken = set()
+    for manager in managers:
+        hit = _manager_plex_hit(manager, plex_rows, by_guid, by_path, mappings, kind, fields, taken)
+        if hit is None:
+            continue
+        taken.add(hit["rating_key"])
+        media = media_by_key.get(hit["rating_key"]) or {}
+        row = dict(hit)
+        for key in ("thumb", "last_played", "play_count", "video_resolution", "video_codec"):
+            if media.get(key) not in (None, ""):
+                row[key] = media.get(key)
+        bucket[int(manager["id"])] = row
+        manager["_plex_key"] = hit["rating_key"]
+        manager["_thumb"] = row.get("thumb") or _plex_thumb(row)
+
+
+def _manager_plex_hit(manager, plex_rows, by_guid, by_path, mappings, kind, fields, taken):
+    for guid_kind, field in fields.items():
+        value = manager.get(field)
+        if value in (None, "", 0, "0"):
+            continue
+        ident = str(value)
+        if guid_kind == "imdb" and not ident.startswith("tt"):
+            ident = "tt" + ident
+        if guid_kind == "imdb":
+            ident = ident.lower()
+        choices = [row for row in by_guid.get((guid_kind, ident), []) if row["rating_key"] not in taken]
+        if len(choices) == 1:
+            return choices[0]
+        if len(choices) > 1:
+            return choices[0]
+    paths = match.movie_paths([manager]) if kind == "movie" else match.show_paths([manager])
+    for path in paths:
+        rewritten = match.rewrite_path(path, mappings)
+        row = by_path.get(rewritten) or by_path.get(os.path.dirname(rewritten))
+        if row is not None and row["rating_key"] not in taken:
+            return row
+    title_hit, ambiguous = match.match_title_year(manager.get("title") or "", manager.get("year"), plex_rows)
+    if title_hit is not None and not ambiguous and title_hit["rating_key"] not in taken:
+        return title_hit
+    return None
+
+
+def _section_kind(section: Dict) -> str:
+    name = str(section.get("name") or "").strip().lower()
+    kind = section.get("section_type")
+    if any(word in name for word in ("sport", "doc", "audiobook", "audio book")):
+        return "other"
+    if kind in (1, "1"):
+        return "movies"
+    if kind in (2, "2"):
+        return "tv"
+    if kind in (8, "8"):
+        return "music"
+    return "other"
+
+
+def _untracked_movies(movies, plex_items, plex_for_movie, plex_sections) -> List[Dict]:
+    matched = {str(row.get("rating_key") or "") for row in plex_for_movie.values()}
+    movie_sections = {
+        str(section.get("id"))
+        for section in (plex_sections or [])
+        if _section_kind(section) == "movies"
+    }
+    rows = []
+    for item in (plex_items or {}).values():
+        if item.get("metadata_type") not in (1, "1"):
+            continue
+        key = str(item.get("rating_key") or "")
+        if not key or key in matched:
+            continue
+        section = str(item.get("library_section_id") or "")
+        if movie_sections and section and section not in movie_sections:
+            continue
+        files = list(item.get("files") or [])
+        rows.append({
+            "id": "plex-%s" % key,
+            "rating_key": key,
+            "title": item.get("title") or "Untitled",
+            "year": item.get("year") or 0,
+            "bytes": int(item.get("size") or 0),
+            "added_at": item.get("added_at"),
+            "path": os.path.dirname(files[0]) if files else "",
+            "files": files,
+            "section_id": section,
+            "thumb": "/library/metadata/%s/thumb" % key,
+        })
+    return rows
+
+
+def _space_breakdown(cfg, movies, series, plex_sections, untracked, used: int = 0) -> Dict[str, Any]:
+    groups = {"movies": [], "tv": [], "music": [], "other": []}
+    for section in plex_sections or []:
+        groups[_section_kind(section)].extend(section.get("roots") or [])
+    if not any(groups.values()):
+        for movie in movies:
+            folder = os.path.dirname(match.norm_path(movie.get("path") or ""))
+            if folder and folder not in groups["movies"]:
+                groups["movies"].append(folder)
+        for show in series:
+            folder = os.path.dirname(match.norm_path(show.get("path") or ""))
+            if folder and folder not in groups["tv"]:
+                groups["tv"].append(folder)
+    downloads = space.download_roots(cfg.scan_path)
+    measured = space.measure_categories([
+        ("movies", groups["movies"]),
+        ("tv", groups["tv"]),
+        ("music", groups["music"]),
+        ("other", groups["other"]),
+        ("downloads", downloads),
+    ])
+    if not any(measured.values()):
+        return {"quota": {}, "roots": groups, "downloads": downloads}
+    managed_roots = [match.norm_path(movie.get("path") or "") for movie in movies if movie.get("path")]
+    untracked_bytes = 0
+    for row in untracked or []:
+        untracked_bytes += int(row.get("bytes") or 0)
+    movies_total = measured.get("movies") or radarr_bytes(movies) + untracked_bytes
+    managed = max(movies_total - untracked_bytes, 0)
+    if managed_roots and measured.get("movies"):
+        managed = min(managed, measured["movies"])
+    quota = {
+        "movies_bytes": movies_total,
+        "movies_managed_bytes": managed,
+        "movies_untracked_bytes": untracked_bytes,
+        "tv_bytes": measured.get("tv") or sonarr_bytes(series),
+        "music_bytes": measured.get("music") or 0,
+        "downloads_bytes": measured.get("downloads") or 0,
+        "other_bytes": (measured.get("other") or 0) + (measured.get("downloads") or 0),
+        "other_only_bytes": measured.get("other") or 0,
+    }
+    accounted = (quota["movies_bytes"] + quota["tv_bytes"] + quota["music_bytes"]
+                 + quota["other_only_bytes"] + quota["downloads_bytes"])
+    if used and accounted < used:
+        quota["other_only_bytes"] += used - accounted
+        quota["other_bytes"] += used - accounted
+    return {"quota": quota, "roots": groups, "downloads": downloads, "measured": measured}
 
 
 def _plex_thumb(row: Dict) -> str:
@@ -794,15 +1014,16 @@ def _load_users(cfg, tautulli) -> List[Dict]:
 def _enrich_from_plex(cfg, movies_media, shows_media):
     path = localdb.detect_plex(cfg.plex_db_path)
     if not path:
-        return movies_media, shows_media, "Tautulli media rows", {}
+        return movies_media, shows_media, "Tautulli media rows", {}, []
     try:
         items = localdb.read_plex_items(path)
+        sections = localdb.read_plex_sections(path)
     except localdb.LocalDbError as exc:
         log.warning("Plex database unavailable, matching by title and year: %s", exc)
-        return movies_media, shows_media, "title and year", {}
+        return movies_media, shows_media, "title and year", {}, []
     movies_media = [localdb.enrich_media_row(row, items) for row in movies_media]
     shows_media = [localdb.enrich_media_row(row, items) for row in shows_media]
-    return movies_media, shows_media, "Plex database", items
+    return movies_media, shows_media, "Plex database", items, sections
 
 
 def load_item_history(cfg, store, rating_key: str, show: bool = False) -> List[Dict]:
@@ -1010,6 +1231,12 @@ def _poster_fetches(cfg: Config, index: Dict[str, Any], entry_id: str):
             season_number = int(bits[2])
     if thumb:
         fetches.append(lambda thumb=thumb: Tautulli(cfg.tautulli_url, cfg.tautulli_api_key).poster(thumb))
+    if entry_id.startswith("plex-"):
+        movie = (index.get("plex_movies") or {}).get(entry_id)
+        if movie and not thumb and movie.get("thumb"):
+            fetches.append(lambda movie=movie: Tautulli(
+                cfg.tautulli_url, cfg.tautulli_api_key).poster(movie["thumb"]))
+        return fetches
     if entry_id.startswith("movie-") and entry_id[6:].isdigit():
         movie = (index.get("movies") or {}).get(int(entry_id[6:]))
         if movie:

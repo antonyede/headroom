@@ -7,6 +7,8 @@
 
 {% set status = {'warning': 'Getting full', 'high': 'Almost full', 'critical': 'Critically full'}.get(quota.level) %}
 {% set limit = {'warning': thresholds.warning, 'high': thresholds.high, 'critical': thresholds.critical}.get(quota.level) %}
+<div class="overview-layout">
+<div class="overview-main">
 <section class="card capacity" aria-labelledby="capacity-title" data-capacity
          data-used="{{ quota.used }}" data-total="{{ quota.total }}"
          data-warning="{{ thresholds.warning }}" data-high="{{ thresholds.high }}" data-critical="{{ thresholds.critical }}">
@@ -23,43 +25,6 @@
     <span class="seg-{{ c.key }}" data-cat-seg="{{ c.key }}" data-bytes="{{ c.bytes }}" style="flex-basis: {{ ((c.bytes / quota.total * 100) if quota.total else 0)|round(2) }}%" data-tip="{{ c.label }}: {{ c.bytes|size }}"></span>
     {% endfor %}
   </div>
-</section>
-
-{% set ranked = entries|selectattr('status', 'equalto', 'ranked')|list %}
-<script type="application/json" id="entries-data">{{ entries|tojson }}</script>
-<section class="card next" aria-labelledby="next-title">
-  <div class="card-head">
-    <h2 id="next-title" class="card-title">Next to go {{ info('One list, biggest and stalest first.\nIndex = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.', 'How the list is ranked') }}</h2>
-    {% if state == 'ready' and ranked %}<a class="more" href="{{ url_for('preview.reclaim') }}">Whole list</a>{% endif %}
-  </div>
-
-  {% if state == 'loading' %}
-    {{ skeleton_rows(4) }}
-  {% elif state == 'error' %}
-    {{ state_panel('error', 'Watch history is unavailable',
-                   service_error or 'Headroom couldn’t reach Tautulli, so it can’t rank anything. Disk usage above is still up to date.',
-                   'Try again', url_for('preview.overview')) }}
-  {% elif not ranked %}
-    {{ state_panel('empty', 'Nothing to rank', 'Everything on disk is new, current or kept.', glyph='check') }}
-  {% else %}
-    <ol class="top" data-top>
-      {% for e in ranked %}
-      <li data-id="{{ e.id }}"{% if e.kept or loop.index > 5 %} hidden{% endif %}{% if e.kept %} data-kept{% endif %}>
-        <a class="top-row" href="{{ url_for('preview.reclaim', open=e.id) }}" data-tip="{{ index_sentence(e) }}">
-          <span class="art">{{ poster(e.kind, e.poster_url) }}<span class="rank" data-rank>{{ e.rank }}</span></span>
-          <span class="item-text">
-            <span class="item-title">{{ e.title }}</span>
-            {{ watch_lines(e, 1) }}
-          </span>
-          <span class="top-size">{{ e.reclaim_bytes|size }}</span>
-        </a>
-      </li>
-      {% endfor %}
-    </ol>
-    <div class="next-target" data-plan="{{ url_for('preview.api_plan') }}">
-      {{ target_form(url_for('preview.reclaim'), 'Review') }}
-    </div>
-  {% endif %}
 </section>
 
 {% if state == 'ready' %}
@@ -100,7 +65,8 @@
   <ul class="chart-key">
     <li><i class="swatch seg-movies" aria-hidden="true"></i>Movies</li>
     <li><i class="swatch seg-tv" aria-hidden="true"></i>TV Shows</li>
-    <li><i class="swatch seg-other" aria-hidden="true"></i>Torrents &amp; other</li>
+    <li><i class="swatch seg-music" aria-hidden="true"></i>Music</li>
+    <li><i class="swatch seg-other" aria-hidden="true"></i>Other</li>
     <li><i class="dash" aria-hidden="true"></i>Capacity</li>
     <li data-estimate-key hidden>
       <i class="swatch estimate" aria-hidden="true"></i>
@@ -111,7 +77,7 @@
   <details class="explain">
     <summary>Show as a table</summary>
     <table class="chart-table" data-chart-table>
-      <thead><tr><th scope="col">Date</th><th scope="col">Movies</th><th scope="col">TV</th><th scope="col">Other</th></tr></thead>
+      <thead><tr><th scope="col">Date</th><th scope="col">Movies</th><th scope="col">TV</th><th scope="col">Music</th><th scope="col">Other</th></tr></thead>
       <tbody></tbody>
     </table>
   </details>
@@ -141,4 +107,45 @@
   </ul>
 </section>
 {% endif %}
+</div>
+
+<aside class="overview-side">
+{% set ranked = entries|selectattr('status', 'equalto', 'ranked')|list %}
+<script type="application/json" id="entries-data">{{ entries|tojson }}</script>
+<section class="card next" aria-labelledby="next-title">
+  <div class="card-head">
+    <h2 id="next-title" class="card-title">Next to go {{ info('One list, biggest and stalest first.\nIndex = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.', 'How the list is ranked') }}</h2>
+    {% if state == 'ready' and ranked %}<a class="more" href="{{ url_for('preview.reclaim') }}">Whole list</a>{% endif %}
+  </div>
+
+  {% if state == 'loading' %}
+    {{ skeleton_rows(4) }}
+  {% elif state == 'error' %}
+    {{ state_panel('error', 'Watch history is unavailable',
+                   service_error or 'Headroom couldn’t reach Tautulli, so it can’t rank anything. Disk usage above is still up to date.',
+                   'Try again', url_for('preview.overview')) }}
+  {% elif not ranked %}
+    {{ state_panel('empty', 'Nothing to rank', 'Everything on disk is new, current or kept.', glyph='check') }}
+  {% else %}
+    <ol class="top" data-top>
+      {% for e in ranked %}
+      <li data-id="{{ e.id }}"{% if e.kept or loop.index > 5 %} hidden{% endif %}{% if e.kept %} data-kept{% endif %}>
+        <a class="top-row" href="{{ url_for('preview.reclaim', open=e.id) }}" data-tip="{{ index_sentence(e) }}">
+          <span class="art">{{ poster(e.kind, e.poster_url) }}<span class="rank" data-rank>{{ e.rank }}</span></span>
+          <span class="item-text">
+            <span class="item-title">{{ e.title }}</span>
+            {{ watch_lines(e, 1) }}
+          </span>
+          <span class="top-size">{{ e.reclaim_bytes|size }}</span>
+        </a>
+      </li>
+      {% endfor %}
+    </ol>
+    <div class="next-target" data-plan="{{ url_for('preview.api_plan') }}">
+      {{ target_form(url_for('preview.reclaim'), 'Review') }}
+    </div>
+  {% endif %}
+</section>
+</aside>
+</div>
 {% endblock %}

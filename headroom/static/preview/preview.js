@@ -964,7 +964,7 @@
 
   /* ---------- sunburst ---------- */
 
-  var CAT_VAR = { movies: "--cat-movies", tv: "--cat-tv", other: "--cat-other", junk: "--cat-junk" };
+  var CAT_VAR = { movies: "--cat-movies", tv: "--cat-tv", music: "--cat-music", other: "--cat-other", downloads: "--cat-downloads", junk: "--cat-junk", "movies-managed": "--cat-movies", "movies-untracked": "--cat-movies" };
 
   function initSunburst() {
     var box = $("[data-sunburst]"), tree = readJson("tree-data", null);
@@ -1143,7 +1143,7 @@
       var d = new Date(ts * 1000);
       return d.toLocaleDateString([], long ? { day: "numeric", month: "short", year: "numeric" } : { day: "numeric", month: "short" });
     }
-    function used(p) { return p[1] + p[2] + p[3]; }
+    function used(p) { return p.length > 5 ? p[1] + p[2] + p[3] + p[4] : p[1] + p[2] + p[3]; }
 
     function draw() {
       box.textContent = "";
@@ -1158,7 +1158,7 @@
         fmtSize(used(last)) + " of " + fmtSize(last[4]) + " on " + day(last[0]));
 
       var TB = 1024 * GiB;
-      var max = Math.max.apply(null, points.map(function (p) { return Math.max(used(p), p[4]); }));
+      var max = Math.max.apply(null, points.map(function (p) { return Math.max(used(p), p[p.length - 1]); }));
       var stepY = max > 2 * TB ? TB : TB / 2;
       var top = Math.ceil(max / stepY) * stepY;
       var m = { l: 0, r: 52, t: 8, b: 22 };
@@ -1212,7 +1212,7 @@
         }
       });
       var cap = "";
-      points.forEach(function (p, i) { cap += (i ? "L" : "M") + x(p[0]).toFixed(1) + "," + y(p[4]).toFixed(1); });
+      points.forEach(function (p, i) { cap += (i ? "L" : "M") + x(p[0]).toFixed(1) + "," + y(p[p.length - 1]).toFixed(1); });
       svgEl("path", { d: cap, "class": "capacity-line" }, svg);
       [0, 0.5, 1].forEach(function (f) {
         var anchor = f === 0 ? "start" : f === 1 ? "end" : "middle";
@@ -1272,7 +1272,8 @@
         var p = points[idx];
         var tr = el("tr");
         tr.appendChild(el("td", "", day(p[0], true) + (estimated[idx] ? " (estimate)" : "")));
-        [1, 2, 3].forEach(function (k) { tr.appendChild(el("td", "", fmtSize(p[k]))); });
+        var cols = p.length > 5 ? [1, 2, 3, 4] : [1, 2, 3];
+        cols.forEach(function (k) { tr.appendChild(el("td", "", fmtSize(p[k]))); });
         body.appendChild(tr);
       }
     }
@@ -1286,6 +1287,9 @@
         })
         .then(function (d) {
           points = d.points || [];
+          SERIES = (points[0] && points[0].length > 5)
+            ? [["movies", "Movies", 1], ["tv", "TV Shows", 2], ["music", "Music", 3], ["other", "Other", 4]]
+            : [["movies", "Movies", 1], ["tv", "TV Shows", 2], ["other", "Other", 3]];
           estimated = d.estimated || [];
           estimateNote = d.estimate_note || "";
           var key = $("[data-estimate-key]");

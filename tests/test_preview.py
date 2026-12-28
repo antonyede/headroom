@@ -554,12 +554,19 @@ def test_links_config(env):
     assert links["sonarr_url"] == "https://sonarr.example"
 
 
+def test_static_assets_are_cached(env):
+    client = _client(env)
+    css = client.get("/headroom/static/preview/preview.css")
+    assert css.status_code == 200
+    assert "max-age=86400" in css.headers.get("Cache-Control", "")
+
+
 def test_tree_and_empty_state():
     tree = model.build_tree()
     assert tree["name"] == "Used"
     assert tree["bytes"] == model.build_quota()["used"]
     keys = [child["key"] for child in tree["children"]]
-    assert keys == ["movies", "tv", "other", "junk"]
+    assert keys == ["movies", "tv", "music", "other", "downloads", "junk"]
     tv = next(child for child in tree["children"] if child["key"] == "tv")
     assert tv["children"][0]["children"]
     data = model.page_data("empty")
