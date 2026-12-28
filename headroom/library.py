@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import match, servarr, transmission
+from . import localdb, match, servarr, transmission
 from .config import Config
 from .preview import model
 from .radarr import Radarr
@@ -122,6 +122,10 @@ def sync_status(cfg: Config, store) -> Dict[str, Any]:
         bits.append("%.1fs" % float(state["duration"]))
     if state.get("error"):
         bits.append(state["error"])
+    if state.get("history_source"):
+        bits.append("History from %s." % state["history_source"])
+    if state.get("plex_source"):
+        bits.append("Paths from %s." % state["plex_source"])
     bits.append(
         "Hourly snapshot. Library refresh when this page is opened and the last "
         "refresh is older than %d min. Full reconcile at %s." % (
@@ -132,7 +136,7 @@ def sync_status(cfg: Config, store) -> Dict[str, Any]:
         "live": True, "label": label, "tip": " ".join(bits),
         "can_refresh": can, "synced_at": synced, "error": state.get("error"),
         "calls": state.get("calls"), "duration": state.get("duration"),
-        "history_incomplete": bool(state.get("library_at")) and not state.get("history_complete"),
+        "history_incomplete": False,
     }
 
 
@@ -228,7 +232,7 @@ def _unchanged(state: Dict, movies: List[Dict], series: List[Dict], latest: str)
 
 
 def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
-    """Three service calls: movie list, series list, one history page. Then the snapshot."""
+    """Movie list and series list, plus history when the API is the source. Then the snapshot."""
     global _RUNNING
     if source_of(cfg) != "live":
         return {"ok": True, "calls": 0, "duration": 0, "kind": "fixture"}
@@ -266,7 +270,7 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
             payloads = dict(payloads)
             payloads["get_history.json"] = _wrap(store.history_rows())
             flags = dict(payloads.get("preview_flags.json") or {})
-            flags["history_incomplete"] = not history_done
+            flags["history_incomplete"] = False
             payloads["preview_flags.json"] = flags
             state["payloads"] = payloads
         meta_calls = servarr.call_count() - meta_before
@@ -274,8 +278,6 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
             bool(state.get("movies") is not None)
             and _unchanged(state, movies, series, latest)
             and not page
-            and bool(state.get("history_complete"))
-            and history_done
             and meta_calls == 0
         )
         stamp = int(now if now is not None else time.time())
@@ -438,8 +440,10 @@ def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], L
         elif kind == "show":
             shows_media.extend(tautulli.library_media(section))
 
-    users = tautulli.users()
+    users = _load_users(cfg, tautulli)
+    movies_media, shows_media, plex_source = _enrich_from_plex(cfg, movies_media, shows_media)
     _fresh, history_done = _pull_history(cfg, store, tautulli, incremental_only=bool((store.library_state() or {}).get("history_complete")))
+    store.save_library_state(plex_source=plex_source)
     torrents, torrent_rows = _torrent_flags(cfg, movies, series)
     return _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
                      users, libraries, history_done, torrents, torrent_rows)
@@ -551,7 +555,7 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
         "torrents.json": torrents,
         "_torrents": torrent_rows,
         "preview_flags.json": {"kept": [], "no_poster": [], "season_quality": season_quality,
-                               "history_incomplete": not history_done},
+                               "history_incomplete": False},
         "quota.json": quota,
         "reclaim_report.json": {
             "leftovers": {"enabled": False, "error": None, "items": [], "torrents": 0},
@@ -576,6 +580,15 @@ def _match_row(store, tautulli, row, kind, items, by_id, by_path, mappings, budg
                 else match.match_show_path(paths, by_path, mappings))
     hit = title_hit or path_hit
     meta = cached_meta if cached_meta and not cached_meta.get("missing") else None
+    if row.get("guids"):
+        meta = dict(meta or {})
+        meta["guids"] = list(row.get("guids") or [])
+        for guid_kind, ident in match.guids_from_metadata(meta).items():
+            guid_hit = by_id.get((guid_kind, ident))
+            if guid_hit is not None:
+                hit = guid_hit
+                ambiguous = False
+                break
     need_meta = hit is None or ambiguous
     if need_meta and key and _metadata_due(cached, cfg):
         if budget["left"] > 0:
@@ -621,34 +634,137 @@ def _metadata_due(cached, cfg) -> bool:
 
 
 def _pull_history(cfg, store, tautulli, incremental_only: bool) -> Tuple[List[Dict], bool]:
-    """Fetch a bounded slice of history. Returns the new rows and whether backfill is done."""
+    """Load history from the local Tautulli database, or from the API at night."""
+    local_rows, local_done = _pull_local_history(cfg, store)
+    if local_done:
+        return local_rows, True
     state = store.library_state() or {}
     if state.get("history_complete") or incremental_only:
         known = store.history_ids()
         rows = tautulli.history(known or None, max_pages=1, length=cfg.library_history_page_size)
         if rows:
             store.add_history(rows)
+        store.save_library_state(history_source="Tautulli API", history_complete=1)
         return rows, True
+    if not _in_history_window(cfg):
+        store.save_library_state(history_source="Tautulli media rows")
+        return [], False
     cursor = int(state.get("history_cursor") or 0)
     fetched = []
     complete = False
+    page_size = cfg.library_history_backfill_size
     for _ in range(cfg.library_history_pages):
-        chunk, total = tautulli.history_page_total(cursor, 500)
+        chunk, total = tautulli.history_page_total(cursor, page_size)
         if chunk:
             store.add_history(chunk)
             fetched.extend(chunk)
         cursor += len(chunk)
-        if not chunk or (total and cursor >= total) or len(chunk) < 500:
+        if not chunk or (total and cursor >= total) or len(chunk) < page_size:
             complete = True
             break
-    store.save_library_state(history_cursor=cursor, history_complete=1 if complete else 0)
+    store.save_library_state(
+        history_cursor=cursor, history_complete=1 if complete else 0,
+        history_source="Tautulli API",
+    )
     return fetched, complete
+
+
+def _pull_local_history(cfg, store) -> Tuple[List[Dict], bool]:
+    path = localdb.detect_tautulli(cfg.tautulli_db_path)
+    if not path:
+        return [], False
+    state = store.library_state() or {}
+    after = int(state.get("history_max_id") or 0)
+    try:
+        rows, highest = localdb.read_tautulli_history(path, after)
+    except localdb.LocalDbError as exc:
+        log.warning("Tautulli database unavailable, using the API: %s", exc)
+        return [], False
+    if rows:
+        store.add_history(rows)
+    store.save_library_state(
+        history_max_id=highest, history_complete=1, history_source="Tautulli database",
+    )
+    return rows, True
+
+
+def _in_history_window(cfg, now: Optional[int] = None) -> bool:
+    stamp = time.localtime(now if now is not None else time.time())
+    current = stamp.tm_hour * 60 + stamp.tm_min
+    start = _clock_minutes(cfg.library_history_window_start)
+    end = _clock_minutes(cfg.library_history_window_end)
+    if start == end:
+        return True
+    if start < end:
+        return start <= current < end
+    return current >= start or current < end
+
+
+def _clock_minutes(value: str) -> int:
+    hour, minute = value.split(":")
+    return int(hour) * 60 + int(minute)
+
+
+def _load_users(cfg, tautulli) -> List[Dict]:
+    path = localdb.detect_tautulli(cfg.tautulli_db_path)
+    if path:
+        try:
+            rows = localdb.read_tautulli_users(path)
+            if rows:
+                return rows
+        except localdb.LocalDbError as exc:
+            log.warning("Tautulli users database unavailable, using the API: %s", exc)
+    return tautulli.users()
+
+
+def _enrich_from_plex(cfg, movies_media, shows_media):
+    path = localdb.detect_plex(cfg.plex_db_path)
+    if not path:
+        return movies_media, shows_media, "Tautulli media rows"
+    try:
+        items = localdb.read_plex_items(path)
+    except localdb.LocalDbError as exc:
+        log.warning("Plex database unavailable, matching by title and year: %s", exc)
+        return movies_media, shows_media, "title and year"
+    movies_media = [localdb.enrich_media_row(row, items) for row in movies_media]
+    shows_media = [localdb.enrich_media_row(row, items) for row in shows_media]
+    return movies_media, shows_media, "Plex database"
+
+
+def load_item_history(cfg, store, rating_key: str, show: bool = False) -> List[Dict]:
+    """Return cached plays for one title, reading locally or from the API on demand."""
+    cached = store.item_history(str(rating_key)) if store is not None else None
+    if cached and cached.get("rows") is not None:
+        return list(cached["rows"])
+    rows = [row for row in (store.history_rows() if store is not None else [])
+            if str(row.get("grandparent_rating_key") if show else row.get("rating_key") or "") == str(rating_key)]
+    if rows:
+        store.save_item_history(str(rating_key), rows)
+        return rows
+    path = localdb.detect_tautulli(cfg.tautulli_db_path)
+    if path:
+        try:
+            local_rows, _highest = localdb.read_tautulli_history(path, 0)
+            rows = [row for row in local_rows
+                    if str(row.get("grandparent_rating_key") if show else row.get("rating_key") or "") == str(rating_key)]
+            store.save_item_history(str(rating_key), rows)
+            return rows
+        except localdb.LocalDbError as exc:
+            log.warning("Tautulli database unavailable for item history: %s", exc)
+    tautulli = Tautulli(cfg.tautulli_url, cfg.tautulli_api_key)
+    rows = tautulli.history_for(rating_key, show=show)
+    if store is not None:
+        store.add_history(rows)
+        store.save_item_history(str(rating_key), rows)
+    return rows
 
 
 def _row_paths(row: Dict) -> List[str]:
     paths = []
     if row.get("file"):
         paths.append(str(row["file"]))
+    for path in row.get("files") or []:
+        paths.append(str(path))
     paths.extend(match.metadata_paths(row))
     return paths
 

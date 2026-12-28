@@ -134,10 +134,37 @@ The Open in menu uses those same base URLs. API keys stay in this file.
 Headroom does not show them on the page or write them to the log.
 
 Once those services are connected, Headroom runs one hourly job: Radarr
-movies, Sonarr series, and one Tautulli history page. That is 3 service calls
-an hour when nothing else runs. The first history backfill is spread over
-later hours, five pages at a time, and unmatched titles may add up to 30
-metadata calls an hour until they are cached. Library metadata refreshes when
+movies and Sonarr series. That is 2 service calls an hour when the Tautulli
+database is readable, or 3 when history comes from the API after the first
+backfill. The last-synced tip names the history source and the path source.
+
+Headroom looks for the local databases first, and only reads them:
+
+- Tautulli: `[tautulli] db_path`, otherwise `~/.config/tautulli/tautulli.db`,
+  `~/.apps/tautulli/tautulli.db`, or `~/tautulli/tautulli.db`.
+- Plex: `[plex] db_path`, otherwise the Plex library database under
+  `~/.config/plex/`, `~/.apps/plex/`, or `~/plex/`.
+
+To set the paths yourself:
+
+```bash
+ls ~/.config/tautulli/tautulli.db
+find ~/.config ~/.apps ~/plex -name com.plexapp.plugins.library.db 2>/dev/null
+```
+
+```ini
+[tautulli]
+db_path = ~/.config/tautulli/tautulli.db
+
+[plex]
+db_path = ~/.config/plex/Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db
+```
+
+If a database is missing, locked, or not the expected schema, Headroom falls
+back to the API. Ranking then uses `last_played` and `play_count` from the
+library rows. The full API history backfill runs only between 00:00 and 07:00
+local time, in pages of 5000. Opening a title loads that title's watch
+history if it is not already cached. Library metadata refreshes when
 you open the page and the last refresh is older than 15 minutes, once a day
 at 04:00, or when you click Refresh now. The page shows the cached library
 immediately.

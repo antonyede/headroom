@@ -46,9 +46,6 @@
                 {% if not sync.can_refresh %}disabled{% endif %}>Refresh now</button>
       </div>
       {% endif %}
-      {% if sync.history_incomplete %}
-      <p class="sync-line" data-history-incomplete>Watch history is still loading. Titles are not treated as never watched until that finishes.</p>
-      {% endif %}
       {% block content %}{% endblock %}
       {% if fixture_mode %}<footer class="page-foot">{{ preview_menu(active, state) }}</footer>{% endif %}
     </main>

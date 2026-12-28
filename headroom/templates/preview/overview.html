@@ -121,7 +121,6 @@
 <section aria-labelledby="more-title">
   <h2 id="more-title" class="group-title">Also worth a look</h2>
   <ul class="group">
-    {% if not sync.history_incomplete %}
     <li>
       <a class="row" href="{{ url_for('preview.reclaim', view='never') }}">
         <span class="tile tile-plain">{{ icon('never') }}</span>
@@ -129,7 +128,6 @@
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
-    {% endif %}
     {% if summary.oversized_count %}
     <li>
       <a class="row" href="{{ url_for('preview.oversized') }}">

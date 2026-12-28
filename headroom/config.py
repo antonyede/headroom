@@ -61,6 +61,8 @@ class Config:
     # [tautulli] [sonarr] [radarr] read-only library sources, also used to delete.
     tautulli_url: str = ""
     tautulli_api_key: str = ""
+    tautulli_db_path: str = ""
+    plex_db_path: str = ""
     sonarr_url: str = ""
     sonarr_api_key: str = ""
     radarr_url: str = ""
@@ -76,8 +78,11 @@ class Config:
     library_reconcile_at: str = "04:00"
     library_webhook_token: str = ""
     library_metadata_budget: int = 30
-    library_history_pages: int = 5
+    library_history_pages: int = 3
     library_history_page_size: int = 50
+    library_history_backfill_size: int = 5000
+    library_history_window_start: str = "00:00"
+    library_history_window_end: str = "07:00"
     library_metadata_retry_days: int = 7
     library_path_map: List[Tuple[str, str]] = field(default_factory=list)
     # [links] optional addresses for Plex and Transmission menus.
@@ -208,6 +213,8 @@ def load_config(path: Optional[str] = None) -> Config:
         password_hash=get("auth", "password_hash", d.password_hash),
         tautulli_url=(get("tautulli", "url", "") or get("links", "tautulli_url", "")).rstrip("/"),
         tautulli_api_key=get("tautulli", "api_key", d.tautulli_api_key),
+        tautulli_db_path=_expand(get("tautulli", "db_path", "")) if get("tautulli", "db_path", "") else "",
+        plex_db_path=_expand(get("plex", "db_path", "")) if get("plex", "db_path", "") else "",
         sonarr_url=(get("sonarr", "url", "") or get("links", "sonarr_url", "")).rstrip("/"),
         sonarr_api_key=get("sonarr", "api_key", d.sonarr_api_key),
         radarr_url=(get("radarr", "url", "") or get("links", "radarr_url", "")).rstrip("/"),
@@ -224,6 +231,9 @@ def load_config(path: Optional[str] = None) -> Config:
         library_metadata_budget=get("library", "metadata_budget", d.library_metadata_budget, int),
         library_history_pages=get("library", "history_pages", d.library_history_pages, int),
         library_history_page_size=get("library", "history_page_size", d.library_history_page_size, int),
+        library_history_backfill_size=get("library", "history_backfill_size", d.library_history_backfill_size, int),
+        library_history_window_start=(get("library", "history_window_start", d.library_history_window_start) or "00:00").strip(),
+        library_history_window_end=(get("library", "history_window_end", d.library_history_window_end) or "07:00").strip(),
         library_metadata_retry_days=get("library", "metadata_retry_days", d.library_metadata_retry_days, int),
         library_path_map=_path_map(get("library", "path_map", "")),
         plex_url=get("links", "plex_url", d.plex_url),
@@ -288,6 +298,10 @@ def validate(cfg: Config) -> None:
         raise ConfigError("[library] history_pages must be at least 1")
     if not 1 <= cfg.library_history_page_size <= 500:
         raise ConfigError("[library] history_page_size must be between 1 and 500")
+    if not 1 <= cfg.library_history_backfill_size <= 10000:
+        raise ConfigError("[library] history_backfill_size must be between 1 and 10000")
+    if not _clock(cfg.library_history_window_start) or not _clock(cfg.library_history_window_end):
+        raise ConfigError("[library] history window must look like 00:00")
     if cfg.library_metadata_retry_days < 1:
         raise ConfigError("[library] metadata_retry_days must be at least 1")
     if cfg.library_source == "live":

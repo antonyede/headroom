@@ -1,0 +1,468 @@
+"""Read Tautulli and Plex SQLite databases without writing to them.
+
+The files belong to other apps. Headroom opens them read-only, keeps the
+connection brief, and falls back to the HTTP API if a file is missing,
+locked, or does not look like the expected schema.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import shutil
+import sqlite3
+import tempfile
+import urllib.parse
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+log = logging.getLogger("headroom.localdb")
+
+BUSY_MS = 200
+
+TAUTULLI_CANDIDATES = (
+    "~/.config/tautulli/tautulli.db",
+    "~/.apps/tautulli/tautulli.db",
+    "~/tautulli/tautulli.db",
+    "~/.config/Tautulli/tautulli.db",
+)
+
+PLEX_CANDIDATES = (
+    "~/Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db",
+    "~/.config/plex/Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db",
+    "~/.apps/plex/Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db",
+    "~/plex/Library/Application Support/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db",
+    "~/.config/Plex Media Server/Plug-in Support/Databases/com.plexapp.plugins.library.db",
+)
+
+
+class LocalDbError(RuntimeError):
+    """The local database could not be read."""
+
+
+def detect_tautulli(configured: str = "") -> Optional[str]:
+    return _detect(configured, TAUTULLI_CANDIDATES)
+
+
+def detect_plex(configured: str = "") -> Optional[str]:
+    return _detect(configured, PLEX_CANDIDATES)
+
+
+def _detect(configured: str, candidates: Sequence[str]) -> Optional[str]:
+    if configured:
+        path = os.path.expanduser(configured)
+        if path and os.path.isfile(path) and os.access(path, os.R_OK):
+            return path
+        return None
+    for candidate in candidates:
+        path = os.path.expanduser(candidate)
+        if path and os.path.isfile(path) and os.access(path, os.R_OK):
+            return path
+    return None
+
+
+def open_readonly(path: str) -> sqlite3.Connection:
+    """Open a SQLite file read-only. Caller must close the connection."""
+    if not path or not os.path.isfile(path):
+        raise LocalDbError("database file is missing")
+    try:
+        return _connect_uri(path, immutable=False)
+    except sqlite3.Error:
+        pass
+    try:
+        return _connect_uri(path, immutable=True)
+    except sqlite3.Error:
+        pass
+    copied = _copy_for_read(path)
+    try:
+        conn = _connect_uri(copied, immutable=True)
+    except sqlite3.Error as exc:
+        _cleanup_copy(copied)
+        raise LocalDbError("could not open %s read-only: %s" % (path, exc)) from exc
+    conn._headroom_copy = copied  # type: ignore[attr-defined]
+    return conn
+
+
+def close_readonly(conn: Optional[sqlite3.Connection]) -> None:
+    if conn is None:
+        return
+    copied = getattr(conn, "_headroom_copy", None)
+    try:
+        conn.close()
+    finally:
+        if copied:
+            _cleanup_copy(copied)
+
+
+def _connect_uri(path: str, immutable: bool) -> sqlite3.Connection:
+    quoted = urllib.parse.quote(os.path.abspath(path))
+    query = "mode=ro"
+    if immutable:
+        query += "&immutable=1"
+    conn = sqlite3.connect("file:%s?%s" % (quoted, query), uri=True, timeout=BUSY_MS / 1000.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA query_only=ON")
+    conn.execute("PRAGMA busy_timeout=%d" % BUSY_MS)
+    conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+    return conn
+
+
+def _copy_for_read(path: str) -> str:
+    folder = tempfile.mkdtemp(prefix="headroom-ro-")
+    dest = os.path.join(folder, os.path.basename(path))
+    shutil.copy2(path, dest)
+    for suffix in ("-wal", "-shm"):
+        side = path + suffix
+        if os.path.isfile(side):
+            shutil.copy2(side, dest + suffix)
+    return dest
+
+
+def _cleanup_copy(path: str) -> None:
+    folder = os.path.dirname(path)
+    try:
+        shutil.rmtree(folder)
+    except OSError:
+        pass
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> List[str]:
+    rows = conn.execute("PRAGMA table_info(%s)" % table).fetchall()
+    return [str(row[1]) for row in rows]
+
+
+def _has_table(conn: sqlite3.Connection, table: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+    ).fetchone()
+    return row is not None
+
+
+def _pick(columns: Iterable[str], *names: str) -> Optional[str]:
+    have = set(columns)
+    for name in names:
+        if name in have:
+            return name
+    return None
+
+
+def read_tautulli_history(path: str, after_id: int = 0) -> Tuple[List[Dict[str, Any]], int]:
+    """Return history rows newer than after_id, and the highest id seen."""
+    conn = open_readonly(path)
+    try:
+        if not _has_table(conn, "session_history"):
+            raise LocalDbError("session_history table is missing")
+        history_cols = _columns(conn, "session_history")
+        id_col = _pick(history_cols, "id", "row_id")
+        if not id_col:
+            raise LocalDbError("session_history has no id column")
+        meta_cols = _columns(conn, "session_history_metadata") if _has_table(conn, "session_history_metadata") else []
+        user_cols = _columns(conn, "users") if _has_table(conn, "users") else []
+        select = ["h.%s AS hist_id" % id_col]
+        for alias, names in (
+            ("rating_key", ("rating_key",)),
+            ("parent_rating_key", ("parent_rating_key",)),
+            ("grandparent_rating_key", ("grandparent_rating_key",)),
+            ("media_type", ("media_type",)),
+            ("user", ("user", "username")),
+            ("user_id", ("user_id",)),
+            ("friendly_name", ("friendly_name",)),
+            ("started", ("started", "date", "stopped")),
+            ("stopped", ("stopped", "started", "date")),
+            ("watched_status", ("watched_status",)),
+            ("percent_complete", ("percent_complete",)),
+        ):
+            col = _pick(history_cols, *names)
+            if col:
+                select.append("h.%s AS %s" % (col, alias))
+        join = ""
+        if meta_cols:
+            meta_id = _pick(meta_cols, "id", "row_id")
+            if meta_id:
+                join = " LEFT JOIN session_history_metadata m ON m.%s = h.%s" % (meta_id, id_col)
+                for alias, names in (
+                    ("title", ("title",)),
+                    ("year", ("year",)),
+                    ("grandparent_title", ("grandparent_title",)),
+                    ("parent_media_index", ("parent_media_index",)),
+                    ("media_index", ("media_index",)),
+                ):
+                    col = _pick(meta_cols, *names)
+                    if col:
+                        select.append("m.%s AS %s" % (col, alias))
+        if user_cols and _pick(history_cols, "user_id") and _pick(user_cols, "user_id"):
+            join += " LEFT JOIN users u ON u.user_id = h.user_id"
+            if _pick(user_cols, "friendly_name"):
+                select.append("u.friendly_name AS user_friendly")
+            if _pick(user_cols, "username"):
+                select.append("u.username AS user_name")
+        sql = "SELECT %s FROM session_history h%s WHERE h.%s > ? ORDER BY h.%s" % (
+            ", ".join(select), join, id_col, id_col)
+        rows = []
+        highest = int(after_id or 0)
+        for raw in conn.execute(sql, (int(after_id or 0),)):
+            item = dict(raw)
+            hist_id = int(item.get("hist_id") or 0)
+            highest = max(highest, hist_id)
+            stamp = item.get("stopped") or item.get("started") or 0
+            name = item.get("friendly_name") or item.get("user_friendly") or item.get("user") or item.get("user_name") or ""
+            rows.append({
+                "id": hist_id,
+                "date": stamp,
+                "rating_key": item.get("rating_key"),
+                "parent_rating_key": item.get("parent_rating_key"),
+                "grandparent_rating_key": item.get("grandparent_rating_key"),
+                "media_type": item.get("media_type"),
+                "user": item.get("user") or item.get("user_name") or name,
+                "friendly_name": name,
+                "title": item.get("title"),
+                "year": item.get("year"),
+                "grandparent_title": item.get("grandparent_title"),
+                "parent_media_index": item.get("parent_media_index"),
+                "media_index": item.get("media_index"),
+                "watched_status": item.get("watched_status"),
+                "percent_complete": item.get("percent_complete"),
+            })
+        return rows, highest
+    except sqlite3.Error as exc:
+        raise LocalDbError("tautulli history read failed: %s" % exc) from exc
+    finally:
+        close_readonly(conn)
+
+
+def read_tautulli_users(path: str) -> List[Dict[str, Any]]:
+    conn = open_readonly(path)
+    try:
+        if not _has_table(conn, "users"):
+            raise LocalDbError("users table is missing")
+        cols = _columns(conn, "users")
+        fields = []
+        for alias, names in (
+            ("user_id", ("user_id", "id")),
+            ("username", ("username", "user")),
+            ("friendly_name", ("friendly_name", "username")),
+            ("last_seen", ("last_seen",)),
+        ):
+            col = _pick(cols, *names)
+            if col:
+                fields.append("%s AS %s" % (col, alias))
+        if not fields:
+            raise LocalDbError("users table has no usable columns")
+        rows = []
+        for raw in conn.execute("SELECT %s FROM users" % ", ".join(fields)):
+            item = dict(raw)
+            rows.append({
+                "user_id": item.get("user_id"),
+                "username": item.get("username") or "",
+                "friendly_name": item.get("friendly_name") or item.get("username") or "",
+                "last_seen": item.get("last_seen"),
+            })
+        return rows
+    except sqlite3.Error as exc:
+        raise LocalDbError("tautulli users read failed: %s" % exc) from exc
+    finally:
+        close_readonly(conn)
+
+
+def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
+    """Map rating key to paths, size, added_at and external ids."""
+    conn = open_readonly(path)
+    try:
+        if not _has_table(conn, "metadata_items"):
+            raise LocalDbError("metadata_items table is missing")
+        cols = _columns(conn, "metadata_items")
+        id_col = _pick(cols, "id")
+        if not id_col:
+            raise LocalDbError("metadata_items has no id")
+        type_col = _pick(cols, "metadata_type", "metadataType")
+        title_col = _pick(cols, "title")
+        year_col = _pick(cols, "year")
+        added_col = _pick(cols, "added_at", "addedAt")
+        guid_col = _pick(cols, "guid")
+        parent_col = _pick(cols, "parent_id", "parentId")
+        select = ["%s AS id" % id_col]
+        if type_col:
+            select.append("%s AS metadata_type" % type_col)
+        if title_col:
+            select.append("%s AS title" % title_col)
+        if year_col:
+            select.append("%s AS year" % year_col)
+        if added_col:
+            select.append("%s AS added_at" % added_col)
+        if guid_col:
+            select.append("%s AS guid" % guid_col)
+        if parent_col:
+            select.append("%s AS parent_id" % parent_col)
+        items = {}
+        for raw in conn.execute("SELECT %s FROM metadata_items" % ", ".join(select)):
+            item = dict(raw)
+            key = str(item.get("id"))
+            items[key] = {
+                "rating_key": key,
+                "title": item.get("title") or "",
+                "year": item.get("year"),
+                "added_at": item.get("added_at"),
+                "guid": item.get("guid") or "",
+                "metadata_type": item.get("metadata_type"),
+                "parent_id": item.get("parent_id"),
+                "files": [],
+                "size": 0,
+                "guids": [],
+            }
+        _attach_files(conn, items)
+        _attach_guids(conn, items)
+        _roll_show_files(items)
+        return items
+    except sqlite3.Error as exc:
+        raise LocalDbError("plex library read failed: %s" % exc) from exc
+    finally:
+        close_readonly(conn)
+
+
+def _attach_files(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) -> None:
+    if not (_has_table(conn, "media_items") and _has_table(conn, "media_parts")):
+        return
+    media_cols = _columns(conn, "media_items")
+    part_cols = _columns(conn, "media_parts")
+    media_id = _pick(media_cols, "id")
+    meta_id = _pick(media_cols, "metadata_item_id", "metadataItemId")
+    part_media = _pick(part_cols, "media_item_id", "mediaItemId")
+    file_col = _pick(part_cols, "file")
+    size_col = _pick(part_cols, "size")
+    if not (media_id and meta_id and part_media and file_col):
+        return
+    size_sql = (", p.%s AS size" % size_col) if size_col else ", 0 AS size"
+    sql = (
+        "SELECT m.%s AS rating_key, p.%s AS file%s "
+        "FROM media_items m JOIN media_parts p ON p.%s = m.%s"
+        % (meta_id, file_col, size_sql, part_media, media_id)
+    )
+    for raw in conn.execute(sql):
+        item = items.get(str(raw["rating_key"]))
+        if not item:
+            continue
+        if raw["file"]:
+            item["files"].append(str(raw["file"]))
+        try:
+            item["size"] += int(raw["size"] or 0)
+        except (TypeError, ValueError):
+            pass
+
+
+def _attach_guids(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) -> None:
+    for item in items.values():
+        parsed = _guid_tokens(item.get("guid") or "")
+        item["guids"].extend(parsed)
+    if _has_table(conn, "taggings") and _has_table(conn, "tags"):
+        tag_cols = _columns(conn, "tags")
+        tagging_cols = _columns(conn, "taggings")
+        tag_id = _pick(tag_cols, "id")
+        tag_text = _pick(tag_cols, "tag")
+        tagging_tag = _pick(tagging_cols, "tag_id", "tagId")
+        tagging_meta = _pick(tagging_cols, "metadata_item_id", "metadataItemId")
+        if tag_id and tag_text and tagging_tag and tagging_meta:
+            sql = (
+                "SELECT g.%s AS rating_key, t.%s AS tag FROM taggings g "
+                "JOIN tags t ON t.%s = g.%s" % (tagging_meta, tag_text, tag_id, tagging_tag)
+            )
+            for raw in conn.execute(sql):
+                item = items.get(str(raw["rating_key"]))
+                if item:
+                    item["guids"].extend(_guid_tokens(str(raw["tag"] or "")))
+    for table in ("guids", "metadata_item_guids"):
+        if not _has_table(conn, table):
+            continue
+        cols = _columns(conn, table)
+        meta = _pick(cols, "metadata_item_id", "metadataItemId", "id")
+        guid = _pick(cols, "guid", "tag", "external_id")
+        if not (meta and guid):
+            continue
+        for raw in conn.execute("SELECT %s AS rating_key, %s AS guid FROM %s" % (meta, guid, table)):
+            item = items.get(str(raw["rating_key"]))
+            if item:
+                item["guids"].extend(_guid_tokens(str(raw["guid"] or "")))
+    for item in items.values():
+        seen = set()
+        unique = []
+        for guid in item["guids"]:
+            if guid not in seen:
+                seen.add(guid)
+                unique.append(guid)
+        item["guids"] = unique
+
+
+def _roll_show_files(items: Dict[str, Dict[str, Any]]) -> None:
+    """Copy episode paths up to the parent show so a show row can match by path."""
+    by_parent = {}  # type: Dict[str, List[Dict[str, Any]]]
+    for item in items.values():
+        parent = item.get("parent_id")
+        if parent in (None, "", 0, "0"):
+            continue
+        by_parent.setdefault(str(parent), []).append(item)
+    for item in items.values():
+        if item.get("metadata_type") not in (2, "2", "show"):
+            continue
+        stack = list(by_parent.get(item["rating_key"], []))
+        seen = set()
+        while stack:
+            child = stack.pop()
+            if child["rating_key"] in seen:
+                continue
+            seen.add(child["rating_key"])
+            item["files"].extend(child.get("files") or [])
+            item["size"] += int(child.get("size") or 0)
+            stack.extend(by_parent.get(child["rating_key"], []))
+
+
+def _guid_tokens(value: str) -> List[str]:
+    text = str(value or "")
+    found = []
+    lowered = text.lower()
+    for kind in ("imdb", "tmdb", "tvdb"):
+        marker = kind + "://"
+        start = 0
+        while True:
+            at = lowered.find(marker, start)
+            if at < 0:
+                break
+            rest = text[at + len(marker):]
+            ident = []
+            for ch in rest:
+                if ch.isalnum():
+                    ident.append(ch)
+                else:
+                    break
+            if ident:
+                found.append("%s://%s" % (kind, "".join(ident)))
+            start = at + len(marker)
+        # Plex agent guids look like com.plexapp.agents.imdb://tt123
+        agent = "agents.%s://" % kind
+        at = lowered.find(agent)
+        if at >= 0:
+            rest = text[at + len(agent):]
+            ident = []
+            for ch in rest:
+                if ch.isalnum():
+                    ident.append(ch)
+                else:
+                    break
+            if ident:
+                found.append("%s://%s" % (kind, "".join(ident)))
+    return found
+
+
+def enrich_media_row(row: Dict[str, Any], plex_items: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Copy Plex path, size, added date and guids onto a media row."""
+    item = plex_items.get(str(row.get("rating_key") or ""))
+    if not item:
+        return row
+    out = dict(row)
+    if item.get("files") and not out.get("file"):
+        out["file"] = item["files"][0]
+        out["files"] = list(item["files"])
+    if item.get("size") and not out.get("file_size"):
+        out["file_size"] = item["size"]
+    if item.get("added_at") and not out.get("added_at"):
+        out["added_at"] = item["added_at"]
+    if item.get("guids"):
+        out["guids"] = list(item["guids"])
+    return out

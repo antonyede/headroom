@@ -306,7 +306,9 @@
       if (row) {
         var open = row.getAttribute("aria-expanded") === "true";
         row.setAttribute("aria-expanded", String(!open));
-        document.getElementById(row.getAttribute("aria-controls")).hidden = open;
+        var detail = document.getElementById(row.getAttribute("aria-controls"));
+        detail.hidden = open;
+        if (!open) loadItemHistory(detail);
         return;
       }
       var preset = ev.target.closest("[data-preset]");
@@ -321,6 +323,37 @@
         try { localStorage.removeItem(STORE_KEY); } catch (e) { /* nothing stored */ }
         location.href = location.pathname;
       }
+    });
+  }
+
+  function loadItemHistory(detail) {
+    var box = detail && $("[data-item-history]", detail);
+    if (!box || box.dataset.pending !== "1" || box.dataset.loaded === "1") return;
+    box.dataset.loaded = "1";
+    fetch(box.dataset.url + "?id=" + encodeURIComponent(box.dataset.id), {
+      headers: { "Accept": "application/json" }
+    }).then(function (resp) { return resp.json(); }).then(function (data) {
+      var watchers = data.watchers || [];
+      if (!watchers.length) {
+        box.innerHTML = '<p class="card-sub">No one in the household has played this.</p>';
+        box.dataset.pending = "0";
+        return;
+      }
+      var html = '<ul class="watchers">';
+      watchers.forEach(function (w) {
+        html += "<li><details class=\"watcher\"><summary><span class=\"watcher-name\">" +
+          escapeHtml(w.name) + "</span> <span class=\"watcher-when\">" +
+          escapeHtml(w.progress || "") + "</span></summary></details></li>";
+      });
+      html += "</ul>";
+      box.innerHTML = html;
+      box.dataset.pending = "0";
+    }).catch(function () { box.dataset.loaded = "0"; });
+  }
+
+  function escapeHtml(value) {
+    return String(value || "").replace(/[&<>"']/g, function (ch) {
+      return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch];
     });
   }
 

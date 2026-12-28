@@ -222,6 +222,35 @@ def _live_directories(path):
     }
 
 
+@bp.route("/api/library/item-history")
+def api_item_history():
+    if library.source_of(_cfg()) != "live":
+        return jsonify({"watchers": []})
+    item_id = str(request.args.get("id") or "")
+    _prepare()
+    library_view = model.build_library()
+    entry = next((row for row in library_view["entries"] if row["id"] == item_id), None)
+    show = entry.get("kind") == "show" if entry else False
+    if entry is None and item_id.startswith("season-"):
+        for row in library_view["entries"]:
+            if any(season.get("id") == item_id for season in row.get("seasons") or []):
+                entry = row
+                show = True
+                break
+    if entry is None:
+        return jsonify({"error": "Unknown title."}), 404
+    rating_key = str((entry.get("links_src") or {}).get("rating_key") or "")
+    if not rating_key:
+        return jsonify({"watchers": entry.get("watchers") or []})
+    try:
+        rows = library.load_item_history(_cfg(), _store(), rating_key, show=show)
+    except ServiceError as exc:
+        return jsonify({"error": str(exc)}), 502
+    inactive = model._inactive_names()
+    watchers = model._watchers(rows, inactive, "show" if show else "movie")
+    return jsonify({"watchers": watchers})
+
+
 @bp.route("/api/library/history")
 def api_history():
     rng = request.args.get("range", "90d")

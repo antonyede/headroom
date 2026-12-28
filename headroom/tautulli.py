@@ -91,6 +91,22 @@ class Tautulli:
         ) or {}
         return list(data.get("data") or []), int(data.get("recordsFiltered") or data.get("recordsTotal") or 0)
 
+    def history_for(self, rating_key: Any, show: bool = False, length: int = 200) -> List[Dict]:
+        params = {
+            "grouping": 0,
+            "order_column": "date",
+            "order_dir": "desc",
+            "length": length,
+        }
+        if show:
+            params["grandparent_rating_key"] = rating_key
+        else:
+            params["rating_key"] = rating_key
+        data = self.cmd("get_history", **params) or {}
+        if isinstance(data, dict):
+            return list(data.get("data") or [])
+        return list(data or [])
+
     def users(self) -> List[Dict]:
         data = self.cmd("get_users")
         if isinstance(data, dict):

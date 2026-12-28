@@ -81,16 +81,20 @@ service after changing it: `systemctl --user restart headroom`.
 | | `junk_defaults` | `true` | Report the built-in cache, log and trash folders. |
 | | `junk` | empty | Extra folders to report, as comma-separated patterns relative to `[directories] path`. |
 | `tautulli` | `url` / `api_key` | empty | Tautulli base URL and API key. On Ultra.cc the URL looks like `https://<user>.<server>.usbx.me/tautulli`. |
+| | `db_path` | empty | Optional path to `tautulli.db`. Empty auto-detects common Ultra.cc locations. The file is opened read-only. |
+| `plex` | `db_path` | empty | Optional path to `com.plexapp.plugins.library.db`. Empty auto-detects common locations. The file is opened read-only. |
 | `sonarr` | `url` / `api_key` | empty | Sonarr v4 base URL and API key. The key is sent as `X-Api-Key`. |
 | `radarr` | `url` / `api_key` | empty | Radarr 7 base URL and API key. The key is sent as `X-Api-Key`. |
 | `library` | `source` | `auto` | `live` reads those services, `fixture` uses sample data, `auto` picks live only when all three are configured. |
-| | `hourly_interval` | `3600` | Seconds between hourly jobs (at least 300). Each job reads Radarr movies, Sonarr series and one Tautulli history page, then writes the snapshot. While history is still being backfilled, or a title still needs metadata, that hour can make a few more calls, capped below. |
+| | `hourly_interval` | `3600` | Seconds between hourly jobs (at least 300). Each job reads Radarr movies and Sonarr series, then writes the snapshot. History comes from the Tautulli database when that file is readable, otherwise from one API page after the night backfill. |
 | | `ui_refresh_seconds` | `900` | If a page is opened and the last library refresh is older than this, metadata refreshes in the background. The page shows the cached library immediately. |
 | | `full_reconcile_at` | `04:00` | Local time of the daily full reconcile. |
 | | `refresh_min_seconds` | `60` | Minimum seconds between Refresh now clicks. |
 | | `webhook_token` | empty | Shared secret for the optional Sonarr, Radarr and Tautulli webhooks. Empty turns those endpoints off. |
 | | `metadata_budget` | `30` | Maximum Tautulli `get_metadata` calls in one library refresh or hourly catch-up. Used only when title and year cannot match a Plex row. |
-| | `history_pages` | `5` | History pages of 500 rows fetched per run until the first backfill finishes. |
+| | `history_pages` | `3` | API history pages fetched per hour while the night backfill is incomplete. |
+| | `history_backfill_size` | `5000` | Rows in one API history backfill page. |
+| | `history_window_start` / `history_window_end` | `00:00` / `07:00` | Local time window for the API history backfill. |
 | | `history_page_size` | `50` | Rows requested by the hourly history call after backfill is complete. |
 | | `metadata_retry_days` | `7` | Days before a Plex item that returned no metadata is tried again. |
 | | `path_map` | empty | Optional Plex-to-manager path prefixes, as `from=to` pairs. |
@@ -153,15 +157,15 @@ up while Headroom is running:
   the result to SQLite. Old readings are pruned once a day. With 5-minute
   polling, a year of history is about 105,000 rows, or a few MB.
 - **Library sync.** When Tautulli, Sonarr and Radarr are configured, an hourly
-  job reads Radarr `/movie`, Sonarr `/series`, and one Tautulli `get_history`
-  page, then writes the storage snapshot from the local quota reading. If the
-  movie count, series count, summed `sizeOnDisk` and latest history row are
-  unchanged, it stops there. Plex rows are matched to Radarr and Sonarr by
-  title and year first. `get_metadata` is used only for unmatched or ambiguous
-  titles, cached in SQLite, and limited to `metadata_budget` calls per run.
-  A missing Plex item is treated as no metadata and retried after
-  `metadata_retry_days`. The first history backfill fetches `history_pages`
-  pages per run; until it finishes, titles are not treated as never watched.
+  job reads Radarr `/movie` and Sonarr `/series`, then writes the storage
+  snapshot from the local quota reading. If the movie count, series count,
+  summed `sizeOnDisk` and latest history row are unchanged, it stops there. When the Tautulli and Plex databases are
+  readable, history and file paths come from those files. Otherwise Plex rows
+  are matched by title and year first, and `get_metadata` is used only for
+  unmatched or ambiguous titles, limited to `metadata_budget` calls per run.
+  Ranking uses `last_played` and `play_count` from the library rows when full
+  history is not loaded yet. The API history backfill runs only between
+  `history_window_start` and `history_window_end`.
   Library metadata refreshes only when a page is opened and the last refresh
   is older than 15 minutes, at the daily reconcile hour, or on Refresh now.
   The page shows the cached library immediately. Calls run one at a time, with

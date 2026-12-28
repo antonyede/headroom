@@ -147,7 +147,8 @@ class FakeServices:
             if section == "1":
                 rows = [{"rating_key": "501", "title": "Paper Lantern", "year": "2019",
                          "added_at": "1700000000", "video_resolution": "1080",
-                         "video_codec": "h264", "thumb": "/library/metadata/501/thumb/1"}]
+                         "video_codec": "h264", "thumb": "/library/metadata/501/thumb/1",
+                         "last_played": 1700001000, "play_count": 1}]
             elif media_type == "season":
                 rows = [
                     {"rating_key": "701", "parent_rating_key": "601", "media_index": "1",
@@ -157,7 +158,8 @@ class FakeServices:
                 ]
             else:
                 rows = [{"rating_key": "601", "title": "Harbour Notes", "year": "2018",
-                         "added_at": "1700000000", "thumb": "/library/metadata/601/thumb/1"}]
+                         "added_at": "1700000000", "thumb": "/library/metadata/601/thumb/1",
+                         "last_played": "", "play_count": 0}]
             return FakeResponse(_ok({"data": rows, "recordsFiltered": len(rows)}))
         if cmd == "get_history":
             rows = [{
@@ -165,7 +167,12 @@ class FakeServices:
                 "media_type": "movie", "rating_key": 501, "title": "Paper Lantern",
                 "year": 2019, "percent_complete": 100, "watched_status": 1,
             }]
-            return FakeResponse(_ok({"data": rows, "recordsFiltered": 1}))
+            if query.get("rating_key") and query.get("rating_key") != ["501"]:
+                rows = []
+            start = int(query.get("start", ["0"])[0])
+            length = int(query.get("length", ["50"])[0])
+            chunk = rows[start:start + length]
+            return FakeResponse(_ok({"data": chunk, "recordsFiltered": len(rows)}))
         if cmd == "get_users":
             return FakeResponse(_ok([
                 {"user_id": 1, "username": "mira", "friendly_name": "Mira",
@@ -347,8 +354,7 @@ def test_live_library_matches_and_ranks(live_env):
     assert SONARR_KEY not in body
     assert RADARR_KEY not in body
     assert len(fake.calls) == before
-    assert any("cmd=get_history" in call["url"] and "grouping=0" in call["url"]
-               for call in fake.calls)
+    assert not any("cmd=get_history" in call["url"] for call in fake.calls)
     assert any(call["headers"].get("x-api-key") == SONARR_KEY for call in fake.calls)
     art = client.get("/headroom/art/movie-11")
     assert art.status_code == 200
@@ -613,6 +619,7 @@ def test_steady_light_sync_stays_bounded(live_env, monkeypatch):
     cfg, store, _mon, _fake, _conf = live_env
     large = LargeLibrary()
     monkeypatch.setattr("urllib.request.urlopen", large.urlopen)
+    monkeypatch.setattr(library, "_in_history_window", lambda cfg, now=None: False)
     first = library.sync(cfg, store, full=True)
     assert first["ok"]
     large.calls.clear()
@@ -620,11 +627,11 @@ def test_steady_light_sync_stays_bounded(live_env, monkeypatch):
     hourly = library.hourly(cfg, store)
     assert hourly["ok"]
     assert hourly["unchanged"]
-    # Radarr movies, Sonarr series, one history page that stops at the known row.
-    assert hourly["calls"] <= 3
-    assert len(large.calls) <= 3
-    assert any("cmd=get_history" in call["url"] and "length=50" in call["url"]
-               for call in large.calls)
+    # Daytime, history still waiting for the night window: Radarr movies and Sonarr series.
+    assert hourly["calls"] <= 2
+    assert len(large.calls) <= 2
+    assert not any("cmd=get_history" in call["url"] for call in large.calls)
+    assert not any("cmd=get_metadata" in call["url"] for call in large.calls)
     assert not any("get_library_media_info" in call["url"] or "get_metadata" in call["url"]
                    for call in large.calls)
     large.calls.clear()
@@ -744,24 +751,30 @@ class PagedHistory(FakeServices):
         return super()._tautulli(parts)
 
 
-def test_history_backfill_is_paced_and_hides_never_watched(live_env, monkeypatch):
+def test_history_backfill_waits_for_the_night_window(live_env, monkeypatch):
     cfg, store, mon, _fake, _conf = live_env
     cfg.library_history_pages = 1
+    cfg.library_history_backfill_size = 500
     paged = PagedHistory()
     monkeypatch.setattr("urllib.request.urlopen", paged.urlopen)
+    monkeypatch.setattr(library, "_in_history_window", lambda cfg, now=None: False)
     result = library.sync(cfg, store, full=True)
     assert result["ok"]
-    state = store.library_state()
-    assert not state["history_complete"]
-    assert state["history_cursor"] == 500
-    history_calls = [call for call in paged.calls if "cmd=get_history" in call["url"]]
-    assert len(history_calls) == 1
+    assert not any("cmd=get_history" in call["url"] for call in paged.calls)
     client = _auth_client(cfg, store, mon)
     page = client.get("/headroom/reclaim")
     body = page.data.decode("utf-8")
-    assert "Watch history is still loading" in body
-    assert "History still loading" in body
-    assert "<b>Never watched</b>" not in body
+    assert "Paper Lantern" in body
+    assert "Watch history is still loading" not in body
+    monkeypatch.setattr(library, "_in_history_window", lambda cfg, now=None: True)
+    paged.calls.clear()
+    library.hourly(cfg, store)
+    history_calls = [call for call in paged.calls if "cmd=get_history" in call["url"]]
+    assert len(history_calls) == 1
+    assert "length=500" in history_calls[0]["url"]
+    state = store.library_state()
+    assert not state["history_complete"]
+    assert state["history_cursor"] == 500
 
 
 def test_missing_quota_falls_back_to_the_media_root(tmp_path):
@@ -833,12 +846,16 @@ def test_year_only_added_at_does_not_look_like_epoch(live_env, monkeypatch):
 
 
 def test_history_rows_without_id_use_the_composite_key(live_env):
-    cfg, store, _mon, fake, _conf = live_env
+    cfg, store, mon, fake, _conf = live_env
     assert library.sync(cfg, store, full=True)["ok"]
+    rows = library.load_item_history(cfg, store, "501", show=False)
+    assert rows
     ids = store.history_ids()
-    assert ids
     assert any(key.startswith("d:") for key in ids)
-    assert any("cmd=get_history" in call["url"] for call in fake.calls)
+    fake.calls.clear()
+    again = library.load_item_history(cfg, store, "501", show=False)
+    assert again
+    assert not any("cmd=get_history" in call["url"] for call in fake.calls)
 
 
 class BudgetMovies(FakeServices):
