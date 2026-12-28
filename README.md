@@ -84,9 +84,11 @@ service after changing it: `systemctl --user restart headroom`.
 | `sonarr` | `url` / `api_key` | empty | Sonarr v4 base URL and API key. The key is sent as `X-Api-Key`. |
 | `radarr` | `url` / `api_key` | empty | Radarr 7 base URL and API key. The key is sent as `X-Api-Key`. |
 | `library` | `source` | `auto` | `live` reads those services, `fixture` uses sample data, `auto` picks live only when all three are configured. |
-| | `sync_interval` | `900` | Seconds between light library syncs (at least 60). Pages read the last sync and do not call the services. |
-| | `full_sync_interval` | `21600` | Seconds between full history reconciles (at least `sync_interval`). |
+| | `hourly_interval` | `3600` | Seconds between hourly jobs (at least 300). Each job reads Radarr movies, Sonarr series and one Tautulli history page, then writes the snapshot. |
+| | `ui_refresh_seconds` | `900` | If a page is opened and the last library refresh is older than this, metadata refreshes in the background. The page shows the cached library immediately. |
+| | `full_reconcile_at` | `04:00` | Local time of the daily full reconcile. |
 | | `refresh_min_seconds` | `60` | Minimum seconds between Refresh now clicks. |
+| | `webhook_token` | empty | Shared secret for the optional Sonarr, Radarr and Tautulli webhooks. Empty turns those endpoints off. |
 | | `path_map` | empty | Optional Plex-to-manager path prefixes, as `from=to` pairs. |
 | `transmission` | `enabled` | `false` | Look for leftover downloads, and remove a torrent when its title is deleted. |
 | | `url` | empty | RPC URL, e.g. `http://127.0.0.1:12346/transmission/rpc`. Empty reads the port from `~/.config/transmission-daemon/settings.json`. |
@@ -146,23 +148,23 @@ up while Headroom is running:
   background thread runs `quota -s` every `poll_interval` seconds and writes
   the result to SQLite. Old readings are pruned once a day. With 5-minute
   polling, a year of history is about 105,000 rows, or a few MB.
-- **Library sync.** When Tautulli, Sonarr and Radarr are configured, a
-  background thread syncs the library into SQLite. A light sync runs every
-  15 minutes and a full history reconcile every 6 hours. Calls run one at a
-  time, with a 20 second timeout and a backoff if a service fails. Pages and
-  APIs read that database and do not call the services. Refresh now starts a
-  sync, at most once a minute. A light sync with no library changes is a
-  handful of list calls: Radarr movies, Sonarr series, Tautulli libraries,
-  media pages, users, and new history rows. Season sizes come from Sonarr
-  `seasons[].statistics`. Episode files are fetched only when a removal is
-  planned for that show. Posters are resized by Tautulli, cached on disk, and
-  served with a long cache header.
+- **Library sync.** When Tautulli, Sonarr and Radarr are configured, an hourly
+  job reads Radarr `/movie`, Sonarr `/series`, and one Tautulli `get_history`
+  page, then writes the storage snapshot from the local quota reading. If the
+  movie count, series count, summed `sizeOnDisk` and latest history row are
+  unchanged, it stops there. Library metadata refreshes only when a page is
+  opened and the last refresh is older than 15 minutes, at the daily reconcile
+  hour, or on Refresh now. The page shows the cached library immediately.
+  Calls run one at a time, with a 20 second timeout and a backoff if a service
+  fails. Season sizes come from Sonarr `seasons[].statistics`. Episode files
+  are fetched only when a removal is planned for that show. Posters are
+  resized by Tautulli, cached on disk, and served with a long cache header.
+  Optional webhooks can mark the library dirty and run a one-call sync.
 - **Library snapshots.** When Tautulli, Sonarr and Radarr are configured, the
   same process records one row an hour: quota used and total, Radarr
   `sizeOnDisk` for movies, Sonarr `statistics.sizeOnDisk` for TV, and Other as
-  used minus those two, clamped at zero. The hourly capture reuses the latest
-  sync when it is less than an hour old, and otherwise reads only the movie
-  and series lists. Hourly rows stay for 30 days. After
+  used minus those two, clamped at zero. The hourly job writes that row from
+  the movie and series lists it already fetched. Hourly rows stay for 30 days. After
   that, each UTC day is replaced by that day's last hourly snapshot and kept
   indefinitely. The overview chart uses hourly points for Week and Month, and
   daily points for 3 months and Year. Dates before the first snapshot are

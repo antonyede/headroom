@@ -71,6 +71,10 @@ class Config:
     library_sync_seconds: int = 900
     library_full_sync_seconds: int = 21600
     library_refresh_seconds: int = 60
+    library_hourly_seconds: int = 3600
+    library_ui_seconds: int = 900
+    library_reconcile_at: str = "04:00"
+    library_webhook_token: str = ""
     library_path_map: List[Tuple[str, str]] = field(default_factory=list)
     # [links] optional addresses for Plex and Transmission menus.
     plex_url: str = ""
@@ -99,7 +103,7 @@ class Config:
     def secrets(self) -> List[str]:
         return [s for s in (
             self.tautulli_api_key, self.sonarr_api_key, self.radarr_api_key,
-            self.tr_password, self.password_hash,
+            self.tr_password, self.password_hash, self.library_webhook_token,
         ) if s]
 
 
@@ -115,6 +119,17 @@ def normalise_base_url(value: str) -> str:
 
 def _split(value: str) -> List[str]:
     return [v.strip() for v in value.split(",") if v.strip()]
+
+
+def _clock(value: str) -> bool:
+    parts = (value or "").split(":")
+    if len(parts) != 2:
+        return False
+    try:
+        hour, minute = int(parts[0]), int(parts[1])
+    except ValueError:
+        return False
+    return 0 <= hour <= 23 and 0 <= minute <= 59
 
 
 def _path_map(value: str) -> List[Tuple[str, str]]:
@@ -198,6 +213,10 @@ def load_config(path: Optional[str] = None) -> Config:
         library_sync_seconds=get("library", "sync_interval", d.library_sync_seconds, int),
         library_full_sync_seconds=get("library", "full_sync_interval", d.library_full_sync_seconds, int),
         library_refresh_seconds=get("library", "refresh_min_seconds", d.library_refresh_seconds, int),
+        library_hourly_seconds=get("library", "hourly_interval", d.library_hourly_seconds, int),
+        library_ui_seconds=get("library", "ui_refresh_seconds", d.library_ui_seconds, int),
+        library_reconcile_at=(get("library", "full_reconcile_at", d.library_reconcile_at) or "04:00").strip(),
+        library_webhook_token=get("library", "webhook_token", d.library_webhook_token),
         library_path_map=_path_map(get("library", "path_map", "")),
         plex_url=get("links", "plex_url", d.plex_url),
         plex_server_id=get("links", "plex_server_id", d.plex_server_id),
@@ -249,6 +268,12 @@ def validate(cfg: Config) -> None:
         raise ConfigError("[library] full_sync_interval must be at least sync_interval")
     if cfg.library_refresh_seconds < 30:
         raise ConfigError("[library] refresh_min_seconds must be at least 30")
+    if cfg.library_hourly_seconds < 300:
+        raise ConfigError("[library] hourly_interval must be at least 300 seconds")
+    if cfg.library_ui_seconds < 60:
+        raise ConfigError("[library] ui_refresh_seconds must be at least 60 seconds")
+    if not _clock(cfg.library_reconcile_at):
+        raise ConfigError("[library] full_reconcile_at must look like 04:00")
     if cfg.library_source == "live":
         for section, url, key in (
             ("tautulli", cfg.tautulli_url, cfg.tautulli_api_key),

@@ -53,10 +53,11 @@ class Tautulli:
                 break
         return rows
 
-    def history(self, known_ids: Optional[set] = None) -> List[Dict]:
+    def history(self, known_ids: Optional[set] = None, max_pages: Optional[int] = None) -> List[Dict]:
         """Newest plays first. Stop at the first row already stored, unless known_ids is None."""
         rows = []  # type: List[Dict]
         start = 0
+        pages = 0
         while True:
             data = self.cmd(
                 "get_history",
@@ -75,7 +76,10 @@ class Tautulli:
                 rows.append(row)
             total = int(data.get("recordsFiltered") or data.get("recordsTotal") or 0)
             start += len(chunk)
+            pages += 1
             if stop or not chunk or (total and start >= total) or len(chunk) < PAGE:
+                break
+            if max_pages is not None and pages >= max_pages:
                 break
         return rows
 

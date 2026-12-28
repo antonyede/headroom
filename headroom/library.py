@@ -1,7 +1,8 @@
 """Sync the library into SQLite, then serve pages from that cache.
 
-A light sync runs every 15 minutes and a full reconcile every 6 hours.
-Page requests never call Tautulli, Sonarr or Radarr.
+The hourly job reads movie and series lists plus one history page.
+Library metadata refreshes when the UI is opened and stale, at the daily
+reconcile hour, or on Refresh now. Page requests never call the services.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from .config import Config
 from .preview import model
 from .radarr import Radarr
 from .servarr import ServiceError
+from . import snapshots
 from .snapshots import movie_bytes as radarr_bytes, split_other, tv_bytes as sonarr_bytes
 from .sonarr import Sonarr
 from .tautulli import Tautulli, _history_key
@@ -119,8 +121,10 @@ def sync_status(cfg: Config, store) -> Dict[str, Any]:
         bits.append("%.1fs" % float(state["duration"]))
     if state.get("error"):
         bits.append(state["error"])
-    bits.append("Light sync every %d min, full reconcile every %d h." % (
-        max(1, cfg.library_sync_seconds // 60), max(1, cfg.library_full_sync_seconds // 3600)))
+    bits.append(
+        "Hourly snapshot. Library refresh when this page is opened and the last "
+        "refresh is older than %d min. Full reconcile at %s." % (
+            max(1, cfg.library_ui_seconds // 60), cfg.library_reconcile_at))
     refresh_at = int(state.get("refresh_at") or 0)
     can = (time.time() - refresh_at) >= cfg.library_refresh_seconds and not _RUNNING
     return {
@@ -131,13 +135,51 @@ def sync_status(cfg: Config, store) -> Dict[str, Any]:
 
 
 def due(cfg: Config, store, now: Optional[int] = None) -> bool:
+    return hourly_due(cfg, store, now)
+
+
+def hourly_due(cfg: Config, store, now: Optional[int] = None) -> bool:
     stamp = int(now if now is not None else time.time())
     state = store.library_state() or {}
-    if state.get("next_at") and stamp < int(state["next_at"]):
+    if state.get("next_at") and stamp < int(state["next_at"]) and state.get("error"):
         return False
-    if not state.get("synced_at"):
+    if not state.get("hourly_at"):
         return True
-    return stamp - int(state["synced_at"]) >= cfg.library_sync_seconds
+    return stamp - int(state["hourly_at"]) >= cfg.library_hourly_seconds
+
+
+def daily_due(cfg: Config, store, now: Optional[int] = None) -> bool:
+    stamp = int(now if now is not None else time.time())
+    local = time.localtime(stamp)
+    today = time.strftime("%Y-%m-%d", local)
+    state = store.library_state() or {}
+    if state.get("daily_day") == today:
+        return False
+    hour, minute = [int(part) for part in cfg.library_reconcile_at.split(":")]
+    return (local.tm_hour, local.tm_min) >= (hour, minute)
+
+
+def maybe_ui_refresh(cfg: Config, store) -> None:
+    """Start a background library refresh if the cached copy is stale. Never blocks the page."""
+    if source_of(cfg) != "live" or store is None or _RUNNING:
+        return
+    state = store.library_state() or {}
+    if state.get("error") and state.get("next_at") and time.time() < int(state["next_at"]):
+        return
+    library_at = state.get("library_at")
+    stale = (not library_at) or (time.time() - int(library_at) >= cfg.library_ui_seconds)
+    if state.get("payloads") and not stale and not state.get("dirty"):
+        return
+    if not state.get("payloads") and not stale and state.get("error"):
+        return
+    threading.Thread(target=_ui_job, args=(cfg, store), name="library-ui", daemon=True).start()
+
+
+def _ui_job(cfg: Config, store) -> None:
+    try:
+        sync(cfg, store, full=False)
+    except Exception:
+        log.exception("Library refresh after opening the UI failed")
 
 
 def request_refresh(cfg: Config, store) -> Dict[str, Any]:
@@ -155,9 +197,150 @@ def request_refresh(cfg: Config, store) -> Dict[str, Any]:
 
 def _refresh_job(cfg: Config, store) -> None:
     try:
-        sync(cfg, store, force=True)
+        sync(cfg, store, full=False, force=True)
     except Exception:
         log.exception("Manual library refresh failed")
+
+
+def _marks(movies: List[Dict], series: List[Dict], store) -> Dict[str, Any]:
+    rows = store.history_rows() if store is not None else []
+    latest = _history_key(rows[0]) if rows else ""
+    return {
+        "movie_count": len(movies),
+        "movie_bytes": sum(int(movie.get("sizeOnDisk") or 0) for movie in movies),
+        "series_count": len(series),
+        "series_bytes": sonarr_bytes(series),
+        "history_latest": latest,
+    }
+
+
+def _unchanged(state: Dict, movies: List[Dict], series: List[Dict], latest: str) -> bool:
+    marks = _marks(movies, series, None)
+    return (
+        state.get("movie_count") == marks["movie_count"]
+        and state.get("movie_bytes") == marks["movie_bytes"]
+        and state.get("series_count") == marks["series_count"]
+        and state.get("series_bytes") == marks["series_bytes"]
+        and (state.get("history_latest") or "") == latest
+    )
+
+
+def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
+    """Three service calls: movie list, series list, one history page. Then the snapshot."""
+    global _RUNNING
+    if source_of(cfg) != "live":
+        return {"ok": True, "calls": 0, "duration": 0, "kind": "fixture"}
+    with _LOCK:
+        if _RUNNING:
+            return {"ok": False, "calls": 0, "duration": 0, "kind": "busy"}
+        _RUNNING = True
+    started = time.time()
+    servarr.begin_count()
+    state = store.library_state() or {}
+    try:
+        movies = Radarr(cfg.radarr_url, cfg.radarr_api_key).movies()
+        series = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key).series()
+        known = store.history_ids()
+        page = Tautulli(cfg.tautulli_url, cfg.tautulli_api_key).history(
+            known or None, max_pages=1)
+        latest = _history_key(page[0]) if page else (state.get("history_latest") or "")
+        if page and not known:
+            latest = _history_key(page[0])
+        unchanged = bool(state.get("movies") is not None) and _unchanged(state, movies, series, latest) and not page
+        stamp = int(now if now is not None else time.time())
+        if unchanged:
+            snapshots.capture(cfg, store, stamp, movies=movies, series=series)
+            calls = servarr.call_count()
+            duration = time.time() - started
+            store.save_library_state(
+                hourly_at=stamp, kind="hourly", calls=calls,
+                duration=round(duration, 2), error=None, failures=0, next_at=None,
+            )
+            log.info("Hourly job finished in %.1fs with %d calls; library unchanged", duration, calls)
+            return {"ok": True, "calls": calls, "duration": duration, "kind": "hourly", "unchanged": True}
+        if page:
+            store.add_history(page)
+            payloads = state.get("payloads")
+            if payloads and payloads.get("get_history.json"):
+                payloads = dict(payloads)
+                payloads["get_history.json"] = _wrap(store.history_rows())
+                state["payloads"] = payloads
+        marks = _marks(movies, series, store)
+        snapshots.capture(cfg, store, stamp, movies=movies, series=series)
+        calls = servarr.call_count()
+        duration = time.time() - started
+        store.save_library_state(
+            payloads=state.get("payloads"), movies=movies, series=series,
+            hourly_at=stamp, kind="hourly",
+            calls=calls, duration=round(duration, 2), error=None, failures=0,
+            next_at=None, dirty="library",
+            **marks
+        )
+        log.info("Hourly job finished in %.1fs with %d calls", duration, calls)
+        return {"ok": True, "calls": calls, "duration": duration, "kind": "hourly", "unchanged": False}
+    except ServiceError as exc:
+        duration = time.time() - started
+        calls = servarr.call_count()
+        failures = int(state.get("failures") or 0) + 1
+        backoff = min(cfg.library_hourly_seconds, 60 * (2 ** min(failures, 4)))
+        store.save_library_state(
+            error=str(exc), failures=failures, calls=calls,
+            duration=round(duration, 2), next_at=int(time.time()) + backoff, kind="hourly",
+        )
+        log.warning("Hourly job failed after %d calls in %.1fs: %s", calls, duration, exc)
+        raise LibraryError(exc.service, str(exc)) from None
+    finally:
+        with _LOCK:
+            _RUNNING = False
+
+
+def mark_dirty(store, reason: str) -> None:
+    store.save_library_state(dirty=reason)
+
+
+def targeted(cfg: Config, store, source: str) -> Dict[str, Any]:
+    """Small sync after a webhook: one list, or one history page."""
+    global _RUNNING
+    if source_of(cfg) != "live":
+        return {"ok": True, "calls": 0, "kind": "fixture"}
+    with _LOCK:
+        if _RUNNING:
+            store.save_library_state(dirty=source)
+            return {"ok": False, "calls": 0, "kind": "busy"}
+        _RUNNING = True
+    started = time.time()
+    servarr.begin_count()
+    try:
+        state = store.library_state() or {}
+        movies = list(state.get("movies") or [])
+        series = list(state.get("series") or [])
+        if source == "radarr":
+            movies = Radarr(cfg.radarr_url, cfg.radarr_api_key).movies()
+        elif source == "sonarr":
+            series = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key).series()
+        else:
+            known = store.history_ids()
+            page = Tautulli(cfg.tautulli_url, cfg.tautulli_api_key).history(known or None, max_pages=1)
+            if page:
+                store.add_history(page)
+        marks = _marks(movies, series, store)
+        calls = servarr.call_count()
+        duration = time.time() - started
+        store.save_library_state(
+            movies=movies or state.get("movies"), series=series or state.get("series"),
+            dirty="library", kind="webhook", calls=calls, duration=round(duration, 2),
+            **marks
+        )
+        log.info("Webhook %s sync finished in %.1fs with %d calls", source, duration, calls)
+        return {"ok": True, "calls": calls, "duration": duration, "kind": "webhook"}
+    except ServiceError as exc:
+        calls = servarr.call_count()
+        log.warning("Webhook %s sync failed after %d calls: %s", source, calls, exc)
+        store.save_library_state(dirty=source, error=str(exc), calls=calls, kind="webhook")
+        raise LibraryError(exc.service, str(exc)) from None
+    finally:
+        with _LOCK:
+            _RUNNING = False
 
 
 def sync(cfg: Config, store, full: Optional[bool] = None, force: bool = False) -> Dict[str, Any]:
@@ -173,19 +356,20 @@ def sync(cfg: Config, store, full: Optional[bool] = None, force: bool = False) -
     servarr.begin_count()
     state = store.library_state() or {}
     if full is None:
-        full = (not state.get("full_at")
-                or int(time.time()) - int(state["full_at"]) >= cfg.library_full_sync_seconds)
-    kind = "full" if full else "light"
+        full = False
+    kind = "full" if full else "library"
     try:
         payloads, movies, series = _sync(cfg, store, full)
         duration = time.time() - started
         calls = servarr.call_count()
         now = int(time.time())
+        marks = _marks(movies, series, store)
         store.save_library_state(
             payloads=payloads, movies=movies, series=series, synced_at=now,
-            full_at=now if full else state.get("full_at"), kind=kind, calls=calls,
-            duration=round(duration, 2), error=None, failures=0,
-            next_at=now + cfg.library_sync_seconds,
+            library_at=now, full_at=now if full else state.get("full_at"),
+            daily_day=time.strftime("%Y-%m-%d") if full else state.get("daily_day"),
+            kind=kind, calls=calls, duration=round(duration, 2), error=None,
+            failures=0, next_at=None, dirty=None, **marks
         )
         invalidate()
         log.info("Library %s sync finished in %.1fs with %d calls", kind, duration, calls)
@@ -194,7 +378,7 @@ def sync(cfg: Config, store, full: Optional[bool] = None, force: bool = False) -
         duration = time.time() - started
         calls = servarr.call_count()
         failures = int(state.get("failures") or 0) + 1
-        backoff = min(cfg.library_sync_seconds, 60 * (2 ** min(failures, 4)))
+        backoff = min(cfg.library_hourly_seconds, 60 * (2 ** min(failures, 4)))
         store.save_library_state(
             error=str(exc), failures=failures, calls=calls,
             duration=round(duration, 2), next_at=int(time.time()) + backoff, kind=kind,

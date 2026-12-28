@@ -70,6 +70,7 @@ def _prepare():
     cfg = _cfg()
     try:
         mode = library.activate(cfg, _store())
+        library.maybe_ui_refresh(cfg, _store())
         return mode, None
     except library.LibraryError as exc:
         model.clear_runtime()

@@ -133,12 +133,40 @@ api_key = your-radarr-api-key
 The Open in menu uses those same base URLs. API keys stay in this file.
 Headroom does not show them on the page or write them to the log.
 
-Once those services are connected, Headroom syncs the library in the
-background, every 15 minutes by default, and the pages read that copy. Refresh
-now is limited to once a minute. Headroom also records an hourly Movies, TV and
-Other split in its own database. No extra system service is required. The
-overview chart uses those rows. Dates before the first recording are shown as
-a lighter dashed estimate from the last synced lists.
+Once those services are connected, Headroom runs one hourly job: Radarr
+movies, Sonarr series, and one Tautulli history page. That is 3 service calls
+an hour when nothing else runs. Library metadata refreshes when you open the
+page and the last refresh is older than 15 minutes, once a day at 04:00, or
+when you click Refresh now. The page shows the cached library immediately.
+Refresh now is limited to once a minute. The hourly job also records the
+Movies, TV and Other split from the local quota reading. No extra system
+service is required. The overview chart uses those rows. Dates before the
+first recording are shown as a lighter dashed estimate from the last synced
+lists.
+
+Optional webhooks cut the wait after an import or a finished play. Set a
+secret in `config.ini`:
+
+```ini
+[library]
+webhook_token = choose-a-long-random-token
+```
+
+Restart Headroom. Then point each app at Headroom. Use the same token in the
+URL, or send it as the `X-Headroom-Token` header.
+
+- Sonarr: Settings → Connect → Webhook. URL
+  `http://127.0.0.1:<port>/headroom/hooks/sonarr?token=choose-a-long-random-token`.
+  Enable On Import, On File Delete, and On Rename.
+- Radarr: Settings → Connect → Webhook. URL
+  `http://127.0.0.1:<port>/headroom/hooks/radarr?token=choose-a-long-random-token`.
+  Enable On Import, On File Delete, and On Rename.
+- Tautulli: Settings → Notification Agents → Webhook. URL
+  `http://127.0.0.1:<port>/headroom/hooks/tautulli?token=choose-a-long-random-token`.
+  Enable Playback Stop and Recently Added.
+
+The hourly job stays on as the fallback if a webhook is missed. Leave
+`webhook_token` empty to keep the webhook endpoints off.
 
 A password is required before anything can be deleted. Set `[auth]` as in
 the previous section, then restart Headroom.

@@ -1,6 +1,7 @@
 import json
 import stat
 import textwrap
+import time
 from io import BytesIO
 from urllib.parse import parse_qs, urlsplit
 
@@ -374,6 +375,25 @@ def test_service_down_is_shown_without_the_key(live_env):
     assert len(fake.calls) == before
 
 
+def test_webhook_requires_the_shared_token(live_env):
+    cfg, store, mon, fake, _conf = live_env
+    _sync(cfg, store)
+    cfg.library_webhook_token = "hook-secret"
+    client = create_app(cfg, store, mon).test_client()
+    denied = client.post("/headroom/hooks/sonarr")
+    assert denied.status_code == 403
+    before = len(fake.calls)
+    accepted = client.post("/headroom/hooks/radarr?token=hook-secret")
+    assert accepted.status_code == 202
+    for _ in range(50):
+        if any("/api/v3/movie" in call["url"] for call in fake.calls[before:]):
+            break
+        time.sleep(0.05)
+    movie_calls = [call for call in fake.calls[before:] if "/api/v3/movie" in call["url"]]
+    assert len(movie_calls) == 1
+    assert not any("get_library_media_info" in call["url"] for call in fake.calls[before:])
+
+
 def test_refresh_is_limited_to_once_a_minute(live_env):
     cfg, store, mon, fake, _conf = live_env
     _sync(cfg, store)
@@ -590,13 +610,21 @@ def test_steady_light_sync_stays_bounded(live_env, monkeypatch):
     first = library.sync(cfg, store, full=True)
     assert first["ok"]
     large.calls.clear()
-    light = library.sync(cfg, store, full=False)
-    assert light["ok"]
-    assert light["kind"] == "light"
-    # Radarr movies, Sonarr series, libraries, 2 movie pages, 1 show page,
-    # users, and one history page that stops at the known row.
-    assert light["calls"] <= 10
-    assert len(large.calls) <= 10
+    large.calls.clear()
+    hourly = library.hourly(cfg, store)
+    assert hourly["ok"]
+    assert hourly["unchanged"]
+    # Radarr movies, Sonarr series, one history page that stops at the known row.
+    assert hourly["calls"] <= 3
+    assert len(large.calls) <= 3
+    assert not any("get_library_media_info" in call["url"] or "get_metadata" in call["url"]
+                   for call in large.calls)
+    large.calls.clear()
+    daily = library.sync(cfg, store, full=True)
+    assert daily["ok"]
+    assert daily["kind"] == "full"
+    print("daily reconcile calls: %d" % daily["calls"])
+    assert daily["calls"] <= 10
     assert not any("get_metadata" in call["url"] for call in large.calls)
     assert not any("/episodefile" in call["url"] or "/moviefile" in call["url"]
                    for call in large.calls)

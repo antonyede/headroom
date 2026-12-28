@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hmac
+import logging
+import threading
 import time
 from typing import Optional
 
@@ -12,11 +14,13 @@ import secrets
 from flask import Flask, Response, jsonify, request
 from werkzeug.security import check_password_hash
 
-from . import __version__
+from . import __version__, library
 from .config import Config
 from .monitor import Monitor
 from .redact import install as install_redaction
 from .storage import Store
+
+log = logging.getLogger("headroom.app")
 
 RANGES = {"24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "1y": 365 * 86400}
 
@@ -61,7 +65,7 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
 
     @app.before_request
     def require_auth():
-        if not cfg.auth_enabled or request.endpoint == "healthz":
+        if not cfg.auth_enabled or request.endpoint in ("healthz", "hook_sonarr", "hook_radarr", "hook_tautulli"):
             return None
         auth = request.authorization
         if (auth and auth.username is not None and auth.password is not None
@@ -165,6 +169,47 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
     @app.route("/healthz")
     def healthz():
         return jsonify({"ok": monitor.last_error is None, "version": __version__})
+
+    def _hook_token_ok():
+        expected = cfg.library_webhook_token or ""
+        if not expected:
+            return False
+        sent = (request.args.get("token") or request.headers.get("X-Headroom-Token")
+                or "")
+        auth = request.headers.get("Authorization") or ""
+        if auth.lower().startswith("bearer "):
+            sent = sent or auth.split(" ", 1)[1].strip()
+        return bool(sent) and hmac.compare_digest(sent, expected)
+
+    def _hook(source):
+        if not cfg.library_webhook_token:
+            return jsonify({"error": "webhook token is not configured"}), 404
+        if not _hook_token_ok():
+            return jsonify({"error": "bad webhook token"}), 403
+        library.mark_dirty(store, source)
+        threading.Thread(
+            target=_hook_job, args=(cfg, store, source),
+            name="hook-" + source, daemon=True,
+        ).start()
+        return jsonify({"ok": True, "source": source}), 202
+
+    def _hook_job(cfg, store, source):
+        try:
+            library.targeted(cfg, store, source)
+        except Exception:
+            log.exception("Webhook sync failed")
+
+    @app.route("/hooks/sonarr", methods=["POST"])
+    def hook_sonarr():
+        return _hook("sonarr")
+
+    @app.route("/hooks/radarr", methods=["POST"])
+    def hook_radarr():
+        return _hook("radarr")
+
+    @app.route("/hooks/tautulli", methods=["POST"])
+    def hook_tautulli():
+        return _hook("tautulli")
 
     from .preview import bp as preview_bp, register_redirects
     app.register_blueprint(preview_bp)

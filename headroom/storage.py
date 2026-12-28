@@ -69,7 +69,16 @@ CREATE TABLE IF NOT EXISTS library_state (
     error      TEXT,
     failures   INTEGER NOT NULL DEFAULT 0,
     next_at    INTEGER,
-    refresh_at INTEGER
+    refresh_at INTEGER,
+    hourly_at  INTEGER,
+    library_at INTEGER,
+    daily_day  TEXT,
+    movie_count INTEGER,
+    movie_bytes INTEGER,
+    series_count INTEGER,
+    series_bytes INTEGER,
+    history_latest TEXT,
+    dirty      TEXT
 );
 
 CREATE TABLE IF NOT EXISTS plex_meta (
@@ -124,6 +133,15 @@ class Store:
                 # 1.1 scans have no freeable figures: rescan soon after upgrading.
                 db.execute("ALTER TABLE dir_tree ADD COLUMN freeable INTEGER")
                 db.execute("DELETE FROM dir_scan")
+            state_cols = [r[1] for r in db.execute("PRAGMA table_info(library_state)")]
+            for name, decl in (
+                ("hourly_at", "INTEGER"), ("library_at", "INTEGER"), ("daily_day", "TEXT"),
+                ("movie_count", "INTEGER"), ("movie_bytes", "INTEGER"),
+                ("series_count", "INTEGER"), ("series_bytes", "INTEGER"),
+                ("history_latest", "TEXT"), ("dirty", "TEXT"),
+            ):
+                if name not in state_cols:
+                    db.execute("ALTER TABLE library_state ADD COLUMN %s %s" % (name, decl))
 
     @contextmanager
     def _connect(self):
@@ -276,7 +294,9 @@ class Store:
         with self._connect() as db:
             row = db.execute(
                 "SELECT payloads, movies, series, synced_at, full_at, kind, calls, "
-                "duration, error, failures, next_at, refresh_at FROM library_state WHERE id = 1"
+                "duration, error, failures, next_at, refresh_at, hourly_at, library_at, "
+                "daily_day, movie_count, movie_bytes, series_count, series_bytes, "
+                "history_latest, dirty FROM library_state WHERE id = 1"
             ).fetchone()
         if not row:
             return None
@@ -287,6 +307,10 @@ class Store:
             "synced_at": row[3], "full_at": row[4], "kind": row[5],
             "calls": row[6], "duration": row[7], "error": row[8],
             "failures": row[9] or 0, "next_at": row[10], "refresh_at": row[11],
+            "hourly_at": row[12], "library_at": row[13], "daily_day": row[14],
+            "movie_count": row[15], "movie_bytes": row[16],
+            "series_count": row[17], "series_bytes": row[18],
+            "history_latest": row[19], "dirty": row[20],
         }
 
     def save_library_state(self, **fields) -> None:
@@ -294,14 +318,19 @@ class Store:
             "payloads": None, "movies": None, "series": None, "synced_at": None,
             "full_at": None, "kind": None, "calls": None, "duration": None,
             "error": None, "failures": 0, "next_at": None, "refresh_at": None,
+            "hourly_at": None, "library_at": None, "daily_day": None,
+            "movie_count": None, "movie_bytes": None, "series_count": None,
+            "series_bytes": None, "history_latest": None, "dirty": None,
         }
         current.update(fields)
         with self._lock, self._connect() as db:
             db.execute(
                 "INSERT OR REPLACE INTO library_state "
                 "(id, payloads, movies, series, synced_at, full_at, kind, calls, "
-                "duration, error, failures, next_at, refresh_at) "
-                "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "duration, error, failures, next_at, refresh_at, hourly_at, library_at, "
+                "daily_day, movie_count, movie_bytes, series_count, series_bytes, "
+                "history_latest, dirty) "
+                "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     json.dumps(current["payloads"]) if current["payloads"] is not None else None,
                     json.dumps(current["movies"]) if current["movies"] is not None else None,
@@ -309,6 +338,10 @@ class Store:
                     current["synced_at"], current["full_at"], current["kind"],
                     current["calls"], current["duration"], current["error"],
                     int(current["failures"] or 0), current["next_at"], current["refresh_at"],
+                    current.get("hourly_at"), current.get("library_at"), current.get("daily_day"),
+                    current.get("movie_count"), current.get("movie_bytes"),
+                    current.get("series_count"), current.get("series_bytes"),
+                    current.get("history_latest"), current.get("dirty"),
                 ),
             )
 

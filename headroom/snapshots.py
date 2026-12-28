@@ -79,7 +79,8 @@ def maybe_capture(cfg: Config, store: Store, now: Optional[int] = None) -> Optio
     return capture(cfg, store, stamp)
 
 
-def capture(cfg: Config, store: Store, now: Optional[int] = None) -> Dict:
+def capture(cfg: Config, store: Store, now: Optional[int] = None,
+            movies: Optional[List[Dict]] = None, series: Optional[List[Dict]] = None) -> Dict:
     """Read quota, Radarr and Sonarr, then store one hourly row."""
     stamp = int(now if now is not None else time.time())
     with _LOCK:
@@ -88,7 +89,8 @@ def capture(cfg: Config, store: Store, now: Optional[int] = None) -> Dict:
             rollup(store, stamp)
             return latest
         used, total = _quota_pair(cfg, store)
-        movies, series = _library_lists(cfg, store, stamp)
+        if movies is None or series is None:
+            movies, series = _library_lists(cfg, store, stamp)
         movie_total = movie_bytes(movies)
         tv_total = tv_bytes(series)
         other = split_other(used, movie_total, tv_total)

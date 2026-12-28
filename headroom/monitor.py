@@ -68,13 +68,8 @@ class Monitor:
             self._maybe_snapshot()
 
     def _maybe_snapshot(self) -> None:
-        """Hourly Movies/TV/Other capture. Failures stay off the quota path."""
-        if library.source_of(self.cfg) != "live":
-            return
-        try:
-            snapshots.maybe_capture(self.cfg, self.store)
-        except Exception as exc:
-            log.warning("Library snapshot failed: %s", exc)
+        """Snapshots are written by the hourly library job."""
+        return
 
     def _poll_loop(self) -> None:
         last_prune = 0.0
@@ -173,15 +168,17 @@ class Monitor:
             wait = self.cfg.scan_interval
 
     def _library_loop(self) -> None:
-        # First sync shortly after start so pages have something to read.
+        # First hourly job shortly after start so the snapshot has a row.
         if self._stop.wait(2):
             return
         while not self._stop.is_set():
             try:
-                if library.due(self.cfg, self.store):
-                    library.sync(self.cfg, self.store)
+                if library.daily_due(self.cfg, self.store):
+                    library.sync(self.cfg, self.store, full=True)
+                elif library.hourly_due(self.cfg, self.store):
+                    library.hourly(self.cfg, self.store)
             except Exception as exc:
-                log.warning("Library sync failed: %s", exc)
+                log.warning("Library job failed: %s", exc)
             self._stop.wait(15)
 
     def rescan(self) -> bool:
