@@ -1,0 +1,91 @@
+{% extends "preview/base.html" %}
+{% from "preview/_macros.html" import icon, page_head, state_panel %}
+{% block title %}{{ look_title }}{% endblock %}
+
+{% block content %}
+{{ page_head(look_title) }}
+
+{% if look_kind == 'incomplete' %}
+<p class="lede">Partial downloads left behind. Files still downloading in Transmission are not listed. Deleting cannot be undone.</p>
+{% elif look_kind == 'h264' %}
+<p class="lede">H.264 copies. A smaller HEVC or AV1 file might save about {{ look.h264.saving_bytes|size }}. That figure is an estimate. Headroom does not transcode on the seedbox.</p>
+{% elif look_kind == 'music' %}
+<p class="lede">{{ look.music.count }} music files.</p>
+{% else %}
+<p class="lede">4K titles on disk. This list is informational.</p>
+{% endif %}
+
+{% set block = look[look_kind] %}
+{% if not block['items'] %}
+<section class="card">
+  {{ state_panel('empty', 'Nothing here', 'This list is empty.', glyph='check') }}
+</section>
+{% elif look_kind == 'incomplete' %}
+<ul class="group" data-partials>
+  {% for item in block['items'] %}
+  <li>
+    <label class="row">
+      <input type="checkbox" value="{{ item.id }}" data-partial>
+      <span class="row-text"><span class="row-title">{{ item.name }}</span><span class="row-sub">{{ item.path }}</span></span>
+      <span class="row-value">{{ item.bytes|size }}</span>
+    </label>
+  </li>
+  {% endfor %}
+</ul>
+<div class="look-actions">
+  <button type="button" class="btn btn-danger" data-partial-review
+          data-plan="{{ url_for('preview.api_incomplete_plan') }}"
+          data-delete="{{ url_for('preview.api_incomplete_delete') }}"
+          {% if not can_delete %}disabled title="{{ delete_tip }}"{% endif %}>Review delete</button>
+  <p class="footnote" data-partial-status>{% if not can_delete %}{{ delete_tip }}{% endif %}</p>
+</div>
+{% else %}
+<ul class="group">
+  {% for item in block['items'] %}
+  <li>
+    <div class="row">
+      <span class="row-text">
+        <span class="row-title">{{ item.title or item.name }}{% if item.subtitle %} <span class="item-subtitle">{{ item.subtitle }}</span>{% endif %}</span>
+        <span class="row-sub">{% if item.files %}{{ item.files }} files{% elif item.codec %}{{ item.codec }}{% if item.quality %} · {{ item.quality }}{% endif %}{% if look_kind == 'h264' %} · estimate save {{ item.saving_bytes|size }}{% endif %}{% endif %}</span>
+      </span>
+      <span class="row-value">{{ item.bytes|size }}</span>
+      {% if look_kind == 'h264' %}
+      <label class="check"><input type="checkbox" data-swap value="{{ item.id }}" data-save="{{ item.saving_bytes }}"><span class="sr-only">Select {{ item.title }}</span></label>
+      <button type="button" class="btn btn-small" data-replace data-id="{{ item.id }}" data-efficient="1">Swap</button>
+      {% endif %}
+      {% for link in item.links or [] %}
+        {% if link.app in ('radarr', 'sonarr') %}
+        <a class="more" href="{{ link.url }}" rel="noopener noreferrer">{{ link.label }}</a>
+        {% endif %}
+      {% endfor %}
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% if look_kind == 'h264' and block['items'] %}
+<div class="look-actions">
+  <button type="button" class="btn btn-primary" data-swap-bulk>Swap H.264 for smaller HEVC</button>
+  <p class="footnote" data-swap-status></p>
+</div>
+{% endif %}
+<p class="footnote"><a href="{{ url_for('preview.overview') }}">Back to Overview</a></p>
+{% endblock %}
+
+{% block overlays %}
+<dialog class="sheet" data-replace-sheet aria-labelledby="replace-title"
+        data-search="{{ url_for('preview.api_replace_search') }}"
+        data-grab="{{ url_for('preview.api_replace_grab') }}"
+        data-add="{{ url_for('preview.api_replace_add') }}"
+        data-status="{{ url_for('preview.api_replace_status') }}">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <h2 id="replace-title">Replace with smaller</h2>
+      <button type="button" class="icon-btn" data-replace-close aria-label="Cancel">{{ icon('close') }}</button>
+    </header>
+    <div class="sheet-scroll" data-replace-body>
+      <p class="card-sub">Searching…</p>
+    </div>
+  </div>
+</dialog>
+{% endblock %}
