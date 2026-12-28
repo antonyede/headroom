@@ -52,7 +52,9 @@ CREATE TABLE IF NOT EXISTS library_hourly (
     movies INTEGER NOT NULL,
     tv     INTEGER NOT NULL,
     other  INTEGER NOT NULL,
-    music  INTEGER NOT NULL DEFAULT 0
+    music  INTEGER NOT NULL DEFAULT 0,
+    downloads INTEGER NOT NULL DEFAULT 0,
+    junk   INTEGER NOT NULL DEFAULT 0
 );
 
 -- Assembled library payloads the pages read. Sync writes this; requests do not
@@ -117,7 +119,9 @@ CREATE TABLE IF NOT EXISTS library_daily (
     movies INTEGER NOT NULL,
     tv     INTEGER NOT NULL,
     other  INTEGER NOT NULL,
-    music  INTEGER NOT NULL DEFAULT 0
+    music  INTEGER NOT NULL DEFAULT 0,
+    downloads INTEGER NOT NULL DEFAULT 0,
+    junk   INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -161,8 +165,9 @@ class Store:
                     db.execute("ALTER TABLE library_state ADD COLUMN %s %s" % (name, decl))
             for table in ("library_hourly", "library_daily"):
                 cols = [r[1] for r in db.execute("PRAGMA table_info(%s)" % table)]
-                if "music" not in cols:
-                    db.execute("ALTER TABLE %s ADD COLUMN music INTEGER NOT NULL DEFAULT 0" % table)
+                for name in ("music", "downloads", "junk"):
+                    if name not in cols:
+                        db.execute("ALTER TABLE %s ADD COLUMN %s INTEGER NOT NULL DEFAULT 0" % (table, name))
 
     @contextmanager
     def _connect(self):
@@ -231,18 +236,21 @@ class Store:
     # -- library snapshots --------------------------------------------------
 
     def add_library_hourly(self, ts: int, used: int, total: int,
-                           movies: int, tv: int, other: int, music: int = 0) -> None:
+                           movies: int, tv: int, other: int, music: int = 0,
+                           downloads: int = 0, junk: int = 0) -> None:
         with self._lock, self._connect() as db:
             db.execute(
                 "INSERT OR REPLACE INTO library_hourly "
-                "(ts, used, total, movies, tv, other, music) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (int(ts), int(used), int(total), int(movies), int(tv), int(other), int(music)),
+                "(ts, used, total, movies, tv, other, music, downloads, junk) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (int(ts), int(used), int(total), int(movies), int(tv), int(other),
+                 int(music), int(downloads), int(junk)),
             )
 
     def latest_library_hourly(self) -> Optional[Dict]:
         with self._connect() as db:
             row = db.execute(
-                "SELECT ts, used, total, movies, tv, other, music FROM library_hourly "
+                "SELECT ts, used, total, movies, tv, other, music, downloads, junk FROM library_hourly "
                 "ORDER BY ts DESC LIMIT 1"
             ).fetchone()
         return _library_row(row) if row else None
@@ -250,25 +258,52 @@ class Store:
     def library_hourly_since(self, since: int) -> List[Dict]:
         with self._connect() as db:
             rows = db.execute(
-                "SELECT ts, used, total, movies, tv, other, music FROM library_hourly "
+                "SELECT ts, used, total, movies, tv, other, music, downloads, junk FROM library_hourly "
                 "WHERE ts >= ? ORDER BY ts",
                 (int(since),),
             ).fetchall()
         return [_library_row(row) for row in rows]
 
+    def library_hourly_all(self) -> List[Dict]:
+        return self.library_hourly_since(0)
+
     def library_daily_since(self, since: int) -> List[Dict]:
         with self._connect() as db:
             rows = db.execute(
-                "SELECT ts, used, total, movies, tv, other, day, music FROM library_daily "
+                "SELECT ts, used, total, movies, tv, other, day, music, downloads, junk FROM library_daily "
                 "WHERE day >= ? ORDER BY day",
                 (int(since),),
             ).fetchall()
         out = []
         for row in rows:
-            item = _library_row(row[:6] + (row[7],))
+            item = _library_row(row[:6] + (row[7], row[8], row[9]))
             item["day"] = row[6]
             out.append(item)
         return out
+
+    def library_daily_all(self) -> List[Dict]:
+        return self.library_daily_since(0)
+
+    def replace_library_split(self, table: str, key: int, split: Dict) -> None:
+        if table not in ("library_hourly", "library_daily"):
+            raise ValueError(table)
+        column = "ts" if table == "library_hourly" else "day"
+        with self._lock, self._connect() as db:
+            db.execute(
+                "UPDATE %s SET movies = ?, tv = ?, music = ?, other = ?, downloads = ?, junk = ? "
+                "WHERE %s = ?" % (table, column),
+                (int(split["movies"]), int(split["tv"]), int(split["music"]), int(split["other"]),
+                 int(split["downloads"]), int(split["junk"]), int(key)),
+            )
+
+    def schema_version(self) -> int:
+        with self._connect() as db:
+            row = db.execute("PRAGMA user_version").fetchone()
+        return int(row[0] if row else 0)
+
+    def set_schema_version(self, version: int) -> None:
+        with self._lock, self._connect() as db:
+            db.execute("PRAGMA user_version = %d" % int(version))
 
     def first_library_ts(self) -> Optional[int]:
         with self._connect() as db:
@@ -293,7 +328,7 @@ class Store:
         end = start + 86400
         with self._lock, self._connect() as db:
             row = db.execute(
-                "SELECT ts, used, total, movies, tv, other, music FROM library_hourly "
+                "SELECT ts, used, total, movies, tv, other, music, downloads, junk FROM library_hourly "
                 "WHERE ts >= ? AND ts < ? ORDER BY ts DESC LIMIT 1",
                 (start, end),
             ).fetchone()
@@ -301,9 +336,12 @@ class Store:
                 return None
             db.execute(
                 "INSERT OR REPLACE INTO library_daily "
-                "(day, ts, used, total, movies, tv, other, music) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "(day, ts, used, total, movies, tv, other, music, downloads, junk) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (start, row[0], row[1], row[2], row[3], row[4], row[5],
-                 row[6] if len(row) > 6 else 0),
+                 row[6] if len(row) > 6 else 0,
+                 row[7] if len(row) > 7 else 0,
+                 row[8] if len(row) > 8 else 0),
             )
             db.execute("DELETE FROM library_hourly WHERE ts >= ? AND ts < ?", (start, end))
         item = _library_row(row)
@@ -541,4 +579,6 @@ def _library_row(row) -> Dict:
         "ts": int(row[0]), "used": int(row[1]), "total": int(row[2]),
         "movies": int(row[3]), "tv": int(row[4]), "other": int(row[5]),
         "music": int(row[6]) if len(row) > 6 and row[6] is not None else 0,
+        "downloads": int(row[7]) if len(row) > 7 and row[7] is not None else 0,
+        "junk": int(row[8]) if len(row) > 8 and row[8] is not None else 0,
     }

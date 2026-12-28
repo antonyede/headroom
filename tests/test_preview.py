@@ -87,8 +87,8 @@ def test_overview_side_column_links_to_reclaim(env):
     assert "Also worth a look" not in main
     assert "Where it goes" in main
     assert "Over time" in main
-    assert "Colour by" in body
-    assert "Watched" in body
+    assert "Colour by" not in body
+    assert "Standalone" not in body
     assert "Incomplete downloads" in side
     assert "Older format" in side
     assert "Music" in side
@@ -149,9 +149,12 @@ def test_preview_api_shapes(env):
     cats = {c["key"]: c["bytes"] for c in summary["categories"]}
     assert last[1] == cats["movies"]
     assert last[2] == cats["tv"]
-    assert last[3] == cats["other"] + cats["junk"]
-    assert last[4] == model.build_quota()["total"]
-    assert last[1] + last[2] + last[3] == model.build_quota()["used"]
+    assert last[3] == cats.get("music", 0)
+    assert last[4] == cats["other"]
+    assert last[5] == cats.get("downloads", 0)
+    assert last[6] == cats["junk"]
+    assert last[7] == model.build_quota()["total"]
+    assert sum(last[1:7]) == model.build_quota()["used"]
     for rng, bounds in (("7d", (30, 120)), ("30d", (30, 120)),
                         ("90d", (30, 120)), ("1y", (30, 120))):
         points = client.get("/headroom/api/library/history?range=" + rng).get_json()["points"]
@@ -159,7 +162,7 @@ def test_preview_api_shapes(env):
         assert points[-1][1:] == last[1:]
     # A clean-up dip is visible in the year series.
     year = client.get("/headroom/api/library/history?range=1y").get_json()["points"]
-    used = [p[1] + p[2] + p[3] for p in year]
+    used = [sum(p[1:7]) for p in year]
     assert min(used[len(used) // 2:]) < max(used[:len(used) // 2])
 
 
@@ -589,7 +592,7 @@ def test_codec_family_normalizes_common_names():
     assert model.codec_family("h265") == "HEVC"
     assert model.codec_family("HEVC") == "HEVC"
     assert model.codec_family("av1") == "AV1"
-    assert model.decade_label(2019) == "2010s"
+    assert model.codec_family("") == "Unknown"
 
 
 def test_tree_and_empty_state():
@@ -600,19 +603,23 @@ def test_tree_and_empty_state():
     assert keys == ["movies", "tv", "music", "other", "downloads", "junk"]
     movies = next(child for child in tree["children"] if child["key"] == "movies")
     movie_groups = [child["name"] for child in movies["children"]]
-    assert "Standalone" in movie_groups
+    assert "Standalone" not in movie_groups
     assert "Harbor Lights" in movie_groups
     harbour = next(child for child in movies["children"] if child["name"] == "Harbor Lights")
     assert harbour["children"]
+    assert all(child.get("children") or child.get("id") for child in movies["children"])
     tv = next(child for child in tree["children"] if child["key"] == "tv")
     assert tv["children"][0]["children"]
     season = tv["children"][0]["children"][0]
     assert season["children"]
-    assert tree["default_view"] == "watched"
-    assert tree["views"]["watched"]
-    watched_names = {child["name"] for child in tree["views"]["watched"]}
-    assert {"Watched", "Partly watched", "Never watched"} <= watched_names
-    assert sum(child["bytes"] for child in tree["views"]["watched"]) == tree["bytes"]
+    sliced = model.chart_slice(tree, 2)
+    sliced_movies = next(child for child in sliced["children"] if child["key"] == "movies")
+    sliced_harbour = next(child for child in sliced_movies["children"] if child["name"] == "Harbor Lights")
+    assert sliced_harbour.get("more")
+    assert "children" not in sliced_harbour
+    zoomed = model.chart_payload("collection-Harbor Lights")
+    assert zoomed["children"]
+    assert all("children" not in film or not film.get("children") for film in zoomed["children"])
     look = model.build_look()
     assert look["incomplete"]["count"] == 2
     assert look["h264"]["count"] > 0
@@ -752,6 +759,41 @@ def test_keep_ids_replace_fixture_list(env):
     assert "show-302" not in body["picked"]
     empty = client.get("/headroom/api/plan?target_gb=300&keep=").get_json()
     assert empty["met"] is True
+
+
+def test_chart_endpoint_serves_two_levels(env):
+    client = _client(env)
+    top = client.get("/headroom/api/chart").get_json()
+    assert top["key"] == "used"
+    keys = [child["key"] for child in top["children"]]
+    assert keys[:2] == ["movies", "tv"]
+    movies = next(child for child in top["children"] if child["key"] == "movies")
+    harbour = next(child for child in movies["children"] if child["name"] == "Harbor Lights")
+    assert harbour.get("more")
+    assert "children" not in harbour
+    zoomed = client.get("/headroom/api/chart?id=collection-Harbor%20Lights").get_json()
+    assert zoomed["name"] == "Harbor Lights"
+    assert zoomed["children"]
+    assert client.get("/headroom/api/chart?id=missing-node").status_code == 404
+    body = client.get("/headroom/").data.decode("utf-8")
+    assert "Colour by" not in body
+    tree_json = body.split('id="tree-data">', 1)[1].split("</script>", 1)[0]
+    assert "episode-" not in tree_json
+    assert "Standalone" not in tree_json
+
+
+def test_latest_over_time_matches_where_it_goes(env):
+    client = _client(env)
+    summary = model.build_summary()
+    cats = {row["key"]: row["bytes"] for row in summary["categories"]}
+    last = client.get("/headroom/api/library/history?range=7d").get_json()["points"][-1]
+    assert last[1] == cats["movies"]
+    assert last[2] == cats["tv"]
+    assert last[3] == cats.get("music", 0)
+    assert last[4] == cats["other"]
+    assert last[5] == cats.get("downloads", 0)
+    assert last[6] == cats["junk"]
+    assert sum(last[1:7]) == model.build_quota()["used"]
 
 
 def test_notes_do_not_restate_the_index():

@@ -15,7 +15,7 @@ import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import localdb, match, servarr, space, transmission
+from . import categories, localdb, match, servarr, space, transmission
 from .config import Config
 from .preview import model
 from .radarr import Radarr
@@ -72,6 +72,13 @@ def activate(cfg: Config, store=None) -> str:
         view = model.page_data()
         if store is not None:
             store.save_library_state(view=view)
+    elif not view.get("chart"):
+        model.use_runtime(payloads, int(time.time()))
+        view = model.page_data()
+        if store is not None:
+            store.save_library_state(view=view)
+    if store is not None:
+        snapshots.migrate_history(store)
     model.use_runtime(payloads, int(time.time()), view)
     return mode
 
@@ -437,6 +444,7 @@ def sync(cfg: Config, store, full: Optional[bool] = None, force: bool = False) -
             failures=0, next_at=None, dirty=None, view=_build_view(payloads, now), **marks
         )
         invalidate()
+        snapshots.migrate_history(store)
         log.info("Library %s sync finished in %.1fs with %d calls", kind, duration, calls)
         return {"ok": True, "calls": calls, "duration": duration, "kind": kind}
     except ServiceError as exc:
@@ -616,6 +624,8 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
     payloads["space.json"] = space_view
     quota.update(space_view.get("quota") or {})
     payloads["quota.json"] = quota
+    payloads["category_events.json"] = _category_events(
+        movies, series, payloads["plex_movies.json"], space_view, int(quota.get("junk_bytes") or 0))
     return payloads, movies, series
 
 
@@ -833,19 +843,28 @@ def _music_artists(roots: List[str]) -> Dict[str, Any]:
                 continue
             artist_bytes = 0
             artist_files = 0
+            albums = {}
             for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
                 dirnames[:] = [child for child in dirnames if not os.path.islink(os.path.join(dirpath, child))]
+                relative = os.path.relpath(dirpath, folder)
+                album = name if relative in (".", "") else relative.split(os.sep)[0]
                 for filename in filenames:
                     if not filename.lower().endswith(audio):
                         continue
                     full = os.path.join(dirpath, filename)
                     try:
-                        artist_bytes += os.path.getsize(full)
+                        size = os.path.getsize(full)
                     except OSError:
                         continue
+                    artist_bytes += size
                     artist_files += 1
+                    bucket = albums.setdefault(album, {"name": album, "bytes": 0, "files": 0})
+                    bucket["bytes"] += size
+                    bucket["files"] += 1
             if artist_files:
-                artists.append({"name": name, "bytes": artist_bytes, "files": artist_files})
+                album_rows = sorted(albums.values(), key=lambda row: -row["bytes"])
+                artists.append({"name": name, "bytes": artist_bytes, "files": artist_files,
+                                "albums": album_rows})
                 files += artist_files
                 total += artist_bytes
     artists.sort(key=lambda row: -row["bytes"])
@@ -966,8 +985,39 @@ def _untracked_movies(movies, plex_items, plex_for_movie, plex_sections) -> List
             "files": files,
             "section_id": section,
             "thumb": "/library/metadata/%s/thumb" % key,
+            "guids": list(item.get("guids") or []),
         })
     return rows
+
+
+def _category_events(movies, series, untracked, space_view, junk_bytes: int) -> List[List]:
+    """Current files with dates, for history migration and the estimate. Local only."""
+    from .preview.model import parse_ts
+    events = []
+    for movie in movies or []:
+        info = movie.get("movieFile") or {}
+        size = int(info.get("size") or movie.get("sizeOnDisk") or 0)
+        added = parse_ts(info.get("dateAdded") or movie.get("added"))
+        if size and added:
+            events.append([added, "movies", size])
+    for row in untracked or []:
+        size = int(row.get("bytes") or 0)
+        added = parse_ts(row.get("added_at"))
+        if size and added:
+            events.append([added, "movies", size])
+    for show in series or []:
+        added = parse_ts(show.get("added"))
+        size = sonarr_bytes([show])
+        if size and added:
+            events.append([added, "tv", size])
+    roots = (space_view or {}).get("roots") or {}
+    events.extend(categories.walk_events(roots.get("music") or [], "music"))
+    events.extend(categories.walk_events(roots.get("other") or [], "other"))
+    events.extend(categories.walk_events((space_view or {}).get("downloads") or [], "downloads"))
+    if junk_bytes:
+        events.append([0, "junk", int(junk_bytes)])
+    events.sort(key=lambda item: item[0])
+    return events
 
 
 def _space_breakdown(cfg, movies, series, plex_sections, untracked, used: int = 0) -> Dict[str, Any]:

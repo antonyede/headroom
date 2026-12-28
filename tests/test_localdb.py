@@ -83,6 +83,29 @@ def test_readonly_open_rejects_writes(tmp_path):
     db.close()
 
 
+def test_plex_reader_quotes_the_index_column(tmp_path):
+    path = str(tmp_path / "plex.db")
+    db = sqlite3.connect(path)
+    db.executescript("""
+        CREATE TABLE metadata_items (
+            id INTEGER PRIMARY KEY, metadata_type INTEGER, parent_id INTEGER,
+            title TEXT, year INTEGER, added_at INTEGER, guid TEXT,
+            library_section_id INTEGER, "index" INTEGER
+        );
+        INSERT INTO metadata_items VALUES
+            (601, 2, NULL, 'Harbour Notes', 2018, 1700000000, 'plex://show/def', 2, 1),
+            (701, 3, 601, 'Season 1', 2018, 1700000000, '', 2, 1),
+            (801, 4, 701, 'Episode', 2018, 1700000000, '', 2, 3);
+    """)
+    db.commit()
+    db.close()
+    items = localdb.read_plex_items(path)
+    assert items["601"]["index"] == 1
+    assert items["701"]["index"] == 1
+    assert items["801"]["index"] == 3
+    assert items["801"]["parent_id"] == 701
+
+
 def test_tautulli_and_plex_readers_return_fictional_rows(tmp_path):
     tautulli = str(tmp_path / "tautulli.db")
     plex = str(tmp_path / "plex.db")

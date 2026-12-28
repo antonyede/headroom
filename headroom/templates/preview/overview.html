@@ -31,17 +31,6 @@
 <section class="card" id="space" aria-labelledby="space-title">
   <div class="card-head">
     <h2 id="space-title" class="card-title">Where it goes</h2>
-    <fieldset class="segmented colour-by" data-colour>
-      <legend class="sr-only">Colour by</legend>
-      <label><input type="radio" name="colour" value="library"><span>Library</span></label>
-      <label><input type="radio" name="colour" value="watched" checked><span>Watched</span></label>
-      <label><input type="radio" name="colour" value="who"><span>Who watched</span></label>
-      <label><input type="radio" name="colour" value="quality"><span>Quality</span></label>
-      <label><input type="radio" name="colour" value="codec"><span>Codec</span></label>
-      <label><input type="radio" name="colour" value="decade"><span>Decade</span></label>
-      <label><input type="radio" name="colour" value="genre"><span>Genre</span></label>
-      <label><input type="radio" name="colour" value="network"><span>Network</span></label>
-    </fieldset>
   </div>
   <ul class="chart-key" data-space-legend></ul>
   <div class="space-grid" data-space>
@@ -56,6 +45,7 @@
   </div>
   <noscript><ul>{% for c in summary.categories %}<li>{{ c.label }}: {{ c.bytes|size }}</li>{% endfor %}</ul></noscript>
   <script type="application/json" id="tree-data">{{ tree|tojson }}</script>
+  <span hidden data-chart-src="{{ url_for('preview.api_chart') }}"></span>
 </section>
 {% endif %}
 
@@ -81,6 +71,8 @@
     <li><i class="swatch seg-tv" aria-hidden="true"></i>TV Shows</li>
     <li><i class="swatch seg-music" aria-hidden="true"></i>Music</li>
     <li><i class="swatch seg-other" aria-hidden="true"></i>Other</li>
+    <li><i class="swatch seg-downloads" aria-hidden="true"></i>Downloads</li>
+    <li><i class="swatch seg-junk" aria-hidden="true"></i>Junk &amp; caches</li>
     <li><i class="dash" aria-hidden="true"></i>Capacity</li>
     <li data-estimate-key hidden>
       <i class="swatch estimate" aria-hidden="true"></i>
@@ -91,7 +83,7 @@
   <details class="explain">
     <summary>Show as a table</summary>
     <table class="chart-table" data-chart-table>
-      <thead><tr><th scope="col">Date</th><th scope="col">Movies</th><th scope="col">TV</th><th scope="col">Music</th><th scope="col">Other</th></tr></thead>
+      <thead><tr><th scope="col">Date</th><th scope="col">Movies</th><th scope="col">TV Shows</th><th scope="col">Music</th><th scope="col">Other</th><th scope="col">Downloads</th><th scope="col">Junk &amp; caches</th></tr></thead>
       <tbody></tbody>
     </table>
   </details>
