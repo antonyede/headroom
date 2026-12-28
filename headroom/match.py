@@ -1,12 +1,14 @@
-"""Match Plex items to Sonarr and Radarr by external id, then by path."""
+"""Match Plex items to Sonarr and Radarr by title and year, then path or id."""
 
 from __future__ import annotations
 
 import os
 import re
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 _GUID = re.compile(r"^(imdb|tmdb|tvdb)://([^/?]+)", re.I)
+_ARTICLES = re.compile(r"^(the|a|an)\s+")
+_PUNCT = re.compile(r"[^a-z0-9]+")
 
 
 def norm_path(path: str) -> str:
@@ -133,6 +135,53 @@ def match_show(meta: Dict, series: List[Dict], by_id: Optional[Dict] = None,
     if path_hit is not None and guid_hit is not None and path_hit is not guid_hit:
         return guid_hit
     return path_hit or guid_hit
+
+
+def norm_title(title: str) -> str:
+    text = _PUNCT.sub(" ", str(title or "").lower()).strip()
+    text = _ARTICLES.sub("", text).strip()
+    return re.sub(r"\s+", " ", text)
+
+
+def _year(value: Any) -> Optional[int]:
+    try:
+        year = int(value)
+    except (TypeError, ValueError):
+        return None
+    return year if year else None
+
+
+def _titles_of(item: Dict) -> List[str]:
+    names = [norm_title(item.get("title") or "")]
+    for alt in item.get("alternateTitles") or []:
+        if isinstance(alt, dict):
+            names.append(norm_title(alt.get("title") or ""))
+        else:
+            names.append(norm_title(str(alt)))
+    return [name for name in names if name]
+
+
+def match_title_year(title: str, year: Any, items: List[Dict]) -> Tuple[Optional[Dict], bool]:
+    """Return (hit, ambiguous). Year may differ by one. Ambiguous means more than one hit."""
+    wanted = norm_title(title)
+    wanted_year = _year(year)
+    if not wanted:
+        return None, False
+    hits = []
+    for item in items:
+        if wanted not in _titles_of(item):
+            continue
+        item_year = _year(item.get("year"))
+        if wanted_year and item_year and abs(wanted_year - item_year) > 1:
+            continue
+        hits.append(item)
+    if len(hits) == 1:
+        return hits[0], False
+    if len(hits) > 1 and wanted_year:
+        exact = [item for item in hits if _year(item.get("year")) == wanted_year]
+        if len(exact) == 1:
+            return exact[0], False
+    return None, len(hits) > 1
 
 
 def movie_paths(movies: List[Dict]) -> Dict[str, Dict]:

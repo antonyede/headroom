@@ -69,7 +69,11 @@
 {%- for w in item.watchers[:limit] %}
 <span class="watch-line"><b>{{ w.name }}</b> <span>{{ how_far(w.progress) }}</span> <span>{{ w.last_watched_ts|ago }}</span></span>
 {%- else %}
+{% if item.history_incomplete %}
+<span class="watch-line"><b>History still loading</b> <span>added {{ item.added_ts|ago }}</span></span>
+{% else %}
 <span class="watch-line"><b>Never watched</b> <span>added {{ item.added_ts|ago }}</span></span>
+{% endif %}
 {%- endfor %}
 {%- if item.watchers|length > limit %}
 <span class="watch-line">and {{ item.watchers|length - limit }} more</span>

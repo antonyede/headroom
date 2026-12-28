@@ -2,6 +2,7 @@ import json
 import stat
 import textwrap
 import time
+import urllib.error
 from io import BytesIO
 from urllib.parse import parse_qs, urlsplit
 
@@ -112,7 +113,11 @@ class FakeServices:
         if "tautulli" in parts.netloc or parts.path.endswith("/api/v2") or "/api/v2" in parts.path:
             if "tautulli" in self.down:
                 raise OSError("tautulli down")
-            return self._tautulli(parts)
+            response = self._tautulli(parts)
+            if getattr(response, "status", 200) >= 400:
+                raise urllib.error.HTTPError(
+                    url, response.status, "error", response.headers, BytesIO(response.read()))
+            return response
         if "sonarr" in parts.netloc or "/sonarr/" in parts.path:
             if "sonarr" in self.down:
                 raise OSError("sonarr down")
@@ -142,7 +147,7 @@ class FakeServices:
             if section == "1":
                 rows = [{"rating_key": "501", "title": "Paper Lantern", "year": "2019",
                          "added_at": "1700000000", "video_resolution": "1080",
-                         "video_codec": "h264"}]
+                         "video_codec": "h264", "thumb": "/library/metadata/501/thumb/1"}]
             elif media_type == "season":
                 rows = [
                     {"rating_key": "701", "parent_rating_key": "601", "media_index": "1",
@@ -152,7 +157,7 @@ class FakeServices:
                 ]
             else:
                 rows = [{"rating_key": "601", "title": "Harbour Notes", "year": "2018",
-                         "added_at": "1700000000"}]
+                         "added_at": "1700000000", "thumb": "/library/metadata/601/thumb/1"}]
             return FakeResponse(_ok({"data": rows, "recordsFiltered": len(rows)}))
         if cmd == "get_history":
             rows = [{
@@ -335,6 +340,7 @@ def test_live_library_matches_and_ranks(live_env):
     body = page.data.decode("utf-8")
     assert "Paper Lantern" in body
     assert "Harbour Notes" in body
+    assert not any("get_metadata" in call["url"] for call in fake.calls)
     assert "Synced" in body
     assert "Refresh now" in body
     assert TAUTULLI_KEY not in body
@@ -617,6 +623,8 @@ def test_steady_light_sync_stays_bounded(live_env, monkeypatch):
     # Radarr movies, Sonarr series, one history page that stops at the known row.
     assert hourly["calls"] <= 3
     assert len(large.calls) <= 3
+    assert any("cmd=get_history" in call["url"] and "length=50" in call["url"]
+               for call in large.calls)
     assert not any("get_library_media_info" in call["url"] or "get_metadata" in call["url"]
                    for call in large.calls)
     large.calls.clear()
@@ -634,3 +642,260 @@ def test_steady_light_sync_stays_bounded(live_env, monkeypatch):
     assert page.status_code == 200
     assert b"Film 0" in page.data
     assert len(large.calls) == before
+
+
+def test_title_year_matching_handles_articles_and_alternate_titles():
+    movies = [
+        {"id": 1, "title": "Harbour Notes", "year": 2018},
+        {"id": 2, "title": "Paper Lantern", "year": 2019,
+         "alternateTitles": [{"title": "The Paper Lantern"}]},
+        {"id": 3, "title": "Copper Kite", "year": 2020},
+        {"id": 4, "title": "Copper Kite", "year": 2011},
+    ]
+    hit, ambiguous = match.match_title_year("The Harbour Notes!", "2019", movies)
+    assert hit["id"] == 1 and not ambiguous
+    hit, ambiguous = match.match_title_year("Paper Lantern", "2019", movies)
+    assert hit["id"] == 2 and not ambiguous
+    hit, ambiguous = match.match_title_year("Copper Kite", "2020", movies)
+    assert hit["id"] == 3 and not ambiguous
+    hit, ambiguous = match.match_title_year("Copper Kite", "", movies)
+    assert hit is None and ambiguous
+
+
+def test_year_only_added_at_is_not_epoch_seconds():
+    stamp = model.parse_ts("2018")
+    assert stamp == int(__import__("datetime").datetime(2018, 1, 1, tzinfo=__import__("datetime").timezone.utc).timestamp())
+    assert model.parse_ts(2018) == stamp
+    assert model.months_idle(stamp) < 200
+
+
+class MetadataGone(FakeServices):
+    def _tautulli(self, parts):
+        query = parse_qs(parts.query)
+        if query.get("cmd", [""])[0] == "get_metadata":
+            return FakeResponse({"error": "Unable to retrieve metadata"}, status=400)
+        return super()._tautulli(parts)
+
+
+def test_metadata_400_does_not_abort_and_is_cached(live_env, monkeypatch):
+    cfg, store, mon, _fake, _conf = live_env
+    gone = MetadataGone()
+    monkeypatch.setattr("urllib.request.urlopen", gone.urlopen)
+    result = library.sync(cfg, store, full=True)
+    assert result["ok"]
+    client = _auth_client(cfg, store, mon)
+    page = client.get("/headroom/reclaim")
+    assert b"Paper Lantern" in page.data
+    assert b"Harbour Notes" in page.data
+    cached = store.plex_meta("501")
+    # Title match succeeded, so metadata was not required.
+    assert cached is None or cached["meta"].get("missing") in (None, True)
+    gone.calls.clear()
+    library.sync(cfg, store, full=False)
+    assert not any("get_metadata" in call["url"] for call in gone.calls)
+
+
+class StaleMovie(FakeServices):
+    def _tautulli(self, parts):
+        query = parse_qs(parts.query)
+        cmd = query.get("cmd", [""])[0]
+        if cmd == "get_library_media_info" and query.get("section_id") == ["1"]:
+            rows = [
+                {"rating_key": "501", "title": "Paper Lantern", "year": "2019",
+                 "added_at": "1700000000", "thumb": "/library/metadata/501/thumb/1"},
+                {"rating_key": "999", "title": "Missing Reel", "year": "1999",
+                 "added_at": "2018", "thumb": "/library/metadata/999/thumb/1"},
+            ]
+            return FakeResponse(_ok({"data": rows, "recordsFiltered": 2}))
+        if cmd == "get_metadata" and query.get("rating_key") == ["999"]:
+            return FakeResponse({"error": "Unable to retrieve metadata for rating_key"}, status=400)
+        return super()._tautulli(parts)
+
+
+def test_stale_plex_item_does_not_abort_sync(live_env, monkeypatch):
+    cfg, store, _mon, _fake, _conf = live_env
+    stale = StaleMovie()
+    monkeypatch.setattr("urllib.request.urlopen", stale.urlopen)
+    result = library.sync(cfg, store, full=True)
+    assert result["ok"]
+    cached = store.plex_meta("999")
+    assert cached and cached["meta"].get("missing")
+    stale.calls.clear()
+    library.sync(cfg, store, full=False)
+    assert not any("rating_key=999" in call["url"] for call in stale.calls)
+
+
+class PagedHistory(FakeServices):
+    def __init__(self):
+        super().__init__()
+        self.history = [
+            {"id": index, "date": 1700001000 - index, "user": "mira",
+             "media_type": "movie", "rating_key": 501, "title": "Paper Lantern", "year": 2019}
+            for index in range(1200)
+        ]
+
+    def _tautulli(self, parts):
+        query = parse_qs(parts.query)
+        if query.get("cmd", [""])[0] == "get_history":
+            start = int(query.get("start", ["0"])[0])
+            length = int(query.get("length", ["500"])[0])
+            chunk = self.history[start:start + length]
+            return FakeResponse(_ok({"data": chunk, "recordsFiltered": len(self.history)}))
+        return super()._tautulli(parts)
+
+
+def test_history_backfill_is_paced_and_hides_never_watched(live_env, monkeypatch):
+    cfg, store, mon, _fake, _conf = live_env
+    cfg.library_history_pages = 1
+    paged = PagedHistory()
+    monkeypatch.setattr("urllib.request.urlopen", paged.urlopen)
+    result = library.sync(cfg, store, full=True)
+    assert result["ok"]
+    state = store.library_state()
+    assert not state["history_complete"]
+    assert state["history_cursor"] == 500
+    history_calls = [call for call in paged.calls if "cmd=get_history" in call["url"]]
+    assert len(history_calls) == 1
+    client = _auth_client(cfg, store, mon)
+    page = client.get("/headroom/reclaim")
+    body = page.data.decode("utf-8")
+    assert "Watch history is still loading" in body
+    assert "History still loading" in body
+    assert "<b>Never watched</b>" not in body
+
+
+def test_missing_quota_falls_back_to_the_media_root(tmp_path):
+    from headroom.quota import read_usage
+    reading = read_usage("quota-command-that-does-not-exist -s", "", str(tmp_path))
+    assert reading.total > 0
+    assert reading.used >= 0
+
+
+def test_zero_quota_total_does_not_crash_overview(live_env):
+    cfg, store, mon, _fake, _conf = live_env
+    store.add_reading(0, 0, ts=int(time.time()) + 10)
+    library.sync(cfg, store, full=True)
+    client = _auth_client(cfg, store, mon)
+    page = client.get("/headroom/")
+    assert page.status_code == 200
+    assert b"quota unknown" in page.data
+    assert b"unknown" in page.data
+
+
+class LibrariesDown(FakeServices):
+    def _tautulli(self, parts):
+        query = parse_qs(parts.query)
+        if query.get("cmd", [""])[0] == "get_libraries":
+            return FakeResponse({"error": "bad gateway"}, status=502)
+        return super()._tautulli(parts)
+
+
+def test_tautulli_502_ends_the_run_without_crashing(live_env, monkeypatch):
+    cfg, store, mon, _fake, _conf = live_env
+    down = LibrariesDown()
+    monkeypatch.setattr("urllib.request.urlopen", down.urlopen)
+    with pytest.raises(library.LibraryError):
+        library.sync(cfg, store, full=True)
+    state = store.library_state()
+    assert state and state.get("error")
+    client = _auth_client(cfg, store, mon)
+    page = client.get("/headroom/")
+    assert page.status_code == 200
+
+
+class YearOnlyShow(FakeServices):
+    def __init__(self):
+        super().__init__()
+        self.series = json.loads(json.dumps(SERIES))
+        self.series.pop("added", None)
+
+    def _tautulli(self, parts):
+        query = parse_qs(parts.query)
+        cmd = query.get("cmd", [""])[0]
+        if cmd == "get_library_media_info" and query.get("section_id") == ["2"] \
+                and query.get("media_type", [""])[0] != "season":
+            rows = [{"rating_key": "601", "title": "Harbour Notes", "year": "2018",
+                     "added_at": "2018", "thumb": "/library/metadata/601/thumb/1"}]
+            return FakeResponse(_ok({"data": rows, "recordsFiltered": 1}))
+        return super()._tautulli(parts)
+
+
+def test_year_only_added_at_does_not_look_like_epoch(live_env, monkeypatch):
+    cfg, store, mon, _fake, _conf = live_env
+    fake = YearOnlyShow()
+    monkeypatch.setattr("urllib.request.urlopen", fake.urlopen)
+    assert library.sync(cfg, store, full=True)["ok"]
+    client = _auth_client(cfg, store, mon)
+    page = client.get("/headroom/reclaim")
+    body = page.data.decode("utf-8")
+    assert "Harbour Notes" in body
+    assert "683" not in body
+
+
+def test_history_rows_without_id_use_the_composite_key(live_env):
+    cfg, store, _mon, fake, _conf = live_env
+    assert library.sync(cfg, store, full=True)["ok"]
+    ids = store.history_ids()
+    assert ids
+    assert any(key.startswith("d:") for key in ids)
+    assert any("cmd=get_history" in call["url"] for call in fake.calls)
+
+
+class BudgetMovies(FakeServices):
+    def _radarr(self, method, parts):
+        if method == "GET" and parts.path.endswith("/api/v3/movie"):
+            movies = [
+                dict(MOVIE, id=11, title="Paper Lantern", year=2019),
+                dict(MOVIE, id=12, title="Copper Kite", year=2020,
+                     path="/data/movies/Copper Kite (2020)",
+                     movieFile=dict(MOVIE["movieFile"], path="/data/movies/Copper Kite (2020)/kite.mkv")),
+            ]
+            return FakeResponse(movies)
+        return super()._radarr(method, parts)
+
+    def _tautulli(self, parts):
+        query = parse_qs(parts.query)
+        cmd = query.get("cmd", [""])[0]
+        if cmd == "get_library_media_info" and query.get("section_id") == ["1"]:
+            rows = [
+                {"rating_key": "501", "title": "Unmatched One", "year": "1991",
+                 "added_at": "1700000000", "thumb": "/library/metadata/501/thumb/1"},
+                {"rating_key": "502", "title": "Unmatched Two", "year": "1992",
+                 "added_at": "1700000000", "thumb": "/library/metadata/502/thumb/1"},
+            ]
+            return FakeResponse(_ok({"data": rows, "recordsFiltered": 2}))
+        if cmd == "get_metadata":
+            key = query.get("rating_key", [""])[0]
+            return FakeResponse(_ok({
+                "rating_key": key, "guids": [], "thumb": "/library/metadata/%s/thumb/1" % key,
+                "media_info": [],
+            }))
+        return super()._tautulli(parts)
+
+
+def test_metadata_budget_spreads_unmatched_lookups(live_env, monkeypatch):
+    cfg, store, _mon, _fake, _conf = live_env
+    cfg.library_metadata_budget = 1
+    fake = BudgetMovies()
+    monkeypatch.setattr("urllib.request.urlopen", fake.urlopen)
+    assert library.sync(cfg, store, full=True)["ok"]
+    meta = [call for call in fake.calls if "get_metadata" in call["url"]]
+    assert len(meta) == 1
+    fake.calls.clear()
+    hourly = library.hourly(cfg, store)
+    assert hourly["ok"]
+    meta = [call for call in fake.calls if "get_metadata" in call["url"]]
+    assert len(meta) == 1
+
+
+def test_hourly_survives_a_missing_quota_command(live_env):
+    cfg, store, _mon, fake, _conf = live_env
+    cfg.quota_command = "quota-command-that-does-not-exist -s"
+    assert library.sync(cfg, store, full=True)["ok"]
+    # Drop stored readings so the hourly snapshot has to read quota itself.
+    with store._connect() as db:
+        db.execute("DELETE FROM readings")
+    result = library.hourly(cfg, store)
+    assert result["ok"]
+    reading = store.latest_library_hourly()
+    assert reading and reading["total"] > 0

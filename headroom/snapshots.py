@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .config import Config
 from .preview.model import parse_ts
-from .quota import QuotaError, read_quota
+from .quota import QuotaError, read_usage
 from .radarr import Radarr
 from .servarr import ServiceError
 from .sonarr import Sonarr
@@ -239,9 +239,10 @@ def _quota_pair(cfg: Config, store: Store) -> Tuple[int, int]:
     if reading:
         return int(reading["used"]), int(reading["total"])
     try:
-        live = read_quota(cfg.quota_command, cfg.filesystem)
-    except QuotaError as exc:
-        raise ServiceError("Quota", str(exc)) from None
+        live = read_usage(cfg.quota_command, cfg.filesystem, cfg.scan_path)
+    except (QuotaError, OSError) as exc:
+        log.warning("Quota unavailable, recording snapshot with unknown capacity: %s", exc)
+        return 0, 0
     return int(live.used), int(live.total)
 
 

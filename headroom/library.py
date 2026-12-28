@@ -108,7 +108,8 @@ def cached_index(cfg: Config, store=None) -> Dict[str, Any]:
 
 def sync_status(cfg: Config, store) -> Dict[str, Any]:
     if source_of(cfg) != "live" or store is None:
-        return {"live": False, "label": "", "tip": "", "can_refresh": False, "synced_at": None}
+        return {"live": False, "label": "", "tip": "", "can_refresh": False, "synced_at": None,
+                "history_incomplete": False}
     state = store.library_state() or {}
     synced = state.get("synced_at")
     label = "Not synced yet" if not synced else "Synced %s" % model.format_ago(int(synced))
@@ -131,6 +132,7 @@ def sync_status(cfg: Config, store) -> Dict[str, Any]:
         "live": True, "label": label, "tip": " ".join(bits),
         "can_refresh": can, "synced_at": synced, "error": state.get("error"),
         "calls": state.get("calls"), "duration": state.get("duration"),
+        "history_incomplete": bool(state.get("library_at")) and not state.get("history_complete"),
     }
 
 
@@ -240,13 +242,42 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
     try:
         movies = Radarr(cfg.radarr_url, cfg.radarr_api_key).movies()
         series = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key).series()
-        known = store.history_ids()
-        page = Tautulli(cfg.tautulli_url, cfg.tautulli_api_key).history(
-            known or None, max_pages=1)
-        latest = _history_key(page[0]) if page else (state.get("history_latest") or "")
-        if page and not known:
-            latest = _history_key(page[0])
-        unchanged = bool(state.get("movies") is not None) and _unchanged(state, movies, series, latest) and not page
+        tautulli = Tautulli(cfg.tautulli_url, cfg.tautulli_api_key)
+        page, history_done = _pull_history(cfg, store, tautulli, incremental_only=bool(state.get("history_complete")))
+        latest = ""
+        rows_now = store.history_rows()
+        if rows_now:
+            latest = _history_key(rows_now[0])
+        payloads = state.get("payloads")
+        movies_media = _payload_rows(payloads, "get_library_media_info_movies.json")
+        shows_media = _payload_rows(payloads, "get_library_media_info_shows.json")
+        meta_before = servarr.call_count()
+        if movies_media or shows_media:
+            payloads, movies, series = _assemble(
+                cfg, store, tautulli, movies, series, movies_media, shows_media,
+                _payload_rows(payloads, "get_users_table.json"),
+                ((payloads or {}).get("get_libraries.json") or {}).get("response", {}).get("data") or [],
+                history_done,
+                (payloads or {}).get("torrents.json"),
+                (payloads or {}).get("_torrents"),
+            )
+            state["payloads"] = payloads
+        elif page and payloads and payloads.get("get_history.json"):
+            payloads = dict(payloads)
+            payloads["get_history.json"] = _wrap(store.history_rows())
+            flags = dict(payloads.get("preview_flags.json") or {})
+            flags["history_incomplete"] = not history_done
+            payloads["preview_flags.json"] = flags
+            state["payloads"] = payloads
+        meta_calls = servarr.call_count() - meta_before
+        unchanged = (
+            bool(state.get("movies") is not None)
+            and _unchanged(state, movies, series, latest)
+            and not page
+            and bool(state.get("history_complete"))
+            and history_done
+            and meta_calls == 0
+        )
         stamp = int(now if now is not None else time.time())
         if unchanged:
             snapshots.capture(cfg, store, stamp, movies=movies, series=series)
@@ -258,13 +289,6 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
             )
             log.info("Hourly job finished in %.1fs with %d calls; library unchanged", duration, calls)
             return {"ok": True, "calls": calls, "duration": duration, "kind": "hourly", "unchanged": True}
-        if page:
-            store.add_history(page)
-            payloads = state.get("payloads")
-            if payloads and payloads.get("get_history.json"):
-                payloads = dict(payloads)
-                payloads["get_history.json"] = _wrap(store.history_rows())
-                state["payloads"] = payloads
         marks = _marks(movies, series, store)
         snapshots.capture(cfg, store, stamp, movies=movies, series=series)
         calls = servarr.call_count()
@@ -274,6 +298,7 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
             hourly_at=stamp, kind="hourly",
             calls=calls, duration=round(duration, 2), error=None, failures=0,
             next_at=None, dirty="library",
+            history_complete=1 if history_done else 0,
             **marks
         )
         log.info("Hourly job finished in %.1fs with %d calls", duration, calls)
@@ -395,7 +420,6 @@ def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], L
     tautulli = Tautulli(cfg.tautulli_url, cfg.tautulli_api_key)
     sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key)
     radarr = Radarr(cfg.radarr_url, cfg.radarr_api_key)
-    mappings = cfg.library_path_map
 
     movies = radarr.movies()
     for movie in movies:
@@ -415,14 +439,26 @@ def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], L
             shows_media.extend(tautulli.library_media(section))
 
     users = tautulli.users()
-    known = None if full or not store.history_ids() else store.history_ids()
-    fresh = tautulli.history(known)
-    if full or known is None:
-        store.replace_history(fresh)
-    else:
-        store.add_history(fresh)
-    history = store.history_rows()
+    _fresh, history_done = _pull_history(cfg, store, tautulli, incremental_only=bool((store.library_state() or {}).get("history_complete")))
+    torrents, torrent_rows = _torrent_flags(cfg, movies, series)
+    return _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
+                     users, libraries, history_done, torrents, torrent_rows)
 
+
+def _payload_rows(payloads, name: str) -> List[Dict]:
+    if not payloads:
+        return []
+    data = ((payloads.get(name) or {}).get("response") or {}).get("data") or {}
+    if isinstance(data, list):
+        return list(data)
+    return list(data.get("data") or [])
+
+
+def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
+              users, libraries, history_done, torrents=None, torrent_rows=None):
+    mappings = cfg.library_path_map
+    history = store.history_rows()
+    budget = {"left": cfg.library_metadata_budget}
     movie_by_id = match._index_ids(movies, {"tmdb": "tmdbId", "imdb": "imdbId"})
     movie_by_path = match.movie_paths(movies)
     show_by_id = match._index_ids(series, {"tvdb": "tvdbId", "imdb": "imdbId", "tmdb": "tmdbId"})
@@ -431,7 +467,7 @@ def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], L
     plex_for_movie = {}
     for row in movies_media:
         hit, thumb = _match_row(store, tautulli, row, "movie", movies, movie_by_id,
-                                movie_by_path, mappings)
+                                movie_by_path, mappings, budget, cfg)
         if hit is None:
             continue
         plex_for_movie[int(hit["id"])] = row
@@ -441,7 +477,7 @@ def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], L
     plex_for_show = {}
     for row in shows_media:
         hit, thumb = _match_row(store, tautulli, row, "show", series, show_by_id,
-                                show_by_path, mappings)
+                                show_by_path, mappings, budget, cfg)
         if hit is None:
             continue
         plex_for_show[int(hit["id"])] = row
@@ -500,7 +536,8 @@ def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], L
                 "resolution": res,
             }
 
-    torrents, torrent_rows = _torrent_flags(cfg, movies, series)
+    if torrents is None or torrent_rows is None:
+        torrents, torrent_rows = _torrent_flags(cfg, movies, series)
     quota = _quota(store, movies, series)
     payloads = {
         "radarr_movies.json": movies,
@@ -513,7 +550,8 @@ def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], L
         "get_libraries.json": {"response": {"result": "success", "data": libraries}},
         "torrents.json": torrents,
         "_torrents": torrent_rows,
-        "preview_flags.json": {"kept": [], "no_poster": [], "season_quality": season_quality},
+        "preview_flags.json": {"kept": [], "no_poster": [], "season_quality": season_quality,
+                               "history_incomplete": not history_done},
         "quota.json": quota,
         "reclaim_report.json": {
             "leftovers": {"enabled": False, "error": None, "items": [], "torrents": 0},
@@ -525,47 +563,44 @@ def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], L
     return payloads, movies, series
 
 
-def _match_row(store, tautulli, row, kind, items, by_id, by_path, mappings):
+def _match_row(store, tautulli, row, kind, items, by_id, by_path, mappings, budget, cfg):
     key = str(row.get("rating_key") or "")
     stamp = str(row.get("updated_at") or row.get("added_at") or "")
     cached = store.plex_meta(key) if key else None
+    title_hit, ambiguous = match.match_title_year(row.get("title") or "", row.get("year"), items)
     paths = _row_paths(row)
-    if cached and cached.get("meta"):
-        paths = paths or match.metadata_paths(cached["meta"])
+    cached_meta = cached.get("meta") if cached else None
+    if cached_meta and not cached_meta.get("missing"):
+        paths = paths or match.metadata_paths(cached_meta)
     path_hit = (match.match_movie_path(paths, by_path, mappings) if kind == "movie"
                 else match.match_show_path(paths, by_path, mappings))
-    meta = None
-    if cached and cached.get("stamp") == stamp and cached.get("meta"):
-        meta = cached["meta"]
-    elif key and (
-        path_hit is None
-        or (not (cached and cached.get("thumb")) and not row.get("thumb"))
-    ):
-        meta = tautulli.metadata(key)
-        store.save_plex_meta(key, stamp, meta.get("thumb") or row.get("thumb") or "", meta)
-        paths = paths or match.metadata_paths(meta)
-        path_hit = path_hit or (match.match_movie_path(paths, by_path, mappings) if kind == "movie"
-                                else match.match_show_path(paths, by_path, mappings))
-    elif key and (not cached or cached.get("stamp") != stamp):
-        # Path already matched. Keep the old metadata until a later full need,
-        # but refresh the stamp so an unchanged item is not fetched again.
-        if cached and cached.get("meta"):
-            store.save_plex_meta(key, stamp, cached.get("thumb") or row.get("thumb") or "",
-                                 cached["meta"])
-            meta = cached["meta"]
-        else:
-            store.save_plex_meta(key, stamp, row.get("thumb") or "", {"thumb": row.get("thumb") or ""})
+    hit = title_hit or path_hit
+    meta = cached_meta if cached_meta and not cached_meta.get("missing") else None
+    need_meta = hit is None or ambiguous
+    if need_meta and key and _metadata_due(cached, cfg):
+        if budget["left"] > 0:
+            budget["left"] -= 1
+            fetched = tautulli.metadata(key)
+            if fetched is None:
+                retry = int(time.time()) + cfg.library_metadata_retry_days * 86400
+                store.save_plex_meta(key, stamp, row.get("thumb") or "",
+                                     {"missing": True, "retry_at": retry})
+            else:
+                meta = fetched
+                store.save_plex_meta(key, stamp, fetched.get("thumb") or row.get("thumb") or "", fetched)
+                paths = paths or match.metadata_paths(fetched)
+                path_hit = path_hit or (match.match_movie_path(paths, by_path, mappings) if kind == "movie"
+                                        else match.match_show_path(paths, by_path, mappings))
     guid_hit = None
     if meta:
         for guid_kind, ident in match.guids_from_metadata(meta).items():
             guid_hit = by_id.get((guid_kind, ident))
             if guid_hit is not None:
                 break
-    hit = path_hit
-    if path_hit is not None and guid_hit is not None and path_hit is not guid_hit:
+    if guid_hit is not None and (hit is None or ambiguous or (path_hit is not None and path_hit is not guid_hit)):
         hit = guid_hit
     elif hit is None:
-        hit = guid_hit
+        hit = path_hit or guid_hit
     thumb = ""
     if meta:
         thumb = meta.get("thumb") or ""
@@ -574,6 +609,40 @@ def _match_row(store, tautulli, row, kind, items, by_id, by_path, mappings):
     if not thumb:
         thumb = row.get("thumb") or ""
     return hit, thumb
+
+
+def _metadata_due(cached, cfg) -> bool:
+    if not cached or not cached.get("meta"):
+        return True
+    meta = cached["meta"]
+    if meta.get("missing"):
+        return int(time.time()) >= int(meta.get("retry_at") or 0)
+    return False
+
+
+def _pull_history(cfg, store, tautulli, incremental_only: bool) -> Tuple[List[Dict], bool]:
+    """Fetch a bounded slice of history. Returns the new rows and whether backfill is done."""
+    state = store.library_state() or {}
+    if state.get("history_complete") or incremental_only:
+        known = store.history_ids()
+        rows = tautulli.history(known or None, max_pages=1, length=cfg.library_history_page_size)
+        if rows:
+            store.add_history(rows)
+        return rows, True
+    cursor = int(state.get("history_cursor") or 0)
+    fetched = []
+    complete = False
+    for _ in range(cfg.library_history_pages):
+        chunk, total = tautulli.history_page_total(cursor, 500)
+        if chunk:
+            store.add_history(chunk)
+            fetched.extend(chunk)
+        cursor += len(chunk)
+        if not chunk or (total and cursor >= total) or len(chunk) < 500:
+            complete = True
+            break
+    store.save_library_state(history_cursor=cursor, history_complete=1 if complete else 0)
+    return fetched, complete
 
 
 def _row_paths(row: Dict) -> List[str]:

@@ -646,8 +646,10 @@
       if (!sel.length) { sheet.close(); return; }
       $("[data-sheet-title]").textContent = "Review " + plural(sel.length, "item");
       $("[data-sheet-bytes]").textContent = fmtSize(bytes);
-      $("[data-sheet-after]").textContent = "Your disk goes from " + Math.round(used / total * 100) +
-        "% to " + Math.round((used - bytes) / total * 100) + "% full.";
+      $("[data-sheet-after]").textContent = total
+        ? "Your disk goes from " + Math.round(used / total * 100) +
+          "% to " + Math.round((used - bytes) / total * 100) + "% full."
+        : "Quota is unknown, so the disk percentage cannot be shown.";
 
       var ul = $("[data-sheet-list]");
       ul.textContent = "";
@@ -802,8 +804,8 @@
         targetResult.textContent = "";
         render();
         $("[data-done-bytes]").textContent = fmtSize(freed);
-        $("[data-done-text]").textContent = plural(sel.length, "item") + " deleted. Your disk is now " +
-          Math.round(used / total * 100) + "% full.";
+        $("[data-done-text]").textContent = plural(sel.length, "item") + " deleted." +
+          (total ? " Your disk is now " + Math.round(used / total * 100) + "% full." : "");
         step("done");
         $("#done-title").focus();
       }
@@ -854,6 +856,7 @@
     var box = $("[data-capacity]");
     if (!box || !removedBytes()) return;
     var d = box.dataset, total = +d.total, used = +d.used - removedBytes();
+    if (!total) return;
     var percent = used / total * 100;
     setText("[data-used-text]", fmtSize(used));
     setText("[data-free-text]", fmtSize(total - used) + " free");
@@ -976,7 +979,9 @@
     function show(node, note) {
       center.textContent = "";
       center.appendChild(el("b", "", fmtSize(node === tree ? tree.bytes : node.bytes)));
-      center.appendChild(el("span", "", node === tree ? "used of " + fmtSize(tree.total) : node.name));
+      center.appendChild(el("span", "", node === tree
+        ? (tree.total ? "used of " + fmtSize(tree.total) : "quota unknown")
+        : node.name));
       if (note) center.appendChild(el("small", "", note));
     }
     function rest() { show(current(), trail.length ? "Back" : ""); }
@@ -998,7 +1003,8 @@
 
     function ring(node, a0, a1, depth, category, path) {
       if (depth > RINGS.length || !node.children) return;
-      var scale = (a1 - a0) / (depth === 1 && node === tree ? tree.total : node.bytes);
+      var denom = depth === 1 && node === tree ? (tree.total || tree.bytes) : node.bytes;
+      var scale = denom ? (a1 - a0) / denom : 0;
       var angle = a0, small = 0, smallStart = 0;
       ordered(node).forEach(function (child, i) {
         var span = child.bytes * scale;
@@ -1037,7 +1043,7 @@
       rowsById = {};
       box.classList.remove("is-hovering");
       if (node === tree) {
-        var used = tree.bytes / tree.total * Math.PI * 2;
+        var used = tree.total ? tree.bytes / tree.total * Math.PI * 2 : Math.PI * 2;
         if (tree.free > 0) svgEl("path", { d: sector(used, Math.PI * 2, RINGS[0][0], RINGS[0][1]), "class": "free-arc" }, svg);
       }
       ring(node, 0, Math.PI * 2, 1, trail.length ? trail[0].key : "", trail);

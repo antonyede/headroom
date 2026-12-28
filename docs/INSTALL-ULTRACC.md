@@ -135,9 +135,12 @@ Headroom does not show them on the page or write them to the log.
 
 Once those services are connected, Headroom runs one hourly job: Radarr
 movies, Sonarr series, and one Tautulli history page. That is 3 service calls
-an hour when nothing else runs. Library metadata refreshes when you open the
-page and the last refresh is older than 15 minutes, once a day at 04:00, or
-when you click Refresh now. The page shows the cached library immediately.
+an hour when nothing else runs. The first history backfill is spread over
+later hours, five pages at a time, and unmatched titles may add up to 30
+metadata calls an hour until they are cached. Library metadata refreshes when
+you open the page and the last refresh is older than 15 minutes, once a day
+at 04:00, or when you click Refresh now. The page shows the cached library
+immediately.
 Refresh now is limited to once a minute. The hourly job also records the
 Movies, TV and Other split from the local quota reading. No extra system
 service is required. The overview chart uses those rows. Dates before the

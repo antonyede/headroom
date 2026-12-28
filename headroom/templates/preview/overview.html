@@ -11,16 +11,16 @@
          data-used="{{ quota.used }}" data-total="{{ quota.total }}"
          data-warning="{{ thresholds.warning }}" data-high="{{ thresholds.high }}" data-critical="{{ thresholds.critical }}">
   <div class="capacity-head">
-    <h2 id="capacity-title"><span class="figure" data-used-text>{{ quota.used|size }}</span> <span class="figure-sub">of {{ quota.total|size }} used</span></h2>
+    <h2 id="capacity-title"><span class="figure" data-used-text>{{ quota.used|size }}</span> <span class="figure-sub">{% if quota.total %}of {{ quota.total|size }} used{% else %}quota unknown{% endif %}</span></h2>
     <div class="capacity-free">
       {% if status %}<button type="button" class="tip-btn chip chip-{{ quota.level }}" data-tip="More than {{ limit|round|int }}% of the disk is used.">{{ icon('alert') }}<span>{{ status }}</span></button>{% endif %}
-      <span data-free-text>{{ quota.free|size }} free</span>
+      <span data-free-text>{% if quota.total %}{{ quota.free|size }} free{% else %}unknown{% endif %}</span>
     </div>
   </div>
   <div class="capacity-bar" role="img"
-       aria-label="{{ quota.percent|round|int }}% used: {% for c in summary.categories %}{{ c.label }} {{ c.bytes|size }}{% if not loop.last %}, {% endif %}{% endfor %}">
+       aria-label="{% if quota.total %}{{ quota.percent|round|int }}% used{% else %}Quota unknown{% endif %}: {% for c in summary.categories %}{{ c.label }} {{ c.bytes|size }}{% if not loop.last %}, {% endif %}{% endfor %}">
     {% for c in summary.categories %}
-    <span class="seg-{{ c.key }}" data-cat-seg="{{ c.key }}" data-bytes="{{ c.bytes }}" style="flex-basis: {{ (c.bytes / quota.total * 100)|round(2) }}%" data-tip="{{ c.label }}: {{ c.bytes|size }}"></span>
+    <span class="seg-{{ c.key }}" data-cat-seg="{{ c.key }}" data-bytes="{{ c.bytes }}" style="flex-basis: {{ ((c.bytes / quota.total * 100) if quota.total else 0)|round(2) }}%" data-tip="{{ c.label }}: {{ c.bytes|size }}"></span>
     {% endfor %}
   </div>
 </section>
@@ -121,6 +121,7 @@
 <section aria-labelledby="more-title">
   <h2 id="more-title" class="group-title">Also worth a look</h2>
   <ul class="group">
+    {% if not sync.history_incomplete %}
     <li>
       <a class="row" href="{{ url_for('preview.reclaim', view='never') }}">
         <span class="tile tile-plain">{{ icon('never') }}</span>
@@ -128,6 +129,7 @@
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
+    {% endif %}
     {% if summary.oversized_count %}
     <li>
       <a class="row" href="{{ url_for('preview.oversized') }}">

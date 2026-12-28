@@ -72,10 +72,16 @@ def parse_ts(value: Any) -> Optional[int]:
     if value in (None, "", 0, "0"):
         return None
     if isinstance(value, (int, float)):
-        return int(value)
+        number = int(value)
+        if 1000 <= number < 10000:
+            return int(datetime(number, 1, 1, tzinfo=timezone.utc).timestamp())
+        return number
     text = str(value).strip()
     if text.isdigit():
-        return int(text)
+        number = int(text)
+        if 1000 <= number < 10000:
+            return int(datetime(number, 1, 1, tzinfo=timezone.utc).timestamp())
+        return number
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
     dt = datetime.fromisoformat(text)
@@ -303,6 +309,7 @@ def build_library() -> Dict:
     kept = set(flags.get("kept") or [])
     no_poster = set(flags.get("no_poster") or [])
     season_quality = flags.get("season_quality") or {}
+    history_incomplete = bool(flags.get("history_incomplete"))
     history = _rows("get_history.json")
 
     movie_plays = {}  # type: Dict[str, List[Dict]]
@@ -344,10 +351,10 @@ def build_library() -> Dict:
         plays = movie_plays.get(key) or []
         last, play_count, names = _play_stats(plays)
         watchers = _watchers(plays, inactive, "movie")
-        added = parse_ts(media.get("added_at")) or parse_ts(movie.get("added")) or clock()
+        added = parse_ts(movie.get("added")) or parse_ts(file_info.get("dateAdded")) or parse_ts(media.get("added_at")) or clock()
         size = int(file_info.get("size") or movie.get("sizeOnDisk") or 0)
         runtime = int(movie.get("runtime") or 0)
-        never = last is None
+        never = last is None and not history_incomplete
         inactive_only = bool(watchers) and all(w["inactive"] for w in watchers)
         was_favourite = _favourite_raw(play_count, len(watchers))
         favourite = was_favourite and not inactive_only
@@ -355,7 +362,7 @@ def build_library() -> Dict:
         is_kept = item_id in kept
         status = "new" if grace else "ranked"
         reclaim = 0 if grace else size
-        if never:
+        if last is None:
             basis, basis_ts = "added", added
         else:
             basis, basis_ts = "watched", int(last)
@@ -368,6 +375,7 @@ def build_library() -> Dict:
             "reclaim_bytes": reclaim, "status": status, "rank": None,
             "index": index, "months_idle": idle, "basis": basis, "basis_ts": basis_ts,
             "favourite": favourite, "kept": is_kept, "never": never,
+            "history_incomplete": history_incomplete and last is None,
             "added_ts": added, "last_watched_ts": last, "torrent": torrent,
             "notes": _notes(grace, favourite, inactive_only, was_favourite,
                             False, 0, False, is_kept),
@@ -397,8 +405,8 @@ def build_library() -> Dict:
         watchers = _watchers(plays, inactive, "show")
         show_status = "continuing" if series.get("status") == "continuing" else "ended"
         media_show = show_media.get(_norm(title)) or {}
-        added_show = parse_ts(media_show.get("added_at")) or parse_ts(series.get("added")) or clock()
-        never = last is None
+        added_show = parse_ts(series.get("added")) or parse_ts(media_show.get("added_at")) or clock()
+        never = last is None and not history_incomplete
         inactive_only = bool(watchers) and all(w["inactive"] for w in watchers)
         was_favourite = _show_favourite(plays, len(watchers))
         favourite = was_favourite and not inactive_only
@@ -493,7 +501,7 @@ def build_library() -> Dict:
                 basis, basis_ts = "watched", max(watched)
             else:
                 basis, basis_ts = "added", max(s["added_ts"] for s in default_seasons)
-        elif never:
+        elif last is None:
             basis, basis_ts = "added", min([s["added_ts"] for s in seasons] or [added_show])
         else:
             basis, basis_ts = "watched", int(last)
@@ -508,6 +516,7 @@ def build_library() -> Dict:
             "reclaim_bytes": reclaim, "status": status, "rank": None,
             "index": index, "months_idle": idle, "basis": basis, "basis_ts": basis_ts,
             "favourite": favourite, "kept": is_kept, "never": never,
+            "history_incomplete": history_incomplete and last is None,
             "added_ts": min([s["added_ts"] for s in seasons] or [added_show]),
             "last_watched_ts": last, "torrent": torrent,
             "notes": _notes(grace_note, favourite, inactive_only, was_favourite,

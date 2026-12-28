@@ -11,7 +11,7 @@ from typing import Dict, Optional
 from .config import Config
 from . import library, snapshots, transmission
 from .diskusage import DEFAULT_JUNK, ScanError, scan
-from .quota import QuotaError, QuotaReading, read_quota
+from .quota import QuotaError, QuotaReading, read_usage
 from .storage import Store
 
 log = logging.getLogger("headroom.monitor")
@@ -40,7 +40,7 @@ class Monitor:
             now = int(time.time())
             self.last_poll = now
             try:
-                reading = read_quota(self.cfg.quota_command, self.cfg.filesystem)
+                reading = read_usage(self.cfg.quota_command, self.cfg.filesystem, self.cfg.scan_path)
             except QuotaError as exc:
                 if str(exc) != self.last_error:
                     log.error("Quota read failed: %s", exc)

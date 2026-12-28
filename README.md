@@ -84,11 +84,15 @@ service after changing it: `systemctl --user restart headroom`.
 | `sonarr` | `url` / `api_key` | empty | Sonarr v4 base URL and API key. The key is sent as `X-Api-Key`. |
 | `radarr` | `url` / `api_key` | empty | Radarr 7 base URL and API key. The key is sent as `X-Api-Key`. |
 | `library` | `source` | `auto` | `live` reads those services, `fixture` uses sample data, `auto` picks live only when all three are configured. |
-| | `hourly_interval` | `3600` | Seconds between hourly jobs (at least 300). Each job reads Radarr movies, Sonarr series and one Tautulli history page, then writes the snapshot. |
+| | `hourly_interval` | `3600` | Seconds between hourly jobs (at least 300). Each job reads Radarr movies, Sonarr series and one Tautulli history page, then writes the snapshot. While history is still being backfilled, or a title still needs metadata, that hour can make a few more calls, capped below. |
 | | `ui_refresh_seconds` | `900` | If a page is opened and the last library refresh is older than this, metadata refreshes in the background. The page shows the cached library immediately. |
 | | `full_reconcile_at` | `04:00` | Local time of the daily full reconcile. |
 | | `refresh_min_seconds` | `60` | Minimum seconds between Refresh now clicks. |
 | | `webhook_token` | empty | Shared secret for the optional Sonarr, Radarr and Tautulli webhooks. Empty turns those endpoints off. |
+| | `metadata_budget` | `30` | Maximum Tautulli `get_metadata` calls in one library refresh or hourly catch-up. Used only when title and year cannot match a Plex row. |
+| | `history_pages` | `5` | History pages of 500 rows fetched per run until the first backfill finishes. |
+| | `history_page_size` | `50` | Rows requested by the hourly history call after backfill is complete. |
+| | `metadata_retry_days` | `7` | Days before a Plex item that returned no metadata is tried again. |
 | | `path_map` | empty | Optional Plex-to-manager path prefixes, as `from=to` pairs. |
 | `transmission` | `enabled` | `false` | Look for leftover downloads, and remove a torrent when its title is deleted. |
 | | `url` | empty | RPC URL, e.g. `http://127.0.0.1:12346/transmission/rpc`. Empty reads the port from `~/.config/transmission-daemon/settings.json`. |
@@ -152,14 +156,21 @@ up while Headroom is running:
   job reads Radarr `/movie`, Sonarr `/series`, and one Tautulli `get_history`
   page, then writes the storage snapshot from the local quota reading. If the
   movie count, series count, summed `sizeOnDisk` and latest history row are
-  unchanged, it stops there. Library metadata refreshes only when a page is
-  opened and the last refresh is older than 15 minutes, at the daily reconcile
-  hour, or on Refresh now. The page shows the cached library immediately.
-  Calls run one at a time, with a 20 second timeout and a backoff if a service
-  fails. Season sizes come from Sonarr `seasons[].statistics`. Episode files
-  are fetched only when a removal is planned for that show. Posters are
-  resized by Tautulli, cached on disk, and served with a long cache header.
-  Optional webhooks can mark the library dirty and run a one-call sync.
+  unchanged, it stops there. Plex rows are matched to Radarr and Sonarr by
+  title and year first. `get_metadata` is used only for unmatched or ambiguous
+  titles, cached in SQLite, and limited to `metadata_budget` calls per run.
+  A missing Plex item is treated as no metadata and retried after
+  `metadata_retry_days`. The first history backfill fetches `history_pages`
+  pages per run; until it finishes, titles are not treated as never watched.
+  Library metadata refreshes only when a page is opened and the last refresh
+  is older than 15 minutes, at the daily reconcile hour, or on Refresh now.
+  The page shows the cached library immediately. Calls run one at a time, with
+  a 20 second timeout and a backoff if a service fails. Season sizes come from
+  Sonarr `seasons[].statistics`. Episode files are fetched only when a removal
+  is planned for that show. Posters are resized by Tautulli, cached on disk,
+  and served with a long cache header. Optional webhooks can mark the library
+  dirty and run a one-call sync. If `quota -s` is unavailable, Headroom falls
+  back to the free space of the configured media root and keeps running.
 - **Library snapshots.** When Tautulli, Sonarr and Radarr are configured, the
   same process records one row an hour: quota used and total, Radarr
   `sizeOnDisk` for movies, Sonarr `statistics.sizeOnDisk` for TV, and Other as

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import urllib.parse
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .servarr import ServiceError, request_bytes, request_json
 
@@ -27,7 +27,7 @@ class Tautulli:
         response = (payload or {}).get("response") or {}
         if response.get("result") != "success":
             message = response.get("message") or "Tautulli request failed"
-            raise ServiceError("Tautulli", "Tautulli: %s" % message)
+            raise ServiceError("Tautulli", "Tautulli: %s" % message, status=400)
         return response.get("data")
 
     def libraries(self) -> List[Dict]:
@@ -53,16 +53,17 @@ class Tautulli:
                 break
         return rows
 
-    def history(self, known_ids: Optional[set] = None, max_pages: Optional[int] = None) -> List[Dict]:
+    def history(self, known_ids: Optional[set] = None, max_pages: Optional[int] = None,
+                length: int = PAGE, start: int = 0) -> List[Dict]:
         """Newest plays first. Stop at the first row already stored, unless known_ids is None."""
         rows = []  # type: List[Dict]
-        start = 0
         pages = 0
+        page_size = max(1, int(length))
         while True:
             data = self.cmd(
                 "get_history",
                 start=start,
-                length=PAGE,
+                length=page_size,
                 grouping=0,
                 order_column="date",
                 order_dir="desc",
@@ -77,11 +78,18 @@ class Tautulli:
             total = int(data.get("recordsFiltered") or data.get("recordsTotal") or 0)
             start += len(chunk)
             pages += 1
-            if stop or not chunk or (total and start >= total) or len(chunk) < PAGE:
+            if stop or not chunk or (total and start >= total) or len(chunk) < page_size:
                 break
             if max_pages is not None and pages >= max_pages:
                 break
         return rows
+
+    def history_page_total(self, start: int, length: int) -> Tuple[List[Dict], int]:
+        data = self.cmd(
+            "get_history", start=start, length=length, grouping=0,
+            order_column="date", order_dir="desc",
+        ) or {}
+        return list(data.get("data") or []), int(data.get("recordsFiltered") or data.get("recordsTotal") or 0)
 
     def users(self) -> List[Dict]:
         data = self.cmd("get_users")
@@ -94,9 +102,22 @@ class Tautulli:
                 rows = list(table.get("data") or rows)
         return rows
 
-    def metadata(self, rating_key: Any) -> Dict:
-        data = self.cmd("get_metadata", rating_key=rating_key)
-        return dict(data or {})
+    def metadata(self, rating_key: Any) -> Optional[Dict]:
+        """Return metadata, or None when this one item cannot be read.
+
+        A missing Plex item is not a service-wide failure. Timeouts and 5xx still raise.
+        """
+        try:
+            data = self.cmd("get_metadata", rating_key=rating_key)
+        except ServiceError as exc:
+            if exc.status and exc.status >= 500:
+                raise
+            if exc.status in (400, 404) or "metadata" in str(exc).lower():
+                return None
+            raise
+        if not data:
+            return None
+        return dict(data)
 
     def poster(self, img: str, width: int = 300, height: int = 450) -> tuple:
         query = urllib.parse.urlencode({

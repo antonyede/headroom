@@ -33,8 +33,9 @@ def call_count() -> int:
 class ServiceError(RuntimeError):
     """A configured service could not be reached or returned an error."""
 
-    def __init__(self, service: str, message: str):
+    def __init__(self, service: str, message: str, status: Optional[int] = None):
         self.service = service
+        self.status = status
         super().__init__(message)
 
 
@@ -59,7 +60,7 @@ def request_json(service: str, url: str, *, method: str = "GET",
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()
     except urllib.error.HTTPError as exc:
-        raise ServiceError(service, "%s returned HTTP %d" % (service, exc.code)) from None
+        raise ServiceError(service, "%s returned HTTP %d" % (service, exc.code), status=exc.code) from None
     except urllib.error.URLError as exc:
         reason = getattr(exc, "reason", exc)
         raise ServiceError(
@@ -88,7 +89,7 @@ def request_bytes(service: str, url: str, *, headers: Optional[Dict[str, str]] =
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read(), resp.headers.get("Content-Type") or "application/octet-stream"
     except urllib.error.HTTPError as exc:
-        raise ServiceError(service, "%s returned HTTP %d" % (service, exc.code)) from None
+        raise ServiceError(service, "%s returned HTTP %d" % (service, exc.code), status=exc.code) from None
     except (urllib.error.URLError, OSError) as exc:
         reason = getattr(exc, "reason", exc)
         raise ServiceError(

@@ -78,7 +78,9 @@ CREATE TABLE IF NOT EXISTS library_state (
     series_count INTEGER,
     series_bytes INTEGER,
     history_latest TEXT,
-    dirty      TEXT
+    dirty      TEXT,
+    history_cursor INTEGER,
+    history_complete INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS plex_meta (
@@ -139,6 +141,7 @@ class Store:
                 ("movie_count", "INTEGER"), ("movie_bytes", "INTEGER"),
                 ("series_count", "INTEGER"), ("series_bytes", "INTEGER"),
                 ("history_latest", "TEXT"), ("dirty", "TEXT"),
+                ("history_cursor", "INTEGER"), ("history_complete", "INTEGER"),
             ):
                 if name not in state_cols:
                     db.execute("ALTER TABLE library_state ADD COLUMN %s %s" % (name, decl))
@@ -296,7 +299,8 @@ class Store:
                 "SELECT payloads, movies, series, synced_at, full_at, kind, calls, "
                 "duration, error, failures, next_at, refresh_at, hourly_at, library_at, "
                 "daily_day, movie_count, movie_bytes, series_count, series_bytes, "
-                "history_latest, dirty FROM library_state WHERE id = 1"
+                "history_latest, dirty, history_cursor, history_complete "
+                "FROM library_state WHERE id = 1"
             ).fetchone()
         if not row:
             return None
@@ -311,6 +315,7 @@ class Store:
             "movie_count": row[15], "movie_bytes": row[16],
             "series_count": row[17], "series_bytes": row[18],
             "history_latest": row[19], "dirty": row[20],
+            "history_cursor": row[21], "history_complete": row[22],
         }
 
     def save_library_state(self, **fields) -> None:
@@ -321,6 +326,7 @@ class Store:
             "hourly_at": None, "library_at": None, "daily_day": None,
             "movie_count": None, "movie_bytes": None, "series_count": None,
             "series_bytes": None, "history_latest": None, "dirty": None,
+            "history_cursor": 0, "history_complete": 0,
         }
         current.update(fields)
         with self._lock, self._connect() as db:
@@ -329,8 +335,8 @@ class Store:
                 "(id, payloads, movies, series, synced_at, full_at, kind, calls, "
                 "duration, error, failures, next_at, refresh_at, hourly_at, library_at, "
                 "daily_day, movie_count, movie_bytes, series_count, series_bytes, "
-                "history_latest, dirty) "
-                "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "history_latest, dirty, history_cursor, history_complete) "
+                "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     json.dumps(current["payloads"]) if current["payloads"] is not None else None,
                     json.dumps(current["movies"]) if current["movies"] is not None else None,
@@ -342,6 +348,8 @@ class Store:
                     current.get("movie_count"), current.get("movie_bytes"),
                     current.get("series_count"), current.get("series_bytes"),
                     current.get("history_latest"), current.get("dirty"),
+                    int(current.get("history_cursor") or 0),
+                    int(current.get("history_complete") or 0),
                 ),
             )
 
