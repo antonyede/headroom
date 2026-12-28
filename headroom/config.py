@@ -10,7 +10,7 @@ import configparser
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 DEFAULT_CONFIG_PATH = "~/.config/headroom/config.ini"
 
@@ -68,6 +68,10 @@ class Config:
     # [library] fixture keeps the sample data; live reads the services above.
     library_source: str = "auto"
     library_cache_seconds: int = 180
+    library_sync_seconds: int = 900
+    library_full_sync_seconds: int = 21600
+    library_refresh_seconds: int = 60
+    library_path_map: List[Tuple[str, str]] = field(default_factory=list)
     # [links] optional addresses for Plex and Transmission menus.
     plex_url: str = ""
     plex_server_id: str = ""
@@ -111,6 +115,16 @@ def normalise_base_url(value: str) -> str:
 
 def _split(value: str) -> List[str]:
     return [v.strip() for v in value.split(",") if v.strip()]
+
+
+def _path_map(value: str) -> List[Tuple[str, str]]:
+    pairs = []
+    for item in _split(value or ""):
+        if "=" not in item:
+            raise ConfigError("[library] path_map entries must look like /plex/prefix=/manager/prefix")
+        src, dst = item.split("=", 1)
+        pairs.append((src.strip(), dst.strip()))
+    return pairs
 
 
 def load_config(path: Optional[str] = None) -> Config:
@@ -181,6 +195,10 @@ def load_config(path: Optional[str] = None) -> Config:
         radarr_api_key=get("radarr", "api_key", d.radarr_api_key),
         library_source=get("library", "source", d.library_source).lower(),
         library_cache_seconds=get("library", "cache_seconds", d.library_cache_seconds, int),
+        library_sync_seconds=get("library", "sync_interval", d.library_sync_seconds, int),
+        library_full_sync_seconds=get("library", "full_sync_interval", d.library_full_sync_seconds, int),
+        library_refresh_seconds=get("library", "refresh_min_seconds", d.library_refresh_seconds, int),
+        library_path_map=_path_map(get("library", "path_map", "")),
         plex_url=get("links", "plex_url", d.plex_url),
         plex_server_id=get("links", "plex_server_id", d.plex_server_id),
         transmission_url=get("links", "transmission_url", d.transmission_url),
@@ -225,6 +243,12 @@ def validate(cfg: Config) -> None:
         raise ConfigError("[library] source must be auto, live or fixture")
     if cfg.library_cache_seconds < 30:
         raise ConfigError("[library] cache_seconds must be at least 30")
+    if cfg.library_sync_seconds < 60:
+        raise ConfigError("[library] sync_interval must be at least 60 seconds")
+    if cfg.library_full_sync_seconds < cfg.library_sync_seconds:
+        raise ConfigError("[library] full_sync_interval must be at least sync_interval")
+    if cfg.library_refresh_seconds < 30:
+        raise ConfigError("[library] refresh_min_seconds must be at least 30")
     if cfg.library_source == "live":
         for section, url, key in (
             ("tautulli", cfg.tautulli_url, cfg.tautulli_api_key),

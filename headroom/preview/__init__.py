@@ -168,6 +168,7 @@ def _context(active):
         "csrf_token": csrf_token(),
         "delete_tip": "" if cfg.delete_allowed else
         "Set a password in config.ini before anything can be deleted.",
+        "sync": library.sync_status(cfg, _store()),
     }
 
 
@@ -229,11 +230,6 @@ def api_history():
             return jsonify({"error": error}), 502
         return jsonify(model.history_payload(rng))
     store = _store()
-    try:
-        snapshots.maybe_capture(_cfg(), store)
-    except Exception as exc:
-        if store is None or store.first_library_ts() is None:
-            return jsonify({"error": str(exc)}), 502
     if store is None:
         return jsonify({"error": "No snapshot store is configured."}), 502
     return jsonify(snapshots.chart_payload(_cfg(), store, rng))
@@ -252,6 +248,19 @@ def api_plan():
     entries = model.build_library()["entries"]
     _apply_keeps(entries)
     return jsonify(model.plan(target, exclude, entries=entries, keep_ids=keep_ids))
+
+
+@bp.route("/api/library/refresh", methods=["POST"])
+def api_refresh():
+    if not _check_csrf():
+        return jsonify({"error": "missing CSRF token"}), 400
+    if library.source_of(_cfg()) != "live":
+        return jsonify({"error": "Sample data does not refresh from services."}), 409
+    try:
+        return jsonify(library.request_refresh(_cfg(), _store())), 202
+    except library.LibraryError as exc:
+        status = 429 if "once a minute" in str(exc) else 409
+        return jsonify({"error": str(exc)}), status
 
 
 @bp.route("/api/keep", methods=["POST"])
@@ -330,20 +339,15 @@ def art(entry_id):
     mode, error = _prepare()
     if mode == "live" and not error:
         try:
-            index = library.cached_index(_cfg(), _store())
-        except library.LibraryError:
-            index = {}
-        thumb = (index.get("thumbs") or {}).get(entry_id)
-        if not thumb and entry_id.startswith("season-"):
-            show_id = "show-" + entry_id.split("-")[1]
-            thumb = (index.get("thumbs") or {}).get(show_id)
-        if thumb:
-            from ..tautulli import Tautulli
-            try:
-                body, content_type = Tautulli(_cfg().tautulli_url, _cfg().tautulli_api_key).poster(thumb)
-                return body, 200, {"Content-Type": content_type, "Cache-Control": "private, max-age=300"}
-            except ServiceError:
-                pass
+            cached = library.poster_bytes(_cfg(), _store(), entry_id)
+        except ServiceError:
+            cached = None
+        if cached:
+            body, content_type = cached
+            return body, 200, {
+                "Content-Type": content_type,
+                "Cache-Control": "private, max-age=604800",
+            }
     spec = model.art_spec(entry_id)
     if spec is None:
         abort(404)

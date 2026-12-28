@@ -54,6 +54,38 @@ CREATE TABLE IF NOT EXISTS library_hourly (
     other  INTEGER NOT NULL
 );
 
+-- Assembled library payloads the pages read. Sync writes this; requests do not
+-- call Tautulli, Sonarr or Radarr.
+CREATE TABLE IF NOT EXISTS library_state (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    payloads   TEXT,
+    movies     TEXT,
+    series     TEXT,
+    synced_at  INTEGER,
+    full_at    INTEGER,
+    kind       TEXT,
+    calls      INTEGER,
+    duration   REAL,
+    error      TEXT,
+    failures   INTEGER NOT NULL DEFAULT 0,
+    next_at    INTEGER,
+    refresh_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS plex_meta (
+    rating_key TEXT PRIMARY KEY,
+    stamp      TEXT,
+    thumb      TEXT,
+    json       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS plex_history (
+    row_id TEXT PRIMARY KEY,
+    ts     INTEGER NOT NULL,
+    json   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS plex_history_ts ON plex_history(ts);
+
 -- One row per UTC day after hourly rows pass 30 days. The values are the
 -- last hourly snapshot of that day. Daily rows are kept indefinitely.
 CREATE TABLE IF NOT EXISTS library_daily (
@@ -238,6 +270,93 @@ class Store:
         item["day"] = start
         return item
 
+    # -- library sync cache -------------------------------------------------
+
+    def library_state(self) -> Optional[Dict]:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT payloads, movies, series, synced_at, full_at, kind, calls, "
+                "duration, error, failures, next_at, refresh_at FROM library_state WHERE id = 1"
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "payloads": json.loads(row[0]) if row[0] else None,
+            "movies": json.loads(row[1]) if row[1] else None,
+            "series": json.loads(row[2]) if row[2] else None,
+            "synced_at": row[3], "full_at": row[4], "kind": row[5],
+            "calls": row[6], "duration": row[7], "error": row[8],
+            "failures": row[9] or 0, "next_at": row[10], "refresh_at": row[11],
+        }
+
+    def save_library_state(self, **fields) -> None:
+        current = self.library_state() or {
+            "payloads": None, "movies": None, "series": None, "synced_at": None,
+            "full_at": None, "kind": None, "calls": None, "duration": None,
+            "error": None, "failures": 0, "next_at": None, "refresh_at": None,
+        }
+        current.update(fields)
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO library_state "
+                "(id, payloads, movies, series, synced_at, full_at, kind, calls, "
+                "duration, error, failures, next_at, refresh_at) "
+                "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    json.dumps(current["payloads"]) if current["payloads"] is not None else None,
+                    json.dumps(current["movies"]) if current["movies"] is not None else None,
+                    json.dumps(current["series"]) if current["series"] is not None else None,
+                    current["synced_at"], current["full_at"], current["kind"],
+                    current["calls"], current["duration"], current["error"],
+                    int(current["failures"] or 0), current["next_at"], current["refresh_at"],
+                ),
+            )
+
+    def plex_meta(self, rating_key: str) -> Optional[Dict]:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT stamp, thumb, json FROM plex_meta WHERE rating_key = ?",
+                (str(rating_key),),
+            ).fetchone()
+        if not row:
+            return None
+        return {"stamp": row[0], "thumb": row[1], "meta": json.loads(row[2])}
+
+    def save_plex_meta(self, rating_key: str, stamp: str, thumb: str, meta: Dict) -> None:
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO plex_meta (rating_key, stamp, thumb, json) "
+                "VALUES (?, ?, ?, ?)",
+                (str(rating_key), stamp or "", thumb or "", json.dumps(meta)),
+            )
+
+    def history_ids(self) -> set:
+        with self._connect() as db:
+            rows = db.execute("SELECT row_id FROM plex_history").fetchall()
+        return {row[0] for row in rows}
+
+    def history_rows(self) -> List[Dict]:
+        with self._connect() as db:
+            rows = db.execute("SELECT json FROM plex_history ORDER BY ts DESC").fetchall()
+        return [json.loads(row[0]) for row in rows]
+
+    def replace_history(self, rows: List[Dict]) -> None:
+        with self._lock, self._connect() as db:
+            db.execute("DELETE FROM plex_history")
+            db.executemany(
+                "INSERT OR REPLACE INTO plex_history (row_id, ts, json) VALUES (?, ?, ?)",
+                ((_history_id(row), int(row.get("date") or 0), json.dumps(row)) for row in rows),
+            )
+
+    def add_history(self, rows: List[Dict]) -> None:
+        if not rows:
+            return
+        with self._lock, self._connect() as db:
+            db.executemany(
+                "INSERT OR REPLACE INTO plex_history (row_id, ts, json) VALUES (?, ?, ?)",
+                ((_history_id(row), int(row.get("date") or 0), json.dumps(row)) for row in rows),
+            )
+
     # -- directory scans ----------------------------------------------------
 
     def save_scan(self, root: str, total: int, entries: List[Tuple],
@@ -320,6 +439,15 @@ class Store:
             "loose": max(node[0] - child_bytes, 0),
             "rest": {"count": count - len(rows), "bytes": child_bytes - shown},
         }
+
+
+def _history_id(row: Dict) -> str:
+    if row.get("id") not in (None, ""):
+        return "id:%s" % row["id"]
+    if row.get("row_id") not in (None, ""):
+        return "row:%s" % row["row_id"]
+    return "d:%s:%s:%s" % (row.get("date") or 0, row.get("rating_key") or "",
+                           row.get("user") or row.get("friendly_name") or "")
 
 
 def _library_row(row) -> Dict:

@@ -316,29 +316,51 @@ def test_guid_match_beats_path_and_path_is_the_fallback():
     assert match.match_show(show_path, shows)["id"] == 21
 
 
+def _sync(cfg, store):
+    return library.sync(cfg, store, full=True)
+
+
 def test_live_library_matches_and_ranks(live_env):
     cfg, store, mon, fake, _conf = live_env
+    result = _sync(cfg, store)
+    assert result["ok"]
+    assert not any("/api/v3/episodefile" in call["url"] for call in fake.calls)
+    assert not any("/api/v3/moviefile" in call["url"] for call in fake.calls)
+    assert not any("media_type=season" in call["url"] for call in fake.calls)
+    before = len(fake.calls)
     client = _auth_client(cfg, store, mon)
     page = client.get("/headroom/reclaim")
     assert page.status_code == 200
     body = page.data.decode("utf-8")
     assert "Paper Lantern" in body
     assert "Harbour Notes" in body
+    assert "Synced" in body
+    assert "Refresh now" in body
     assert TAUTULLI_KEY not in body
     assert SONARR_KEY not in body
     assert RADARR_KEY not in body
+    assert len(fake.calls) == before
     assert any("cmd=get_history" in call["url"] and "grouping=0" in call["url"]
                for call in fake.calls)
     assert any(call["headers"].get("x-api-key") == SONARR_KEY for call in fake.calls)
     art = client.get("/headroom/art/movie-11")
     assert art.status_code == 200
     assert art.data == b"poster-bytes"
+    assert "max-age=604800" in art.headers.get("Cache-Control", "")
     assert TAUTULLI_KEY not in art.data.decode("latin1")
+    posters = [call for call in fake.calls if "pms_image_proxy" in call["url"]]
+    assert len(posters) == 1
+    again = client.get("/headroom/art/movie-11")
+    assert again.data == b"poster-bytes"
+    assert len([call for call in fake.calls if "pms_image_proxy" in call["url"]]) == 1
 
 
 def test_service_down_is_shown_without_the_key(live_env):
     cfg, store, mon, fake, _conf = live_env
     fake.down.add("tautulli")
+    with pytest.raises(library.LibraryError):
+        library.sync(cfg, store, full=True)
+    before = len(fake.calls)
     client = _auth_client(cfg, store, mon)
     page = client.get("/headroom/")
     assert page.status_code == 200
@@ -349,6 +371,19 @@ def test_service_down_is_shown_without_the_key(live_env):
     api = client.get("/headroom/api/plan?target_gb=10")
     assert api.status_code == 502
     assert TAUTULLI_KEY not in api.get_data(as_text=True)
+    assert len(fake.calls) == before
+
+
+def test_refresh_is_limited_to_once_a_minute(live_env):
+    cfg, store, mon, fake, _conf = live_env
+    _sync(cfg, store)
+    client = _auth_client(cfg, store, mon)
+    token = _csrf(client)
+    first = client.post("/headroom/api/library/refresh", headers={"X-CSRF-Token": token})
+    assert first.status_code == 202
+    second = client.post("/headroom/api/library/refresh", headers={"X-CSRF-Token": token})
+    assert second.status_code == 429
+    assert "once a minute" in second.get_json()["error"]
 
 
 def test_keys_are_redacted():
@@ -374,6 +409,7 @@ def test_delete_refused_without_password(live_env):
 
 def test_movie_delete_excludes_and_removes_torrent(live_env):
     cfg, store, mon, fake, _conf = live_env
+    _sync(cfg, store)
     client = _auth_client(cfg, store, mon)
     token = _csrf(client)
     headers = {"X-CSRF-Token": token}
@@ -399,6 +435,7 @@ def test_movie_delete_excludes_and_removes_torrent(live_env):
 
 def test_season_unmonitor_and_episode_delete(live_env):
     cfg, store, mon, fake, _conf = live_env
+    _sync(cfg, store)
     client = _auth_client(cfg, store, mon)
     token = _csrf(client)
     headers = {"X-CSRF-Token": token}
@@ -414,6 +451,10 @@ def test_season_unmonitor_and_episode_delete(live_env):
     seasons = {s["seasonNumber"]: s["monitored"] for s in updated["seasons"]}
     assert seasons[1] is False
     assert seasons[2] is True
+    fetched = [call for call in fake.calls
+               if call["method"] == "GET" and "/api/v3/episodefile" in call["url"]]
+    assert fetched
+    assert all("seriesId=21" in call["url"] for call in fetched)
     deleted = [call["url"] for call in fake.calls
                if call["method"] == "DELETE" and "episodefile" in call["url"]]
     assert any(url.endswith("/api/v3/episodefile/201") for url in deleted)
@@ -424,6 +465,7 @@ def test_season_unmonitor_and_episode_delete(live_env):
 
 def test_whole_show_delete_uses_import_exclusion(live_env):
     cfg, store, mon, fake, _conf = live_env
+    _sync(cfg, store)
     client = _auth_client(cfg, store, mon)
     token = _csrf(client)
     done = client.post(
@@ -454,3 +496,113 @@ def test_healthz_stays_open(live_env):
     client = create_app(cfg, store, mon).test_client()
     assert client.get("/healthz").status_code == 200
     assert client.get("/headroom/").status_code == 401
+
+
+class LargeLibrary(FakeServices):
+    """Fictional library large enough that an N+1 sync would be obvious."""
+
+    def __init__(self):
+        super().__init__()
+        self.movies = []
+        self.shows = []
+        self.movie_rows = []
+        self.show_rows = []
+        for index in range(1000):
+            movie_id = 1000 + index
+            path = "/data/movies/Film %d (2020)" % index
+            file_path = path + "/film.mkv"
+            self.movies.append({
+                "id": movie_id, "title": "Film %d" % index, "year": 2020,
+                "tmdbId": 10000 + index, "path": path, "hasFile": True,
+                "added": "2024-01-01T00:00:00Z", "sizeOnDisk": 1024 ** 3,
+                "movieFile": {"path": file_path, "size": 1024 ** 3,
+                              "dateAdded": "2024-01-01T00:00:00Z"},
+            })
+            self.movie_rows.append({
+                "rating_key": str(20000 + index), "title": "Film %d" % index,
+                "year": "2020", "added_at": "1700000000", "updated_at": "1700000000",
+                "file": file_path, "thumb": "/library/metadata/%d/thumb/1" % (20000 + index),
+            })
+        for index in range(140):
+            show_id = 3000 + index
+            path = "/data/tv/Show %d" % index
+            self.shows.append({
+                "id": show_id, "title": "Show %d" % index, "year": 2018,
+                "tvdbId": 40000 + index, "path": path, "added": "2024-01-01T00:00:00Z",
+                "statistics": {"episodeFileCount": 2, "sizeOnDisk": 2 * 1024 ** 3},
+                "seasons": [{"seasonNumber": 1, "monitored": True,
+                             "statistics": {"episodeFileCount": 2, "sizeOnDisk": 2 * 1024 ** 3}}],
+            })
+            self.show_rows.append({
+                "rating_key": str(50000 + index), "title": "Show %d" % index,
+                "year": "2018", "added_at": "1700000000", "updated_at": "1700000000",
+                "file": path + "/Season 1/e1.mkv",
+                "thumb": "/library/metadata/%d/thumb/1" % (50000 + index),
+            })
+
+    def _page(self, rows, query):
+        start = int(query.get("start", ["0"])[0])
+        length = int(query.get("length", ["500"])[0])
+        chunk = rows[start:start + length]
+        return FakeResponse(_ok({"data": chunk, "recordsFiltered": len(rows)}))
+
+    def _tautulli(self, parts):
+        query = parse_qs(parts.query)
+        assert query.get("apikey") == [TAUTULLI_KEY]
+        cmd = query.get("cmd", [""])[0]
+        if cmd == "get_libraries":
+            return FakeResponse(_ok([
+                {"section_id": "1", "section_type": "movie"},
+                {"section_id": "2", "section_type": "show"},
+            ]))
+        if cmd == "get_library_media_info":
+            section = query.get("section_id", [""])[0]
+            rows = self.movie_rows if section == "1" else self.show_rows
+            return self._page(rows, query)
+        if cmd == "get_history":
+            rows = [{"id": 9, "date": 1700001000, "user": "mira", "media_type": "movie",
+                     "rating_key": 20000, "title": "Film 0", "year": 2020}]
+            return self._page(rows, query)
+        if cmd == "get_users":
+            return FakeResponse(_ok([
+                {"user_id": 1, "username": "mira", "friendly_name": "Mira",
+                 "last_seen": 1800000000},
+            ]))
+        if cmd == "get_metadata":
+            raise AssertionError("steady-state sync should not fetch metadata")
+        raise AssertionError("unexpected tautulli cmd " + cmd)
+
+    def _sonarr(self, method, parts, body):
+        if method == "GET" and parts.path.endswith("/api/v3/series"):
+            return FakeResponse(self.shows)
+        raise AssertionError("unexpected sonarr " + method + " " + parts.path)
+
+    def _radarr(self, method, parts):
+        if method == "GET" and parts.path.endswith("/api/v3/movie"):
+            return FakeResponse(self.movies)
+        raise AssertionError("unexpected radarr " + method + " " + parts.path)
+
+
+def test_steady_light_sync_stays_bounded(live_env, monkeypatch):
+    cfg, store, _mon, _fake, _conf = live_env
+    large = LargeLibrary()
+    monkeypatch.setattr("urllib.request.urlopen", large.urlopen)
+    first = library.sync(cfg, store, full=True)
+    assert first["ok"]
+    large.calls.clear()
+    light = library.sync(cfg, store, full=False)
+    assert light["ok"]
+    assert light["kind"] == "light"
+    # Radarr movies, Sonarr series, libraries, 2 movie pages, 1 show page,
+    # users, and one history page that stops at the known row.
+    assert light["calls"] <= 10
+    assert len(large.calls) <= 10
+    assert not any("get_metadata" in call["url"] for call in large.calls)
+    assert not any("/episodefile" in call["url"] or "/moviefile" in call["url"]
+                   for call in large.calls)
+    client = _auth_client(cfg, store, Monitor(cfg, store))
+    before = len(large.calls)
+    page = client.get("/headroom/reclaim")
+    assert page.status_code == 200
+    assert b"Film 0" in page.data
+    assert len(large.calls) == before

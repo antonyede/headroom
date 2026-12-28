@@ -1392,7 +1392,24 @@
     });
   }
 
+  function initRefresh() {
+    var button = $("[data-refresh]");
+    if (!button) return;
+    button.addEventListener("click", function () {
+      button.disabled = true;
+      button.textContent = "Refreshing…";
+      postJson(button.getAttribute("data-url"), {})
+        .then(function () { window.setTimeout(function () { location.reload(); }, 1500); })
+        .catch(function (err) {
+          button.disabled = false;
+          button.textContent = "Refresh now";
+          window.alert(err.message || "Could not refresh");
+        });
+    });
+  }
+
   initShell();
+  initRefresh();
   if (page === "overview") initOverview();
   if (page === "reclaim") initReclaim();
   if (page === "oversized") initOversized();

@@ -88,8 +88,7 @@ def capture(cfg: Config, store: Store, now: Optional[int] = None) -> Dict:
             rollup(store, stamp)
             return latest
         used, total = _quota_pair(cfg, store)
-        movies = Radarr(cfg.radarr_url, cfg.radarr_api_key).movies()
-        series = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key).series()
+        movies, series = _library_lists(cfg, store, stamp)
         movie_total = movie_bytes(movies)
         tv_total = tv_bytes(series)
         other = split_other(used, movie_total, tv_total)
@@ -162,10 +161,8 @@ def _estimate_points(cfg: Config, store: Store, since: int, first_real: Optional
     until = int(first_real) if first_real is not None else now
     if until <= since:
         return []
-    try:
-        events = _file_events(cfg)
-    except ServiceError as exc:
-        log.warning("Could not estimate earlier library sizes: %s", exc)
+    events = _file_events(store)
+    if not events:
         return []
     step = HOUR if grain == "hourly" else DAY
     start = hour_start(since) if grain == "hourly" else day_start(since)
@@ -190,33 +187,30 @@ def _estimate_points(cfg: Config, store: Store, since: int, first_real: Optional
     return points
 
 
-def _file_events(cfg: Config) -> List[Tuple[int, str, int]]:
+def _library_lists(cfg: Config, store: Store, now: int) -> Tuple[List[Dict], List[Dict]]:
+    state = store.library_state() if store is not None else None
+    if state and state.get("movies") is not None and state.get("synced_at") \
+            and now - int(state["synced_at"]) < HOUR:
+        return list(state["movies"] or []), list(state["series"] or [])
+    movies = Radarr(cfg.radarr_url, cfg.radarr_api_key).movies()
+    series = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key).series()
+    if store is not None:
+        store.save_library_state(movies=movies, series=series)
+    return movies, series
+
+
+def _file_events(store: Store) -> List[Tuple[int, str, int]]:
+    state = store.library_state() if store is not None else None
+    movies = list((state or {}).get("movies") or [])
+    series = list((state or {}).get("series") or [])
     events = []
-    radarr = Radarr(cfg.radarr_url, cfg.radarr_api_key)
-    movies = radarr.movies()
-    files_by_movie = {}
-    try:
-        for item in radarr.movie_files():
-            if item.get("movieId") is not None:
-                files_by_movie[int(item["movieId"])] = item
-    except ServiceError:
-        files_by_movie = {}
     for movie in movies:
-        info = movie.get("movieFile") or files_by_movie.get(int(movie.get("id") or 0)) or {}
+        info = movie.get("movieFile") or {}
         size = int(info.get("size") or movie.get("sizeOnDisk") or 0)
         added = parse_ts(info.get("dateAdded") or movie.get("added"))
         if size and added:
             events.append((added, "movies", size))
-    sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key)
-    for show in sonarr.series():
-        files = sonarr.episode_files(int(show["id"]))
-        if files:
-            for episode in files:
-                size = int(episode.get("size") or 0)
-                added = parse_ts(episode.get("dateAdded") or show.get("added"))
-                if size and added:
-                    events.append((added, "tv", size))
-            continue
+    for show in series:
         added = parse_ts(show.get("added"))
         size = tv_bytes([show])
         if size and added:

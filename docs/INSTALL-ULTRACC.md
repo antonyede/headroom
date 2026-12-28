@@ -133,10 +133,12 @@ api_key = your-radarr-api-key
 The Open in menu uses those same base URLs. API keys stay in this file.
 Headroom does not show them on the page or write them to the log.
 
-Once those services are connected, Headroom records an hourly Movies, TV and
+Once those services are connected, Headroom syncs the library in the
+background, every 15 minutes by default, and the pages read that copy. Refresh
+now is limited to once a minute. Headroom also records an hourly Movies, TV and
 Other split in its own database. No extra system service is required. The
 overview chart uses those rows. Dates before the first recording are shown as
-a lighter dashed estimate from files still on disk.
+a lighter dashed estimate from the last synced lists.
 
 A password is required before anything can be deleted. Set `[auth]` as in
 the previous section, then restart Headroom.

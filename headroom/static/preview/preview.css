@@ -607,6 +607,8 @@ button.dir:hover .dir-name { color: var(--accent); }
 .dup-title { font-weight: 500; font-size: 0.8125rem; }
 .text-critical { color: var(--danger-text) !important; }
 .scan-line { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: 0 var(--space-4); color: var(--text-2); font-size: 0.8125rem; }
+.sync-line { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin: 0 0 var(--space-3); color: var(--text-2); font-size: 0.8125rem; }
+.sync-line .tip-btn { border: 0; background: none; color: inherit; padding: 0; cursor: pointer; }
 #cleanup, #folders, #space, #usage { scroll-margin-top: 60px; }
 
 /* ---------- phone and small tablet ---------- */

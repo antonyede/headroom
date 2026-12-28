@@ -11,7 +11,7 @@ PAGE = 500
 
 
 class Tautulli:
-    def __init__(self, url: str, api_key: str, timeout: float = 45):
+    def __init__(self, url: str, api_key: str, timeout: float = 20):
         self.url = url.rstrip("/")
         self.api_key = api_key
         self.timeout = timeout
@@ -53,7 +53,8 @@ class Tautulli:
                 break
         return rows
 
-    def history(self) -> List[Dict]:
+    def history(self, known_ids: Optional[set] = None) -> List[Dict]:
+        """Newest plays first. Stop at the first row already stored, unless known_ids is None."""
         rows = []  # type: List[Dict]
         start = 0
         while True:
@@ -62,12 +63,19 @@ class Tautulli:
                 start=start,
                 length=PAGE,
                 grouping=0,
+                order_column="date",
+                order_dir="desc",
             ) or {}
             chunk = list(data.get("data") or [])
-            rows.extend(chunk)
+            stop = False
+            for row in chunk:
+                if known_ids is not None and _history_key(row) in known_ids:
+                    stop = True
+                    break
+                rows.append(row)
             total = int(data.get("recordsFiltered") or data.get("recordsTotal") or 0)
             start += len(chunk)
-            if not chunk or (total and start >= total) or len(chunk) < PAGE:
+            if stop or not chunk or (total and start >= total) or len(chunk) < PAGE:
                 break
         return rows
 
@@ -97,3 +105,12 @@ class Tautulli:
         url = self.url + "/api/v2?" + query
         return request_bytes("Tautulli", url, timeout=self.timeout,
                              secrets=(self.api_key,))
+
+
+def _history_key(row: Dict) -> str:
+    if row.get("id") not in (None, ""):
+        return "id:%s" % row["id"]
+    if row.get("row_id") not in (None, ""):
+        return "row:%s" % row["row_id"]
+    return "d:%s:%s:%s" % (row.get("date") or 0, row.get("rating_key") or "",
+                           row.get("user") or row.get("friendly_name") or "")

@@ -172,6 +172,18 @@ class Monitor:
             self.scan_once()
             wait = self.cfg.scan_interval
 
+    def _library_loop(self) -> None:
+        # First sync shortly after start so pages have something to read.
+        if self._stop.wait(2):
+            return
+        while not self._stop.is_set():
+            try:
+                if library.due(self.cfg, self.store):
+                    library.sync(self.cfg, self.store)
+            except Exception as exc:
+                log.warning("Library sync failed: %s", exc)
+            self._stop.wait(15)
+
     def rescan(self) -> bool:
         """Start a scan now in the background. False if one is running."""
         if not self._claim_scan():
@@ -183,6 +195,8 @@ class Monitor:
 
     def start(self) -> None:
         targets = [self._poll_loop]
+        if library.source_of(self.cfg) == "live":
+            targets.append(self._library_loop)
         if self.cfg.scan_enabled:
             targets.append(self._scan_loop)
         for target in targets:

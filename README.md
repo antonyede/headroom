@@ -84,7 +84,10 @@ service after changing it: `systemctl --user restart headroom`.
 | `sonarr` | `url` / `api_key` | empty | Sonarr v4 base URL and API key. The key is sent as `X-Api-Key`. |
 | `radarr` | `url` / `api_key` | empty | Radarr 7 base URL and API key. The key is sent as `X-Api-Key`. |
 | `library` | `source` | `auto` | `live` reads those services, `fixture` uses sample data, `auto` picks live only when all three are configured. |
-| | `cache_seconds` | `180` | How long a library read is reused. |
+| | `sync_interval` | `900` | Seconds between light library syncs (at least 60). Pages read the last sync and do not call the services. |
+| | `full_sync_interval` | `21600` | Seconds between full history reconciles (at least `sync_interval`). |
+| | `refresh_min_seconds` | `60` | Minimum seconds between Refresh now clicks. |
+| | `path_map` | empty | Optional Plex-to-manager path prefixes, as `from=to` pairs. |
 | `transmission` | `enabled` | `false` | Look for leftover downloads, and remove a torrent when its title is deleted. |
 | | `url` | empty | RPC URL, e.g. `http://127.0.0.1:12346/transmission/rpc`. Empty reads the port from `~/.config/transmission-daemon/settings.json`. |
 | | `username` / `password` | empty | Transmission web UI login. |
@@ -129,6 +132,7 @@ tail -f ~/.local/share/headroom/headroom.log
 | `/api/remove/plan` | `POST` a dry run of a removal. Needs the CSRF token. |
 | `/api/remove` | `POST` to carry out that removal. Needs the CSRF token and a configured password. |
 | `/api/rescan` | `POST` with header `X-Headroom: 1` to start a scan now |
+| `/api/library/refresh` | `POST` with the CSRF token to start a library sync. Limited to once a minute. |
 | `/healthz` | Liveness check. Needs no login. |
 | `/preview/` | Redirects to `/` |
 
@@ -142,16 +146,28 @@ up while Headroom is running:
   background thread runs `quota -s` every `poll_interval` seconds and writes
   the result to SQLite. Old readings are pruned once a day. With 5-minute
   polling, a year of history is about 105,000 rows, or a few MB.
+- **Library sync.** When Tautulli, Sonarr and Radarr are configured, a
+  background thread syncs the library into SQLite. A light sync runs every
+  15 minutes and a full history reconcile every 6 hours. Calls run one at a
+  time, with a 20 second timeout and a backoff if a service fails. Pages and
+  APIs read that database and do not call the services. Refresh now starts a
+  sync, at most once a minute. A light sync with no library changes is a
+  handful of list calls: Radarr movies, Sonarr series, Tautulli libraries,
+  media pages, users, and new history rows. Season sizes come from Sonarr
+  `seasons[].statistics`. Episode files are fetched only when a removal is
+  planned for that show. Posters are resized by Tautulli, cached on disk, and
+  served with a long cache header.
 - **Library snapshots.** When Tautulli, Sonarr and Radarr are configured, the
   same process records one row an hour: quota used and total, Radarr
   `sizeOnDisk` for movies, Sonarr `statistics.sizeOnDisk` for TV, and Other as
-  used minus those two, clamped at zero. A page request also records a row if
-  the last one is more than an hour old. Hourly rows stay for 30 days. After
+  used minus those two, clamped at zero. The hourly capture reuses the latest
+  sync when it is less than an hour old, and otherwise reads only the movie
+  and series lists. Hourly rows stay for 30 days. After
   that, each UTC day is replaced by that day's last hourly snapshot and kept
   indefinitely. The overview chart uses hourly points for Week and Month, and
   daily points for 3 months and Year. Dates before the first snapshot are
-  estimated from Radarr and Sonarr files still on disk, using each file's
-  `dateAdded` and size. That estimate is drawn lighter and dashed, and it is
+  estimated from the last synced movie and series lists, using `dateAdded`
+  and size. That estimate is drawn lighter and dashed, and it is
   not stored. Deleted titles cannot be reconstructed.
 - **Quota parsing.** Headroom reads the `space` and `quota` columns. If there
   is no soft quota, it uses `limit` instead. It handles filesystem names that
@@ -217,8 +233,9 @@ list. For a show, the default action removes every season before the current
 one, and any season can still be ticked by hand. A space target may overshoot
 slightly. Keep applies to the whole title.
 
-Plex items are matched to Sonarr and Radarr by TVDB, TMDB or IMDB id, then by
-path. A film is deleted in Radarr with its files, and excluded so it is not
+Plex items are matched to Sonarr and Radarr by file path first, including an
+optional `[library] path_map`. TVDB, TMDB or IMDB ids confirm the match, and
+the id wins if the two disagree. A film is deleted in Radarr with its files, and excluded so it is not
 grabbed again. Chosen seasons are unmonitored in Sonarr and their episode
 files are deleted. Removing every season deletes the series and adds an
 import-list exclusion. The matching Transmission torrent is removed with its
@@ -245,7 +262,7 @@ headroom/            application package
   storage.py         SQLite persistence
   snapshots.py       hourly Movies / TV / Other history
   tautulli.py, sonarr.py, radarr.py  service clients
-  library.py         live library read, matching and cache
+  library.py         background library sync, matching and cache
   removal.py         removal dry run and delete
   preview/           view model and sample fixtures
   templates/, static/  the web interface

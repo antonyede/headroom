@@ -8,7 +8,7 @@ from .servarr import ArrClient
 
 
 class Radarr(ArrClient):
-    def __init__(self, url: str, api_key: str, timeout: float = 30):
+    def __init__(self, url: str, api_key: str, timeout: float = 20):
         super().__init__("Radarr", url, api_key, timeout)
 
     def movies(self) -> List[Dict]:

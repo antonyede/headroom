@@ -6,6 +6,7 @@ without changing anything. Execute repeats that plan against the services.
 
 from __future__ import annotations
 
+import time
 from typing import Any, Dict, List, Optional
 
 from . import library, match, transmission
@@ -164,6 +165,10 @@ def execute(cfg: Config, selection: List[Dict], store=None) -> Dict:
         library.invalidate()
         raise RemovalError(str(exc), 502) from None
     library.invalidate()
+    try:
+        library.sync(cfg, store, full=False, force=True)
+    except Exception:
+        pass
     return {"ok": True, "bytes": planned["bytes"], "count": planned["count"],
             "deleted": done, "fixture": False}
 
@@ -179,9 +184,7 @@ def _delete_seasons(sonarr: Sonarr, index: Dict, series_id: int, seasons: List[D
             changed = True
     if changed:
         sonarr.update_series(series)
-    files = index.get("episode_files", {}).get(series_id)
-    if files is None:
-        files = sonarr.episode_files(series_id)
+    files = _episode_files(sonarr, series_id)
     for episode in files:
         if int(episode.get("seasonNumber") or 0) in wanted and episode.get("id") is not None:
             sonarr.delete_episode_file(int(episode["id"]))
@@ -208,7 +211,8 @@ def _torrent_ids(cfg: Config, items: List[Dict], store=None) -> List[int]:
         else:
             series_id = int(item["id"].split("-", 1)[1])
             wanted = {int(season["number"]) for season in item.get("seasons") or []}
-            for episode in (index.get("episode_files") or {}).get(series_id) or []:
+            sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key)
+            for episode in _episode_files(sonarr, series_id):
                 if int(episode.get("seasonNumber") or 0) in wanted:
                     path = match.norm_path(episode.get("path") or "")
                     if path:
@@ -221,6 +225,18 @@ def _torrent_ids(cfg: Config, items: List[Dict], store=None) -> List[int]:
         if hit and torrent.get("id") is not None and torrent["id"] not in found:
             found.append(int(torrent["id"]))
     return found
+
+
+_EPISODE_CACHE = {}  # type: Dict[int, tuple]
+
+
+def _episode_files(sonarr: Sonarr, series_id: int) -> List[Dict]:
+    cached = _EPISODE_CACHE.get(int(series_id))
+    if cached and time.time() - cached[0] < 120:
+        return cached[1]
+    files = sonarr.episode_files(int(series_id))
+    _EPISODE_CACHE[int(series_id)] = (time.time(), files)
+    return files
 
 
 _FIXTURE_REMOVED = set()  # type: set

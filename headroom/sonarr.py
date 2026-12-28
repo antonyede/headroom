@@ -8,7 +8,7 @@ from .servarr import ArrClient
 
 
 class Sonarr(ArrClient):
-    def __init__(self, url: str, api_key: str, timeout: float = 30):
+    def __init__(self, url: str, api_key: str, timeout: float = 20):
         super().__init__("Sonarr", url, api_key, timeout)
 
     def series(self) -> List[Dict]:

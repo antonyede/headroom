@@ -6,12 +6,28 @@ API keys are sent on the request and never copied into error messages.
 from __future__ import annotations
 
 import json
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, Optional
 
 from .redact import scrub, scrub_url
+
+_CALLS = threading.local()
+
+
+def begin_count() -> None:
+    _CALLS.n = 0
+
+
+def note_call() -> None:
+    if hasattr(_CALLS, "n"):
+        _CALLS.n += 1
+
+
+def call_count() -> int:
+    return int(getattr(_CALLS, "n", 0))
 
 
 class ServiceError(RuntimeError):
@@ -38,6 +54,7 @@ def request_json(service: str, url: str, *, method: str = "GET",
     for key, value in (headers or {}).items():
         req.add_header(key, value)
     safe = scrub_url(url, secrets)
+    note_call()
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()
@@ -66,6 +83,7 @@ def request_bytes(service: str, url: str, *, headers: Optional[Dict[str, str]] =
     for key, value in (headers or {}).items():
         req.add_header(key, value)
     safe = scrub_url(url, secrets)
+    note_call()
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read(), resp.headers.get("Content-Type") or "application/octet-stream"
@@ -81,7 +99,7 @@ def request_bytes(service: str, url: str, *, headers: Optional[Dict[str, str]] =
 class ArrClient:
     """Sonarr or Radarr, both of which speak /api/v3 with X-Api-Key."""
 
-    def __init__(self, service: str, url: str, api_key: str, timeout: float = 30):
+    def __init__(self, service: str, url: str, api_key: str, timeout: float = 20):
         self.service = service
         self.url = url.rstrip("/")
         self.api_key = api_key

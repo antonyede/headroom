@@ -72,38 +72,67 @@ def _index_ids(rows: Iterable[Dict], fields: Dict[str, str]) -> Dict[Tuple[str, 
     return index
 
 
-def match_movie(meta: Dict, movies: List[Dict], by_id: Optional[Dict] = None,
-                by_path: Optional[Dict[str, Dict]] = None) -> Optional[Dict]:
-    by_id = by_id or _index_ids(movies, {"tmdb": "tmdbId", "imdb": "imdbId"})
-    for kind, ident in guids_from_metadata(meta).items():
-        hit = by_id.get((kind, ident))
-        if hit is not None:
-            return hit
-    by_path = by_path or movie_paths(movies)
-    for path in metadata_paths(meta):
-        hit = by_path.get(path) or by_path.get(os.path.dirname(path))
+def rewrite_path(path: str, mappings: Optional[List[Tuple[str, str]]] = None) -> str:
+    text = norm_path(path)
+    for src, dst in mappings or []:
+        src_n, dst_n = norm_path(src), norm_path(dst)
+        if text == src_n or text.startswith(src_n + os.sep):
+            return norm_path(dst_n + text[len(src_n):])
+    return text
+
+
+def match_movie_path(paths: Iterable[str], by_path: Dict[str, Dict],
+                     mappings: Optional[List[Tuple[str, str]]] = None) -> Optional[Dict]:
+    for path in paths:
+        rewritten = rewrite_path(path, mappings)
+        hit = by_path.get(rewritten) or by_path.get(os.path.dirname(rewritten))
         if hit is not None:
             return hit
     return None
+
+
+def match_show_path(paths: Iterable[str], by_path: Dict[str, Dict],
+                    mappings: Optional[List[Tuple[str, str]]] = None) -> Optional[Dict]:
+    for path in paths:
+        rewritten = rewrite_path(path, mappings)
+        hit = by_path.get(rewritten)
+        if hit is not None:
+            return hit
+        parent = os.path.dirname(rewritten)
+        hit = by_path.get(parent) or by_path.get(os.path.dirname(parent))
+        if hit is not None:
+            return hit
+    return None
+
+
+def match_movie(meta: Dict, movies: List[Dict], by_id: Optional[Dict] = None,
+                by_path: Optional[Dict[str, Dict]] = None) -> Optional[Dict]:
+    by_id = by_id or _index_ids(movies, {"tmdb": "tmdbId", "imdb": "imdbId"})
+    by_path = by_path or movie_paths(movies)
+    path_hit = match_movie_path(metadata_paths(meta), by_path)
+    guid_hit = None
+    for kind, ident in guids_from_metadata(meta).items():
+        guid_hit = by_id.get((kind, ident))
+        if guid_hit is not None:
+            break
+    if path_hit is not None and guid_hit is not None and path_hit is not guid_hit:
+        return guid_hit
+    return path_hit or guid_hit
 
 
 def match_show(meta: Dict, series: List[Dict], by_id: Optional[Dict] = None,
                by_path: Optional[Dict[str, Dict]] = None) -> Optional[Dict]:
     by_id = by_id or _index_ids(series, {"tvdb": "tvdbId", "imdb": "imdbId", "tmdb": "tmdbId"})
-    for kind, ident in guids_from_metadata(meta).items():
-        hit = by_id.get((kind, ident))
-        if hit is not None:
-            return hit
     by_path = by_path or show_paths(series)
-    for path in metadata_paths(meta):
-        hit = by_path.get(path)
-        if hit is not None:
-            return hit
-        parent = os.path.dirname(path)
-        hit = by_path.get(parent) or by_path.get(os.path.dirname(parent))
-        if hit is not None:
-            return hit
-    return None
+    path_hit = match_show_path(metadata_paths(meta), by_path)
+    guid_hit = None
+    for kind, ident in guids_from_metadata(meta).items():
+        guid_hit = by_id.get((kind, ident))
+        if guid_hit is not None:
+            break
+    if path_hit is not None and guid_hit is not None and path_hit is not guid_hit:
+        return guid_hit
+    return path_hit or guid_hit
 
 
 def movie_paths(movies: List[Dict]) -> Dict[str, Dict]:

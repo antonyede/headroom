@@ -1,29 +1,32 @@
-"""Load the library from fixtures or from Tautulli, Sonarr and Radarr.
+"""Sync the library into SQLite, then serve pages from that cache.
 
-Live reads are cached for a few minutes. The scoring model still sees the
-same shapes the fixtures use.
+A light sync runs every 15 minutes and a full reconcile every 6 hours.
+Page requests never call Tautulli, Sonarr or Radarr.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import match
+from . import match, servarr, transmission
 from .config import Config
 from .preview import model
 from .radarr import Radarr
 from .servarr import ServiceError
 from .snapshots import movie_bytes as radarr_bytes, split_other, tv_bytes as sonarr_bytes
 from .sonarr import Sonarr
-from .tautulli import Tautulli
-from . import transmission
+from .tautulli import Tautulli, _history_key
+
+log = logging.getLogger("headroom.library")
 
 _LOCK = threading.Lock()
-_CACHE = {"at": 0.0, "payloads": None, "index": None, "error": None}  # type: Dict[str, Any]
+_RUNNING = False
+_INDEX = {"at": 0, "index": None}  # type: Dict[str, Any]
 
 
 class LibraryError(RuntimeError):
@@ -43,64 +46,182 @@ def source_of(cfg: Config) -> str:
 
 def invalidate() -> None:
     with _LOCK:
-        _CACHE["at"] = 0.0
-        _CACHE["payloads"] = None
-        _CACHE["index"] = None
-        _CACHE["error"] = None
+        _INDEX["at"] = 0
+        _INDEX["index"] = None
     model.clear_runtime()
 
 
 def activate(cfg: Config, store=None) -> str:
-    """Point the view model at fixtures or at a fresh live snapshot.
+    """Point the view model at fixtures or at the last stored library.
 
-    Raises LibraryError when live mode cannot read a required service.
+    Never contacts Tautulli, Sonarr or Radarr.
     """
     mode = source_of(cfg)
     if mode == "fixture":
         model.clear_runtime()
         model.use_runtime(None, None)
         return mode
-    payloads, index = snapshot(cfg, store)
+    payloads = load_payloads(store)
     model.use_runtime(payloads, int(time.time()))
     return mode
 
 
+def load_payloads(store) -> Dict[str, Any]:
+    state = store.library_state() if store is not None else None
+    if state and state.get("payloads"):
+        return state["payloads"]
+    if state and state.get("error"):
+        raise LibraryError("Library", state["error"])
+    raise LibraryError("Library", "The library has not been synced yet.")
+
+
 def snapshot(cfg: Config, store=None) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    now = time.time()
-    with _LOCK:
-        if _CACHE["payloads"] is not None and now - _CACHE["at"] < cfg.library_cache_seconds:
-            return _CACHE["payloads"], _CACHE["index"]
-    try:
-        payloads, index = _fetch(cfg, store)
-    except ServiceError as exc:
-        raise LibraryError(exc.service, str(exc)) from None
-    with _LOCK:
-        _CACHE["at"] = time.time()
-        _CACHE["payloads"] = payloads
-        _CACHE["index"] = index
-        _CACHE["error"] = None
-    return payloads, index
+    payloads = load_payloads(store)
+    return payloads, cached_index(cfg, store)
 
 
 def cached_index(cfg: Config, store=None) -> Dict[str, Any]:
-    _payloads, index = snapshot(cfg, store)
+    state = store.library_state() if store is not None else None
+    if not state or state.get("movies") is None:
+        raise LibraryError("Library", (state or {}).get("error") or "The library has not been synced yet.")
+    movies = state["movies"] or []
+    series = state["series"] or []
+    thumbs = {}
+    payloads = state.get("payloads") or {}
+    for movie in movies:
+        if movie.get("_thumb"):
+            thumbs["movie-%s" % movie["id"]] = movie["_thumb"]
+    for show in series:
+        if show.get("_thumb"):
+            thumbs["show-%s" % show["id"]] = show["_thumb"]
+    index = {
+        "movies": {int(m["id"]): m for m in movies},
+        "series": {int(s["id"]): s for s in series},
+        "episode_files": {},
+        "torrents": (payloads.get("_torrents") or []),
+        "thumbs": thumbs,
+    }
     return index
 
 
-def _wrap(rows: List[Dict]) -> Dict:
-    return {"response": {"result": "success", "data": {"data": rows,
-            "recordsFiltered": len(rows), "recordsTotal": len(rows)}}}
+def sync_status(cfg: Config, store) -> Dict[str, Any]:
+    if source_of(cfg) != "live" or store is None:
+        return {"live": False, "label": "", "tip": "", "can_refresh": False, "synced_at": None}
+    state = store.library_state() or {}
+    synced = state.get("synced_at")
+    label = "Not synced yet" if not synced else "Synced %s" % model.format_ago(int(synced))
+    bits = []
+    if state.get("kind"):
+        bits.append("%s sync" % state["kind"])
+    if state.get("calls") is not None:
+        bits.append("%s calls" % state["calls"])
+    if state.get("duration") is not None:
+        bits.append("%.1fs" % float(state["duration"]))
+    if state.get("error"):
+        bits.append(state["error"])
+    bits.append("Light sync every %d min, full reconcile every %d h." % (
+        max(1, cfg.library_sync_seconds // 60), max(1, cfg.library_full_sync_seconds // 3600)))
+    refresh_at = int(state.get("refresh_at") or 0)
+    can = (time.time() - refresh_at) >= cfg.library_refresh_seconds and not _RUNNING
+    return {
+        "live": True, "label": label, "tip": " ".join(bits),
+        "can_refresh": can, "synced_at": synced, "error": state.get("error"),
+        "calls": state.get("calls"), "duration": state.get("duration"),
+    }
 
 
-def _fetch(cfg: Config, store=None) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+def due(cfg: Config, store, now: Optional[int] = None) -> bool:
+    stamp = int(now if now is not None else time.time())
+    state = store.library_state() or {}
+    if state.get("next_at") and stamp < int(state["next_at"]):
+        return False
+    if not state.get("synced_at"):
+        return True
+    return stamp - int(state["synced_at"]) >= cfg.library_sync_seconds
+
+
+def request_refresh(cfg: Config, store) -> Dict[str, Any]:
+    state = store.library_state() or {}
+    last = int(state.get("refresh_at") or 0)
+    wait = cfg.library_refresh_seconds - (time.time() - last)
+    if wait > 0:
+        raise LibraryError("Library", "Refresh is limited to once a minute. Try again in %d seconds." % int(wait + 0.5))
+    if _RUNNING:
+        raise LibraryError("Library", "A library sync is already running.")
+    store.save_library_state(refresh_at=int(time.time()))
+    threading.Thread(target=_refresh_job, args=(cfg, store), name="library-refresh", daemon=True).start()
+    return {"ok": True, "started": True}
+
+
+def _refresh_job(cfg: Config, store) -> None:
+    try:
+        sync(cfg, store, force=True)
+    except Exception:
+        log.exception("Manual library refresh failed")
+
+
+def sync(cfg: Config, store, full: Optional[bool] = None, force: bool = False) -> Dict[str, Any]:
+    """Fetch services sequentially and store the library. Returns call count and duration."""
+    global _RUNNING
+    if source_of(cfg) != "live":
+        return {"ok": True, "calls": 0, "duration": 0, "kind": "fixture"}
+    with _LOCK:
+        if _RUNNING:
+            return {"ok": False, "calls": 0, "duration": 0, "kind": "busy"}
+        _RUNNING = True
+    started = time.time()
+    servarr.begin_count()
+    state = store.library_state() or {}
+    if full is None:
+        full = (not state.get("full_at")
+                or int(time.time()) - int(state["full_at"]) >= cfg.library_full_sync_seconds)
+    kind = "full" if full else "light"
+    try:
+        payloads, movies, series = _sync(cfg, store, full)
+        duration = time.time() - started
+        calls = servarr.call_count()
+        now = int(time.time())
+        store.save_library_state(
+            payloads=payloads, movies=movies, series=series, synced_at=now,
+            full_at=now if full else state.get("full_at"), kind=kind, calls=calls,
+            duration=round(duration, 2), error=None, failures=0,
+            next_at=now + cfg.library_sync_seconds,
+        )
+        invalidate()
+        log.info("Library %s sync finished in %.1fs with %d calls", kind, duration, calls)
+        return {"ok": True, "calls": calls, "duration": duration, "kind": kind}
+    except ServiceError as exc:
+        duration = time.time() - started
+        calls = servarr.call_count()
+        failures = int(state.get("failures") or 0) + 1
+        backoff = min(cfg.library_sync_seconds, 60 * (2 ** min(failures, 4)))
+        store.save_library_state(
+            error=str(exc), failures=failures, calls=calls,
+            duration=round(duration, 2), next_at=int(time.time()) + backoff, kind=kind,
+        )
+        log.warning("Library %s sync failed after %d calls in %.1fs: %s",
+                    kind, calls, duration, exc)
+        raise LibraryError(exc.service, str(exc)) from None
+    finally:
+        with _LOCK:
+            _RUNNING = False
+
+
+def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], List[Dict]]:
     tautulli = Tautulli(cfg.tautulli_url, cfg.tautulli_api_key)
     sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key)
     radarr = Radarr(cfg.radarr_url, cfg.radarr_api_key)
+    mappings = cfg.library_path_map
+
+    movies = radarr.movies()
+    for movie in movies:
+        if movie.get("movieFile") and not movie.get("hasFile"):
+            movie["hasFile"] = True
+    series = sonarr.series()
 
     libraries = tautulli.libraries()
     movies_media = []  # type: List[Dict]
     shows_media = []  # type: List[Dict]
-    seasons_media = []  # type: List[Dict]
     for lib in libraries:
         kind = str(lib.get("section_type") or "")
         section = lib.get("section_id")
@@ -108,74 +229,41 @@ def _fetch(cfg: Config, store=None) -> Tuple[Dict[str, Any], Dict[str, Any]]:
             movies_media.extend(tautulli.library_media(section))
         elif kind == "show":
             shows_media.extend(tautulli.library_media(section))
-            try:
-                seasons_media.extend(tautulli.library_media(section, media_type="season"))
-            except ServiceError:
-                seasons_media = []
 
-    history = tautulli.history()
     users = tautulli.users()
-    movies = radarr.movies()
-    try:
-        movie_files = radarr.movie_files()
-    except ServiceError:
-        movie_files = []
-    files_by_movie = {}
-    for item in movie_files:
-        if item.get("movieId") is not None:
-            files_by_movie[int(item["movieId"])] = item
-    for movie in movies:
-        if not movie.get("movieFile") and movie.get("id") in files_by_movie:
-            movie["movieFile"] = files_by_movie[int(movie["id"])]
-        if movie.get("movieFile") and not movie.get("hasFile"):
-            movie["hasFile"] = True
-
-    series = sonarr.series()
-    episode_files = {}  # type: Dict[int, List[Dict]]
-    for show in series:
-        episode_files[int(show["id"])] = sonarr.episode_files(int(show["id"]))
-
-    movie_meta = {}
-    show_meta = {}
-    for row in movies_media:
-        key = str(row.get("rating_key") or "")
-        if key:
-            movie_meta[key] = tautulli.metadata(key)
-    for row in shows_media:
-        key = str(row.get("rating_key") or "")
-        if key:
-            show_meta[key] = tautulli.metadata(key)
+    known = None if full or not store.history_ids() else store.history_ids()
+    fresh = tautulli.history(known)
+    if full or known is None:
+        store.replace_history(fresh)
+    else:
+        store.add_history(fresh)
+    history = store.history_rows()
 
     movie_by_id = match._index_ids(movies, {"tmdb": "tmdbId", "imdb": "imdbId"})
     movie_by_path = match.movie_paths(movies)
     show_by_id = match._index_ids(series, {"tvdb": "tvdbId", "imdb": "imdbId", "tmdb": "tmdbId"})
     show_by_path = match.show_paths(series)
 
-    plex_for_movie = {}  # type: Dict[int, Dict]
+    plex_for_movie = {}
     for row in movies_media:
-        key = str(row.get("rating_key") or "")
-        meta = movie_meta.get(key) or {}
-        hit = match.match_movie(meta, movies, movie_by_id, movie_by_path)
+        hit, thumb = _match_row(store, tautulli, row, "movie", movies, movie_by_id,
+                                movie_by_path, mappings)
         if hit is None:
-            # Title is not used for the match itself; path and GUID are.
             continue
         plex_for_movie[int(hit["id"])] = row
-        hit["_plex_key"] = key
-        hit["_thumb"] = meta.get("thumb") or ""
+        hit["_plex_key"] = str(row.get("rating_key") or "")
+        hit["_thumb"] = thumb
 
-    plex_for_show = {}  # type: Dict[int, Dict]
+    plex_for_show = {}
     for row in shows_media:
-        key = str(row.get("rating_key") or "")
-        meta = show_meta.get(key) or {}
-        hit = match.match_show(meta, series, show_by_id, show_by_path)
+        hit, thumb = _match_row(store, tautulli, row, "show", series, show_by_id,
+                                show_by_path, mappings)
         if hit is None:
             continue
         plex_for_show[int(hit["id"])] = row
-        hit["_plex_key"] = key
-        hit["_thumb"] = meta.get("thumb") or ""
+        hit["_plex_key"] = str(row.get("rating_key") or "")
+        hit["_thumb"] = thumb
 
-    # Point history and media rows at the manager title so the existing
-    # title join still lines up when Plex and the manager disagree.
     movie_title = {}
     for movie in movies:
         plex = plex_for_movie.get(int(movie["id"]))
@@ -216,33 +304,31 @@ def _fetch(cfg: Config, store=None) -> Tuple[Dict[str, Any], Dict[str, Any]]:
 
     season_quality = {}
     for show in series:
-        by_season = {}  # type: Dict[int, Dict]
-        for episode in episode_files.get(int(show["id"])) or []:
-            number = int(episode.get("seasonNumber") or 0)
-            if number and number not in by_season:
-                by_season[number] = episode
-        for number, episode in by_season.items():
-            quality = ((episode.get("quality") or {}).get("quality")) or {}
-            media_info = episode.get("mediaInfo") or {}
-            res = model.resolution_label(quality.get("resolution") or media_info.get("resolution"))
+        show_media = plex_for_show.get(int(show["id"])) or {}
+        res = model.resolution_label(show_media.get("video_resolution"))
+        for season in show.get("seasons") or []:
+            number = int(season.get("seasonNumber") or 0)
+            if not number:
+                continue
             season_quality["season-%s-%s" % (show["id"], number)] = {
-                "quality": model.quality_label(quality, res),
-                "codec": str(media_info.get("videoCodec") or "").upper(),
+                "quality": ("WEB-DL %s" % res) if res else "",
+                "codec": str(show_media.get("video_codec") or "").upper(),
                 "resolution": res,
             }
 
-    torrents, torrent_rows = _torrent_flags(cfg, movies, series, episode_files)
+    torrents, torrent_rows = _torrent_flags(cfg, movies, series)
     quota = _quota(store, movies, series)
     payloads = {
         "radarr_movies.json": movies,
         "sonarr_series.json": series,
         "get_library_media_info_movies.json": _wrap(aligned_movies),
         "get_library_media_info_shows.json": _wrap(aligned_shows),
-        "get_library_media_info_seasons.json": _wrap(seasons_media),
+        "get_library_media_info_seasons.json": _wrap([]),
         "get_history.json": _wrap(aligned_history),
         "get_users_table.json": _wrap(users),
         "get_libraries.json": {"response": {"result": "success", "data": libraries}},
         "torrents.json": torrents,
+        "_torrents": torrent_rows,
         "preview_flags.json": {"kept": [], "no_poster": [], "season_quality": season_quality},
         "quota.json": quota,
         "reclaim_report.json": {
@@ -252,20 +338,71 @@ def _fetch(cfg: Config, store=None) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         "directories.json": {"ts": int(time.time()), "total": 0, "root_path": "",
                              "root": {"bytes": 0, "children": {}}},
     }
-    index = {
-        "movies": {int(m["id"]): m for m in movies},
-        "series": {int(s["id"]): s for s in series},
-        "episode_files": episode_files,
-        "torrents": torrent_rows,
-        "thumbs": {},
-    }
-    for movie in movies:
-        if movie.get("_thumb"):
-            index["thumbs"]["movie-%s" % movie["id"]] = movie["_thumb"]
-    for show in series:
-        if show.get("_thumb"):
-            index["thumbs"]["show-%s" % show["id"]] = show["_thumb"]
-    return payloads, index
+    return payloads, movies, series
+
+
+def _match_row(store, tautulli, row, kind, items, by_id, by_path, mappings):
+    key = str(row.get("rating_key") or "")
+    stamp = str(row.get("updated_at") or row.get("added_at") or "")
+    cached = store.plex_meta(key) if key else None
+    paths = _row_paths(row)
+    if cached and cached.get("meta"):
+        paths = paths or match.metadata_paths(cached["meta"])
+    path_hit = (match.match_movie_path(paths, by_path, mappings) if kind == "movie"
+                else match.match_show_path(paths, by_path, mappings))
+    meta = None
+    if cached and cached.get("stamp") == stamp and cached.get("meta"):
+        meta = cached["meta"]
+    elif key and (
+        path_hit is None
+        or (not (cached and cached.get("thumb")) and not row.get("thumb"))
+    ):
+        meta = tautulli.metadata(key)
+        store.save_plex_meta(key, stamp, meta.get("thumb") or row.get("thumb") or "", meta)
+        paths = paths or match.metadata_paths(meta)
+        path_hit = path_hit or (match.match_movie_path(paths, by_path, mappings) if kind == "movie"
+                                else match.match_show_path(paths, by_path, mappings))
+    elif key and (not cached or cached.get("stamp") != stamp):
+        # Path already matched. Keep the old metadata until a later full need,
+        # but refresh the stamp so an unchanged item is not fetched again.
+        if cached and cached.get("meta"):
+            store.save_plex_meta(key, stamp, cached.get("thumb") or row.get("thumb") or "",
+                                 cached["meta"])
+            meta = cached["meta"]
+        else:
+            store.save_plex_meta(key, stamp, row.get("thumb") or "", {"thumb": row.get("thumb") or ""})
+    guid_hit = None
+    if meta:
+        for guid_kind, ident in match.guids_from_metadata(meta).items():
+            guid_hit = by_id.get((guid_kind, ident))
+            if guid_hit is not None:
+                break
+    hit = path_hit
+    if path_hit is not None and guid_hit is not None and path_hit is not guid_hit:
+        hit = guid_hit
+    elif hit is None:
+        hit = guid_hit
+    thumb = ""
+    if meta:
+        thumb = meta.get("thumb") or ""
+    if not thumb and cached:
+        thumb = cached.get("thumb") or ""
+    if not thumb:
+        thumb = row.get("thumb") or ""
+    return hit, thumb
+
+
+def _row_paths(row: Dict) -> List[str]:
+    paths = []
+    if row.get("file"):
+        paths.append(str(row["file"]))
+    paths.extend(match.metadata_paths(row))
+    return paths
+
+
+def _wrap(rows: List[Dict]) -> Dict:
+    return {"response": {"result": "success", "data": {"data": rows,
+            "recordsFiltered": len(rows), "recordsTotal": len(rows)}}}
 
 
 def _quota(store, movies: List[Dict], series: List[Dict]) -> Dict:
@@ -298,8 +435,7 @@ def _torrent_client(cfg: Config) -> Optional[transmission.Client]:
     return transmission.Client(url, cfg.tr_username, cfg.tr_password)
 
 
-def _torrent_flags(cfg: Config, movies: List[Dict], series: List[Dict],
-                   episode_files: Dict[int, List[Dict]]) -> Tuple[List[str], List[Dict]]:
+def _torrent_flags(cfg: Config, movies: List[Dict], series: List[Dict]) -> Tuple[List[str], List[Dict]]:
     client = _torrent_client(cfg)
     if client is None:
         return [], []
@@ -309,17 +445,16 @@ def _torrent_flags(cfg: Config, movies: List[Dict], series: List[Dict],
         return [], []
     flags = []
     for movie in movies:
-        paths = _movie_paths(movie)
-        if _paths_hit(paths, rows):
+        if _paths_hit(_movie_paths(movie), rows):
             flags.append("movie-%s" % movie["id"])
     for show in series:
-        for episode in episode_files.get(int(show["id"])) or []:
-            number = int(episode.get("seasonNumber") or 0)
-            path = match.norm_path(episode.get("path") or "")
-            if number and path and _paths_hit([path], rows):
-                flag = "season-%s-%s" % (show["id"], number)
-                if flag not in flags:
-                    flags.append(flag)
+        folder = match.norm_path(show.get("path") or "")
+        if not folder or not _paths_hit([folder], rows):
+            continue
+        for season in show.get("seasons") or []:
+            number = int(season.get("seasonNumber") or 0)
+            if number:
+                flags.append("season-%s-%s" % (show["id"], number))
     return flags, rows
 
 
@@ -343,6 +478,38 @@ def _paths_hit(paths: List[str], torrents: List[Dict]) -> bool:
                 if path == other or path.startswith(other + os.sep) or other.startswith(path + os.sep):
                     return True
     return False
+
+
+def poster_bytes(cfg: Config, store, entry_id: str) -> Optional[Tuple[bytes, str]]:
+    """Return a cached poster, fetching Tautulli only on a cache miss."""
+    folder = os.path.join(cfg.data_dir, "posters")
+    os.makedirs(folder, exist_ok=True)
+    safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in entry_id)
+    body_path = os.path.join(folder, safe + ".img")
+    type_path = os.path.join(folder, safe + ".type")
+    if os.path.isfile(body_path):
+        with open(body_path, "rb") as fh:
+            body = fh.read()
+        content_type = "image/jpeg"
+        if os.path.isfile(type_path):
+            with open(type_path, encoding="utf-8") as fh:
+                content_type = fh.read().strip() or content_type
+        return body, content_type
+    try:
+        index = cached_index(cfg, store)
+    except LibraryError:
+        return None
+    thumb = (index.get("thumbs") or {}).get(entry_id)
+    if not thumb and entry_id.startswith("season-"):
+        thumb = (index.get("thumbs") or {}).get("show-" + entry_id.split("-")[1])
+    if not thumb:
+        return None
+    body, content_type = Tautulli(cfg.tautulli_url, cfg.tautulli_api_key).poster(thumb)
+    with open(body_path, "wb") as fh:
+        fh.write(body)
+    with open(type_path, "w", encoding="utf-8") as fh:
+        fh.write(content_type)
+    return body, content_type
 
 
 def keeps_path(cfg: Config) -> str:

@@ -89,6 +89,8 @@ def test_capture_records_split_and_skips_the_same_hour(live_env):
     assert len(store.library_hourly_since(0)) == 2
     assert any("/api/v3/movie" in call["url"] for call in fake.calls)
     assert any("/api/v3/series" in call["url"] for call in fake.calls)
+    assert not any("/api/v3/episodefile" in call["url"] for call in fake.calls)
+    assert not any("/api/v3/moviefile" in call["url"] for call in fake.calls)
     assert RADARR_KEY not in str(store.latest_library_hourly())
 
 
@@ -170,12 +172,17 @@ def test_estimate_is_not_written_as_a_snapshot(live_env):
     assert daily == 0
 
 
-def test_history_request_captures_when_stale(live_env):
-    cfg, store, mon, _fake = live_env
+def test_history_request_reads_stored_rows_only(live_env):
+    cfg, store, mon, fake = live_env
     assert store.latest_library_hourly() is None
     client = _client(cfg, store, mon)
+    before = len(fake.calls)
     body = client.get("/headroom/api/library/history?range=7d").get_json()
-    assert store.latest_library_hourly()["ts"] == NOW
+    assert store.latest_library_hourly() is None
+    assert body["points"] == []
+    assert len(fake.calls) == before
+    snapshots.capture(cfg, store, NOW)
+    body = client.get("/headroom/api/library/history?range=7d").get_json()
     assert body["points"]
     assert any(body["estimated"])
 
