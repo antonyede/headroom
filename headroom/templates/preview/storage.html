@@ -61,7 +61,7 @@
           <p>In your download folders but not part of any of your {{ L.torrents }} torrents. Usually data from torrents removed without their files.</p>
           <ol class="paths">
             {% for it in L['items'] %}
-            {{ path_row('~/' ~ it.path ~ ('/' if it.is_dir else ''), it.bytes|size, frees_note(it) or ('Changed ' ~ (it.mtime|ago))) }}
+            {{ path_row('~/' ~ it.path ~ ('/' if it.is_dir else ''), it.freeable|size, frees_note(it) or ('Changed ' ~ (it.mtime|ago))) }}
             {% endfor %}
           </ol>
           {% endif %}

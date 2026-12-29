@@ -440,3 +440,114 @@ def test_plex_view_newer_than_tautulli_protects_the_movie():
         assert entry["reclaim_bytes"] == 0
     finally:
         model.clear_runtime()
+
+
+def test_leftover_filter_is_built_once_per_scan(tmp_path, monkeypatch):
+    root = tmp_path / "home"
+    show = root / "files" / "TV" / "Ted Lasso"
+    show.mkdir(parents=True)
+    (show / "e1.mkv").write_bytes(b"show")
+    store = Store(tmp_path / "h.db")
+    store.save_library_state(movies=[], series=[{"id": 1, "title": "Ted Lasso", "path": str(show)}])
+    store.save_scan(str(root), 10, [("files", 10, 10)], 0.2, 10, {"leftovers": {"items": []}})
+    report = {
+        "root": str(root),
+        "leftovers": {"items": [
+            {"path": "files/TV/Ted Lasso", "bytes": 4},
+            {"path": "downloads/stray.mkv", "bytes": 4},
+        ]},
+    }
+    calls = {"n": 0}
+    real = library.library_guard
+
+    def wrapped(cfg, current):
+        calls["n"] += 1
+        return real(cfg, current)
+
+    library.reset_leftover_cache()
+    monkeypatch.setattr(library, "library_guard", wrapped)
+    first = library.clean_leftover_report(report, None, store)
+    second = library.clean_leftover_report(dict(report), None, store)
+    assert calls["n"] == 1
+    assert first["leftovers"]["items"] == second["leftovers"]["items"]
+    assert [item["path"] for item in second["leftovers"]["items"]] == ["downloads/stray.mkv"]
+
+
+def test_folder_hardlinked_except_a_subtitle_is_library_content(tmp_path):
+    library_dir = tmp_path / "TV" / "The Chosen"
+    library_dir.mkdir(parents=True)
+    video = library_dir / "episode.mkv"
+    video.write_bytes(b"v" * 1000)
+    downloads = tmp_path / "downloads" / "The.Chosen.S03E08"
+    downloads.mkdir(parents=True)
+    os.link(video, downloads / "episode.mkv")
+    (downloads / "episode.srt").write_bytes(b"s" * 20)
+    info = os.stat(video)
+    guard = {"paths": [str(library_dir)], "inodes": {(info.st_dev, info.st_ino)}}
+    kept = transmission.without_library(
+        [{"path": str(downloads), "is_dir": True, "bytes": 1020, "freeable": 20, "mtime": 1}],
+        guard)
+    assert kept == []
+    loose = tmp_path / "downloads" / "mixed"
+    loose.mkdir()
+    (loose / "keep.mkv").write_bytes(b"k" * 100)
+    kept = transmission.without_library(
+        [{"path": str(loose), "is_dir": True, "bytes": 100, "freeable": 100, "mtime": 1}],
+        guard)
+    assert [item["path"] for item in kept] == [str(loose)]
+
+
+def test_deleted_or_missing_plex_files_are_not_ranked(tmp_path):
+    import sqlite3
+    from headroom import localdb
+
+    present = tmp_path / "present.mkv"
+    present.write_bytes(b"film")
+    missing = tmp_path / "gone.mkv"
+    plex = tmp_path / "plex.db"
+    db = sqlite3.connect(plex)
+    db.executescript("""
+        CREATE TABLE metadata_items (
+            id INTEGER PRIMARY KEY, metadata_type INTEGER, parent_id INTEGER,
+            title TEXT, year INTEGER, added_at INTEGER, guid TEXT, deleted_at INTEGER
+        );
+        CREATE TABLE media_items (
+            id INTEGER PRIMARY KEY, metadata_item_id INTEGER, deleted_at INTEGER
+        );
+        CREATE TABLE media_parts (
+            id INTEGER PRIMARY KEY, media_item_id INTEGER, file TEXT, size INTEGER, deleted_at INTEGER
+        );
+        INSERT INTO metadata_items VALUES
+            (1, 1, NULL, 'Return of the Jedi', 1983, 1, '', 1702339200),
+            (2, 1, NULL, 'Still Here', 2001, 1, '', NULL),
+            (3, 1, NULL, 'Missing File', 2002, 1, '', NULL);
+        INSERT INTO media_items VALUES (11, 1, NULL), (12, 2, NULL), (13, 3, NULL);
+    """)
+    db.execute("INSERT INTO media_parts VALUES (1, 11, ?, 33320, NULL)", (str(present),))
+    db.execute("INSERT INTO media_parts VALUES (2, 12, ?, 4000, NULL)", (str(present),))
+    db.execute("INSERT INTO media_parts VALUES (3, 13, ?, 5000, NULL)", (str(missing),))
+    db.commit()
+    db.close()
+    items = localdb.read_plex_items(str(plex))
+    assert items["1"]["files"] == []
+    assert items["1"]["size"] == 0
+    assert items["2"]["files"] == [str(present)]
+    assert items["2"]["size"] == 4000
+    assert items["3"]["files"] == []
+    assert items["3"]["size"] == 0
+
+    payloads = _payloads()
+    payloads["plex_movies.json"] = [{
+        "id": "plex-198902", "rating_key": "198902", "title": "Return of the Jedi",
+        "year": 1983, "bytes": 33320, "added_at": 1, "files": [], "guids": [],
+    }]
+    model.use_runtime(payloads, model.NOW)
+    try:
+        ids = [entry["id"] for entry in model.build_library()["entries"]]
+        assert "plex-198902" not in ids
+        movies = next(child for child in model.build_tree()["children"] if child["key"] == "movies")
+        child_bytes = sum(int(child["bytes"]) for child in movies.get("children") or []
+                          if child.get("name") != "Other / unmatched")
+        assert child_bytes <= int(movies["bytes"])
+    finally:
+        model.clear_runtime()

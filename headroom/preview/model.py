@@ -26,7 +26,7 @@ INACTIVE_DAYS = 182
 ABANDON_DAYS = 90
 PLAN_CAP_GB = 2000
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-WATCH_VERSION = 9
+WATCH_VERSION = 10
 DEFAULT_TV_MIN = 45
 DEFAULT_FILM_MIN = 110
 H264_MIN_BYTES = 2 * GiB
@@ -793,6 +793,11 @@ def build_library() -> Dict:
     for movie in _load("radarr_movies.json"):
         if not movie.get("hasFile"):
             continue
+        movie_path = str((movie.get("movieFile") or {}).get("path") or movie.get("path") or "")
+        if movie_path and os.path.isabs(movie_path):
+            folder = os.path.dirname(movie_path)
+            if folder and os.path.isdir(folder) and not os.path.exists(movie_path):
+                continue
         key = _norm(movie["title"]) + "|" + str(movie.get("year") or "")
         plex_key = str(movie.get("_plex_key") or "")
         media = movie_media_by_key.get(plex_key) or movie_media.get(key) or {}
@@ -1123,6 +1128,9 @@ def build_library() -> Dict:
         watchers = _watchers(plays, inactive, "movie")
         added = parse_ts(movie.get("added_at")) or clock()
         size = int(movie.get("bytes") or 0)
+        files = [path for path in (movie.get("files") or []) if path]
+        if size <= 0 or ("files" in movie and not files):
+            continue
         never = last is None and not plex_watched and not watchers
         grace = _in_grace(added, last)
         status = "new" if grace else "ranked"

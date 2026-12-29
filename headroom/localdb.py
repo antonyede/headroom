@@ -406,6 +406,7 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
         section_col = _pick(cols, "library_section_id", "librarySectionID", "librarySectionId")
         index_col = _pick(cols, "index", "media_index", "mediaIndex")
         duration_col = _pick(cols, "duration")
+        deleted_col = _pick(cols, "deleted_at", "deletedAt")
         select = ["%s AS id" % _ident(id_col)]
         if type_col:
             select.append("%s AS metadata_type" % _ident(type_col))
@@ -425,6 +426,8 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
             select.append("%s AS item_index" % _ident(index_col))
         if duration_col:
             select.append("%s AS duration" % _ident(duration_col))
+        if deleted_col:
+            select.append("%s AS deleted_at" % _ident(deleted_col))
         items = {}
         for raw in conn.execute("SELECT %s FROM metadata_items" % ", ".join(select)):
             item = dict(raw)
@@ -440,6 +443,7 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
                 "library_section_id": item.get("library_section_id"),
                 "index": item.get("item_index"),
                 "duration": item.get("duration"),
+                "deleted_at": item.get("deleted_at"),
                 "files": [],
                 "size": 0,
                 "guids": [],
@@ -466,19 +470,28 @@ def _attach_files(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
     part_media = _pick(part_cols, "media_item_id", "mediaItemId")
     file_col = _pick(part_cols, "file")
     size_col = _pick(part_cols, "size")
+    media_deleted = _pick(media_cols, "deleted_at", "deletedAt")
+    part_deleted = _pick(part_cols, "deleted_at", "deletedAt")
     if not (media_id and meta_id and part_media and file_col):
         return
     size_sql = (", p.%s AS size" % _ident(size_col)) if size_col else ", 0 AS size"
+    media_deleted_sql = (", m.%s AS media_deleted" % _ident(media_deleted)) if media_deleted else ", NULL AS media_deleted"
+    part_deleted_sql = (", p.%s AS part_deleted" % _ident(part_deleted)) if part_deleted else ", NULL AS part_deleted"
     sql = (
-        "SELECT m.%s AS rating_key, p.%s AS file%s "
+        "SELECT m.%s AS rating_key, p.%s AS file%s%s%s "
         "FROM media_items m JOIN media_parts p ON p.%s = m.%s"
-        % (_ident(meta_id), _ident(file_col), size_sql, _ident(part_media), _ident(media_id))
+        % (_ident(meta_id), _ident(file_col), size_sql, media_deleted_sql, part_deleted_sql,
+           _ident(part_media), _ident(media_id))
     )
     for raw in conn.execute(sql):
         item = items.get(str(raw["rating_key"]))
-        if not item:
+        if not item or _plex_deleted(item.get("deleted_at")) or _plex_deleted(raw["media_deleted"]):
+            continue
+        if _plex_deleted(raw["part_deleted"]):
             continue
         path = str(raw["file"] or "")
+        if path and not _plex_file_present(path):
+            continue
         # The same file can be attached through more than one media row.
         # Count that path once so a season is not larger than its files.
         if path and path in item["files"]:
@@ -489,6 +502,26 @@ def _attach_files(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
             item["size"] += int(raw["size"] or 0)
         except (TypeError, ValueError):
             pass
+
+
+def _plex_deleted(value: Any) -> bool:
+    if value in (None, "", 0, "0"):
+        return False
+    return True
+
+
+def _plex_file_present(path: str) -> bool:
+    """False when the folder is here and the file is gone.
+
+    A path whose folder is not on this machine may be a mapped library path,
+    so that file is kept.
+    """
+    if not path or not os.path.isabs(path):
+        return True
+    folder = os.path.dirname(path)
+    if folder and os.path.isdir(folder) and not os.path.exists(path):
+        return False
+    return True
 
 
 def _remember_guid(item: Dict[str, Any], value: Any) -> None:
