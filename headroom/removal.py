@@ -304,12 +304,15 @@ _FIXTURE_REMOVED = set()  # type: set
 
 
 def _partial_index(cfg: Config, store=None) -> Dict[str, Dict]:
-    model_look = model.build_look()
     if library.source_of(cfg) == "live" and store is not None:
         payloads = (store.library_state() or {}).get("payloads") or {}
         stored = payloads.get("look.json") or {}
         items = list(stored.get("incomplete") or [])
+        if not items:
+            view = (store.library_meta() or {}).get("view") or {}
+            items = list(((view.get("look") or {}).get("incomplete") or {}).get("items") or [])
     else:
+        model_look = model.build_look()
         items = list((model_look.get("incomplete") or {}).get("items") or [])
     return {str(item.get("id")): item for item in items if item.get("id")}
 

@@ -200,6 +200,9 @@ def _key_users():
 def _context(active):
     mode, error = _prepare()
     state = _state()
+    # Sample-data screens are fixture-only. Live pages keep serving the saved view.
+    if mode == "live" and not error:
+        state = "ready"
     if error and state == "ready":
         state = "error"
     if state in ("loading", "error") and error:
@@ -243,8 +246,13 @@ def _context(active):
     if data.get("chart"):
         data["tree"] = model.chart_slice(data["chart"], 2)
     elif data.get("entries"):
-        data["chart"] = model.build_tree(data["entries"])
-        data["tree"] = model.chart_slice(data["chart"], 2)
+        if mode == "live" and model._RUNTIME.get("payloads") is None:
+            data["tree"] = data.get("tree") or {
+                "name": "Used", "bytes": 0, "total": 0, "free": 0, "children": [],
+            }
+        else:
+            data["chart"] = model.build_tree(data["entries"])
+            data["tree"] = model.chart_slice(data["chart"], 2)
     links = model.link_settings(_cfg())
     model.apply_key_users(data["entries"], _key_users())
     entries, oversized = model.decorate(
@@ -302,7 +310,7 @@ def api_reclaim_entries():
 @bp.route("/settings", methods=["GET", "POST"])
 def settings():
     context = _context("settings")
-    users = model.known_users()
+    users = library.settings_users(_cfg(), _store())
     chosen = set(_key_users())
     if request.method == "POST":
         if not _check_csrf():
