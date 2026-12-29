@@ -594,6 +594,27 @@ def test_static_assets_are_cached(env):
     assert "max-age=86400" in css.headers.get("Cache-Control", "")
 
 
+def test_theme_defaults_to_system_and_phone_uses_one_more_menu(env):
+    if not _templates_ready():
+        pytest.skip("preview templates are not in the tree yet")
+    client = _client(env)
+    body = client.get("/headroom/").data.decode("utf-8")
+    assert 'data-theme-choice="system"' in body
+    assert 'data-theme-choice="light"' in body
+    assert 'data-theme-choice="dark"' in body
+    assert "data-theme-toggle" not in body
+    assert "phone-tools" not in body
+    assert 'class="phone-more"' in body
+    assert "Settings" in body
+    assert 'savedTheme === "light" || savedTheme === "dark"' in body
+    assert 'removeAttribute("data-theme")' in body
+    css = client.get("/headroom/static/preview/preview.css").data.decode("utf-8")
+    assert ':root:not([data-theme="light"])' in css
+    js = client.get("/headroom/static/preview/preview.js").data.decode("utf-8")
+    assert 'return "system"' in js
+    assert "prefers-color-scheme: dark" in js
+
+
 def test_codec_family_normalizes_common_names():
     assert model.codec_family("x264") == "H.264"
     assert model.codec_family("AVC") == "H.264"

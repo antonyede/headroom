@@ -1,4 +1,4 @@
-{% from "preview/_macros.html" import icon, preview_menu, nav_controls %}
+{% from "preview/_macros.html" import icon, preview_menu, nav_controls, phone_more %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -14,6 +14,7 @@
     try {
       var savedTheme = localStorage.getItem("headroom.theme");
       if (savedTheme === "light" || savedTheme === "dark") document.documentElement.setAttribute("data-theme", savedTheme);
+      else document.documentElement.removeAttribute("data-theme");
     } catch (err) {}
   </script>
 </head>
@@ -47,7 +48,7 @@
       </div>
     </nav>
 
-    <div class="phone-tools">{{ nav_controls(sync, fixture_mode, active) }}</div>
+    {{ phone_more(sync, active) }}
 
     <main id="main" class="main" tabindex="-1">
       {% block content %}{% endblock %}

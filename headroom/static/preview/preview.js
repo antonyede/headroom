@@ -1985,20 +1985,52 @@
     });
   }
 
-  function currentTheme() {
-    var forced = document.documentElement.getAttribute("data-theme");
-    if (forced === "light" || forced === "dark") return forced;
+  function themeChoice() {
+    try {
+      var saved = localStorage.getItem("headroom.theme");
+      if (saved === "light" || saved === "dark" || saved === "system") return saved;
+    } catch (err) {}
+    return "system";
+  }
+
+  function resolvedTheme(choice) {
+    if (choice === "light" || choice === "dark") return choice;
     return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   }
 
+  function applyTheme(choice) {
+    if (choice === "light" || choice === "dark") document.documentElement.setAttribute("data-theme", choice);
+    else document.documentElement.removeAttribute("data-theme");
+    var resolved = resolvedTheme(choice);
+    var meta = document.querySelector('meta[name="theme-color"]:not([media])');
+    if (!meta) {
+      meta = document.createElement("meta");
+      meta.setAttribute("name", "theme-color");
+      document.head.appendChild(meta);
+    }
+    meta.setAttribute("content", resolved === "dark" ? "#000000" : "#f2f2f7");
+    $$("[data-theme-choice]").forEach(function (button) {
+      button.setAttribute("aria-checked", button.getAttribute("data-theme-choice") === choice ? "true" : "false");
+    });
+  }
+
   function initTheme() {
-    $$("[data-theme-toggle]").forEach(function (button) {
+    applyTheme(themeChoice());
+    $$("[data-theme-choice]").forEach(function (button) {
       button.addEventListener("click", function () {
-        var next = currentTheme() === "dark" ? "light" : "dark";
-        document.documentElement.setAttribute("data-theme", next);
+        var next = button.getAttribute("data-theme-choice");
         try { localStorage.setItem("headroom.theme", next); } catch (err) {}
+        applyTheme(next);
       });
     });
+    if (window.matchMedia) {
+      var media = window.matchMedia("(prefers-color-scheme: dark)");
+      var onChange = function () {
+        if (themeChoice() === "system") applyTheme("system");
+      };
+      if (media.addEventListener) media.addEventListener("change", onChange);
+      else if (media.addListener) media.addListener(onChange);
+    }
   }
 
   function initRefresh() {
