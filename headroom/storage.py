@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS dir_scan (
     ts       INTEGER NOT NULL,
     root     TEXT NOT NULL,
     total    INTEGER NOT NULL,
-    duration REAL NOT NULL
+    duration REAL NOT NULL,
+    version  TEXT
 );
 -- Every directory from the latest scan. path is relative to the scan root
 -- ("" is the root itself); nchild counts the sub-directories recorded for it.
@@ -51,7 +52,10 @@ CREATE TABLE IF NOT EXISTS library_hourly (
     total  INTEGER NOT NULL,
     movies INTEGER NOT NULL,
     tv     INTEGER NOT NULL,
-    other  INTEGER NOT NULL
+    other  INTEGER NOT NULL,
+    music  INTEGER NOT NULL DEFAULT 0,
+    downloads INTEGER NOT NULL DEFAULT 0,
+    junk   INTEGER NOT NULL DEFAULT 0
 );
 
 -- Assembled library payloads the pages read. Sync writes this; requests do not
@@ -83,7 +87,19 @@ CREATE TABLE IF NOT EXISTS library_state (
     history_complete INTEGER,
     history_max_id INTEGER,
     history_source TEXT,
-    plex_source TEXT
+    plex_source TEXT,
+    view TEXT,
+    has_payloads INTEGER NOT NULL DEFAULT 0
+);
+
+-- Large library JSON lives apart from the page-state row so a cold page
+-- read does not walk the payload, movie and series blobs.
+CREATE TABLE IF NOT EXISTS library_blobs (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    payloads TEXT,
+    movies TEXT,
+    series TEXT,
+    poster_index TEXT
 );
 
 CREATE TABLE IF NOT EXISTS plex_meta (
@@ -103,6 +119,15 @@ CREATE TABLE IF NOT EXISTS item_history (
     fetched_at INTEGER NOT NULL,
     json       TEXT NOT NULL
 );
+-- Watcher summaries and play rows, keyed by library item id.
+CREATE TABLE IF NOT EXISTS item_watch (
+    item_id TEXT PRIMARY KEY,
+    json    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS replace_jobs (
+    item_id TEXT PRIMARY KEY,
+    json    TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS plex_history_ts ON plex_history(ts);
 
 -- One row per UTC day after hourly rows pass 30 days. The values are the
@@ -114,7 +139,10 @@ CREATE TABLE IF NOT EXISTS library_daily (
     total  INTEGER NOT NULL,
     movies INTEGER NOT NULL,
     tv     INTEGER NOT NULL,
-    other  INTEGER NOT NULL
+    other  INTEGER NOT NULL,
+    music  INTEGER NOT NULL DEFAULT 0,
+    downloads INTEGER NOT NULL DEFAULT 0,
+    junk   INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -131,6 +159,9 @@ class Store:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+        self._state_cache = None
+        self._meta_cache = None
+        self._blob_cache = None
         with self._connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
             legacy = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
@@ -143,6 +174,13 @@ class Store:
                 # 1.1 scans have no freeable figures: rescan soon after upgrading.
                 db.execute("ALTER TABLE dir_tree ADD COLUMN freeable INTEGER")
                 db.execute("DELETE FROM dir_scan")
+            scan_cols = [r[1] for r in db.execute("PRAGMA table_info(dir_scan)")]
+            if scan_cols and "version" not in scan_cols:
+                # A deploy changes leftover filtering. Drop the cached scan and report.
+                db.execute("ALTER TABLE dir_scan ADD COLUMN version TEXT")
+                db.execute("DELETE FROM dir_scan")
+                db.execute("DELETE FROM reclaim")
+                db.execute("DELETE FROM dir_tree")
             state_cols = [r[1] for r in db.execute("PRAGMA table_info(library_state)")]
             for name, decl in (
                 ("hourly_at", "INTEGER"), ("library_at", "INTEGER"), ("daily_day", "TEXT"),
@@ -152,9 +190,17 @@ class Store:
                 ("history_cursor", "INTEGER"), ("history_complete", "INTEGER"),
                 ("history_max_id", "INTEGER"), ("history_source", "TEXT"),
                 ("plex_source", "TEXT"),
+                ("view", "TEXT"),
+                ("has_payloads", "INTEGER NOT NULL DEFAULT 0"),
             ):
                 if name not in state_cols:
                     db.execute("ALTER TABLE library_state ADD COLUMN %s %s" % (name, decl))
+            for table in ("library_hourly", "library_daily"):
+                cols = [r[1] for r in db.execute("PRAGMA table_info(%s)" % table)]
+                for name in ("music", "downloads", "junk"):
+                    if name not in cols:
+                        db.execute("ALTER TABLE %s ADD COLUMN %s INTEGER NOT NULL DEFAULT 0" % (table, name))
+            self._migrate_library_blobs(db)
 
     @contextmanager
     def _connect(self):
@@ -223,18 +269,21 @@ class Store:
     # -- library snapshots --------------------------------------------------
 
     def add_library_hourly(self, ts: int, used: int, total: int,
-                           movies: int, tv: int, other: int) -> None:
+                           movies: int, tv: int, other: int, music: int = 0,
+                           downloads: int = 0, junk: int = 0) -> None:
         with self._lock, self._connect() as db:
             db.execute(
                 "INSERT OR REPLACE INTO library_hourly "
-                "(ts, used, total, movies, tv, other) VALUES (?, ?, ?, ?, ?, ?)",
-                (int(ts), int(used), int(total), int(movies), int(tv), int(other)),
+                "(ts, used, total, movies, tv, other, music, downloads, junk) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (int(ts), int(used), int(total), int(movies), int(tv), int(other),
+                 int(music), int(downloads), int(junk)),
             )
 
     def latest_library_hourly(self) -> Optional[Dict]:
         with self._connect() as db:
             row = db.execute(
-                "SELECT ts, used, total, movies, tv, other FROM library_hourly "
+                "SELECT ts, used, total, movies, tv, other, music, downloads, junk FROM library_hourly "
                 "ORDER BY ts DESC LIMIT 1"
             ).fetchone()
         return _library_row(row) if row else None
@@ -242,25 +291,52 @@ class Store:
     def library_hourly_since(self, since: int) -> List[Dict]:
         with self._connect() as db:
             rows = db.execute(
-                "SELECT ts, used, total, movies, tv, other FROM library_hourly "
+                "SELECT ts, used, total, movies, tv, other, music, downloads, junk FROM library_hourly "
                 "WHERE ts >= ? ORDER BY ts",
                 (int(since),),
             ).fetchall()
         return [_library_row(row) for row in rows]
 
+    def library_hourly_all(self) -> List[Dict]:
+        return self.library_hourly_since(0)
+
     def library_daily_since(self, since: int) -> List[Dict]:
         with self._connect() as db:
             rows = db.execute(
-                "SELECT ts, used, total, movies, tv, other, day FROM library_daily "
+                "SELECT ts, used, total, movies, tv, other, day, music, downloads, junk FROM library_daily "
                 "WHERE day >= ? ORDER BY day",
                 (int(since),),
             ).fetchall()
         out = []
         for row in rows:
-            item = _library_row(row)
+            item = _library_row(row[:6] + (row[7], row[8], row[9]))
             item["day"] = row[6]
             out.append(item)
         return out
+
+    def library_daily_all(self) -> List[Dict]:
+        return self.library_daily_since(0)
+
+    def replace_library_split(self, table: str, key: int, split: Dict) -> None:
+        if table not in ("library_hourly", "library_daily"):
+            raise ValueError(table)
+        column = "ts" if table == "library_hourly" else "day"
+        with self._lock, self._connect() as db:
+            db.execute(
+                "UPDATE %s SET movies = ?, tv = ?, music = ?, other = ?, downloads = ?, junk = ? "
+                "WHERE %s = ?" % (table, column),
+                (int(split["movies"]), int(split["tv"]), int(split["music"]), int(split["other"]),
+                 int(split["downloads"]), int(split["junk"]), int(key)),
+            )
+
+    def schema_version(self) -> int:
+        with self._connect() as db:
+            row = db.execute("PRAGMA user_version").fetchone()
+        return int(row[0] if row else 0)
+
+    def set_schema_version(self, version: int) -> None:
+        with self._lock, self._connect() as db:
+            db.execute("PRAGMA user_version = %d" % int(version))
 
     def first_library_ts(self) -> Optional[int]:
         with self._connect() as db:
@@ -285,7 +361,7 @@ class Store:
         end = start + 86400
         with self._lock, self._connect() as db:
             row = db.execute(
-                "SELECT ts, used, total, movies, tv, other FROM library_hourly "
+                "SELECT ts, used, total, movies, tv, other, music, downloads, junk FROM library_hourly "
                 "WHERE ts >= ? AND ts < ? ORDER BY ts DESC LIMIT 1",
                 (start, end),
             ).fetchone()
@@ -293,8 +369,12 @@ class Store:
                 return None
             db.execute(
                 "INSERT OR REPLACE INTO library_daily "
-                "(day, ts, used, total, movies, tv, other) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (start, row[0], row[1], row[2], row[3], row[4], row[5]),
+                "(day, ts, used, total, movies, tv, other, music, downloads, junk) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (start, row[0], row[1], row[2], row[3], row[4], row[5],
+                 row[6] if len(row) > 6 else 0,
+                 row[7] if len(row) > 7 else 0,
+                 row[8] if len(row) > 8 else 0),
             )
             db.execute("DELETE FROM library_hourly WHERE ts >= ? AND ts < ?", (start, end))
         item = _library_row(row)
@@ -303,35 +383,132 @@ class Store:
 
     # -- library sync cache -------------------------------------------------
 
-    def library_state(self) -> Optional[Dict]:
+    def _migrate_library_blobs(self, db) -> None:
+        """Move payload blobs off the page-state row. Safe to run on every open."""
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS library_blobs ("
+            "id INTEGER PRIMARY KEY CHECK (id = 1), payloads TEXT, movies TEXT, "
+            "series TEXT, poster_index TEXT)"
+        )
+        cols = [r[1] for r in db.execute("PRAGMA table_info(library_state)")]
+        if "has_payloads" not in cols:
+            db.execute("ALTER TABLE library_state ADD COLUMN has_payloads INTEGER NOT NULL DEFAULT 0")
+        row = db.execute(
+            "SELECT payloads, movies, series FROM library_state WHERE id = 1"
+        ).fetchone()
+        if row and any(row):
+            existing = db.execute("SELECT id FROM library_blobs WHERE id = 1").fetchone()
+            if not existing:
+                db.execute(
+                    "INSERT INTO library_blobs (id, payloads, movies, series) VALUES (1, ?, ?, ?)",
+                    (row[0], row[1], row[2]),
+                )
+            db.execute(
+                "UPDATE library_state SET payloads = NULL, movies = NULL, series = NULL, "
+                "has_payloads = ? WHERE id = 1",
+                (1 if row[0] else 0,),
+            )
+            return
+        flag = db.execute("SELECT has_payloads FROM library_state WHERE id = 1").fetchone()
+        if flag and not flag[0]:
+            blob = db.execute(
+                "SELECT 1 FROM library_blobs WHERE id = 1 AND payloads IS NOT NULL"
+            ).fetchone()
+            if blob:
+                db.execute("UPDATE library_state SET has_payloads = 1 WHERE id = 1")
+
+    def _clear_library_cache(self) -> None:
+        self._state_cache = None
+        self._meta_cache = None
+        self._blob_cache = None
+
+    def _read_blobs(self) -> Dict:
+        if self._blob_cache is not None:
+            return self._blob_cache
         with self._connect() as db:
             row = db.execute(
-                "SELECT payloads, movies, series, synced_at, full_at, kind, calls, "
+                "SELECT payloads, movies, series, poster_index FROM library_blobs WHERE id = 1"
+            ).fetchone()
+        blobs = {
+            "payloads": json.loads(row[0]) if row and row[0] else None,
+            "movies": json.loads(row[1]) if row and row[1] else None,
+            "series": json.loads(row[2]) if row and row[2] else None,
+            "poster_index": json.loads(row[3]) if row and row[3] else None,
+        }
+        self._blob_cache = blobs
+        return blobs
+
+    def poster_index(self) -> Optional[Dict]:
+        blobs = self._blob_cache
+        if blobs is not None:
+            return blobs.get("poster_index")
+        with self._connect() as db:
+            row = db.execute("SELECT poster_index FROM library_blobs WHERE id = 1").fetchone()
+        if not row or not row[0]:
+            return None
+        return json.loads(row[0])
+
+    def library_state(self) -> Optional[Dict]:
+        if self._state_cache is not None:
+            return self._state_cache
+        meta = self.library_meta()
+        if meta is None:
+            blobs = self._read_blobs()
+            if not any(blobs.get(key) is not None for key in ("payloads", "movies", "series")):
+                return None
+            meta = self._empty_library_state()
+        blobs = self._read_blobs()
+        state = dict(meta)
+        state["payloads"] = blobs.get("payloads")
+        state["movies"] = blobs.get("movies")
+        state["series"] = blobs.get("series")
+        state["poster_index"] = blobs.get("poster_index")
+        state["has_payloads"] = state.get("payloads") is not None or bool(state.get("has_payloads"))
+        self._state_cache = state
+        return state
+
+    def library_meta(self) -> Optional[Dict]:
+        """Library state without the payloads, movies and series blobs."""
+        if self._meta_cache is not None:
+            return self._meta_cache
+        if self._state_cache is not None:
+            state = dict(self._state_cache)
+            state["has_payloads"] = state.get("payloads") is not None or bool(state.get("has_payloads"))
+            state["payloads"] = None
+            state["movies"] = None
+            state["series"] = None
+            self._meta_cache = state
+            return state
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT has_payloads, synced_at, full_at, kind, calls, "
                 "duration, error, failures, next_at, refresh_at, hourly_at, library_at, "
                 "daily_day, movie_count, movie_bytes, series_count, series_bytes, "
                 "history_latest, dirty, history_cursor, history_complete, "
-                "history_max_id, history_source, plex_source "
+                "history_max_id, history_source, plex_source, view "
                 "FROM library_state WHERE id = 1"
             ).fetchone()
         if not row:
             return None
-        return {
-            "payloads": json.loads(row[0]) if row[0] else None,
-            "movies": json.loads(row[1]) if row[1] else None,
-            "series": json.loads(row[2]) if row[2] else None,
-            "synced_at": row[3], "full_at": row[4], "kind": row[5],
-            "calls": row[6], "duration": row[7], "error": row[8],
-            "failures": row[9] or 0, "next_at": row[10], "refresh_at": row[11],
-            "hourly_at": row[12], "library_at": row[13], "daily_day": row[14],
-            "movie_count": row[15], "movie_bytes": row[16],
-            "series_count": row[17], "series_bytes": row[18],
-            "history_latest": row[19], "dirty": row[20],
-            "history_cursor": row[21], "history_complete": row[22],
-            "history_max_id": row[23], "history_source": row[24], "plex_source": row[25],
+        state = {
+            "payloads": None, "movies": None, "series": None,
+            "has_payloads": bool(row[0]),
+            "synced_at": row[1], "full_at": row[2], "kind": row[3],
+            "calls": row[4], "duration": row[5], "error": row[6],
+            "failures": row[7] or 0, "next_at": row[8], "refresh_at": row[9],
+            "hourly_at": row[10], "library_at": row[11], "daily_day": row[12],
+            "movie_count": row[13], "movie_bytes": row[14],
+            "series_count": row[15], "series_bytes": row[16],
+            "history_latest": row[17], "dirty": row[18],
+            "history_cursor": row[19], "history_complete": row[20],
+            "history_max_id": row[21], "history_source": row[22], "plex_source": row[23],
+            "view": json.loads(row[24]) if row[24] else None,
         }
+        self._meta_cache = state
+        return state
 
-    def save_library_state(self, **fields) -> None:
-        current = self.library_state() or {
+    def _empty_library_state(self) -> Dict:
+        return {
             "payloads": None, "movies": None, "series": None, "synced_at": None,
             "full_at": None, "kind": None, "calls": None, "duration": None,
             "error": None, "failures": 0, "next_at": None, "refresh_at": None,
@@ -340,8 +517,19 @@ class Store:
             "series_bytes": None, "history_latest": None, "dirty": None,
             "history_cursor": 0, "history_complete": 0,
             "history_max_id": 0, "history_source": None, "plex_source": None,
+            "view": None, "has_payloads": 0, "poster_index": None,
         }
+
+    def save_library_state(self, **fields) -> None:
+        blob_updates = {}
+        for key in ("payloads", "movies", "series", "poster_index"):
+            if key in fields:
+                blob_updates[key] = fields.pop(key)
+        self._clear_library_cache()
+        current = self.library_meta() or self._empty_library_state()
         current.update(fields)
+        if "payloads" in blob_updates:
+            current["has_payloads"] = 1 if blob_updates["payloads"] is not None else 0
         with self._lock, self._connect() as db:
             db.execute(
                 "INSERT OR REPLACE INTO library_state "
@@ -349,12 +537,9 @@ class Store:
                 "duration, error, failures, next_at, refresh_at, hourly_at, library_at, "
                 "daily_day, movie_count, movie_bytes, series_count, series_bytes, "
                 "history_latest, dirty, history_cursor, history_complete, "
-                "history_max_id, history_source, plex_source) "
-                "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "history_max_id, history_source, plex_source, view, has_payloads) "
+                "VALUES (1, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    json.dumps(current["payloads"]) if current["payloads"] is not None else None,
-                    json.dumps(current["movies"]) if current["movies"] is not None else None,
-                    json.dumps(current["series"]) if current["series"] is not None else None,
                     current["synced_at"], current["full_at"], current["kind"],
                     current["calls"], current["duration"], current["error"],
                     int(current["failures"] or 0), current["next_at"], current["refresh_at"],
@@ -366,8 +551,28 @@ class Store:
                     int(current.get("history_complete") or 0),
                     int(current.get("history_max_id") or 0),
                     current.get("history_source"), current.get("plex_source"),
+                    json.dumps(current["view"]) if current.get("view") is not None else None,
+                    int(current.get("has_payloads") or 0),
                 ),
             )
+            if blob_updates:
+                row = db.execute(
+                    "SELECT payloads, movies, series, poster_index FROM library_blobs WHERE id = 1"
+                ).fetchone()
+                stored = {
+                    "payloads": row[0] if row else None,
+                    "movies": row[1] if row else None,
+                    "series": row[2] if row else None,
+                    "poster_index": row[3] if row else None,
+                }
+                for key, value in blob_updates.items():
+                    stored[key] = json.dumps(value) if value is not None else None
+                db.execute(
+                    "INSERT OR REPLACE INTO library_blobs "
+                    "(id, payloads, movies, series, poster_index) VALUES (1, ?, ?, ?, ?)",
+                    (stored["payloads"], stored["movies"], stored["series"], stored["poster_index"]),
+                )
+        self._clear_library_cache()
 
     def plex_meta(self, rating_key: str) -> Optional[Dict]:
         with self._connect() as db:
@@ -392,6 +597,42 @@ class Store:
             rows = db.execute("SELECT row_id FROM plex_history").fetchall()
         return {row[0] for row in rows}
 
+    def history_needs_guid(self) -> bool:
+        with self._connect() as db:
+            rows = db.execute("SELECT json FROM plex_history LIMIT 40").fetchall()
+        for raw in rows:
+            item = json.loads(raw[0])
+            if "guid" not in item and "grandparent_guid" not in item:
+                return True
+        return False
+
+    def history_needs_progress(self) -> bool:
+        with self._connect() as db:
+            rows = db.execute("SELECT json FROM plex_history").fetchall()
+        for raw in rows:
+            item = json.loads(raw[0])
+            percent = item.get("percent_complete")
+            if percent not in (None, ""):
+                continue
+            if item.get("view_offset") in (None, "") or item.get("duration") in (None, ""):
+                return True
+        return False
+
+    def history_latest_key(self) -> str:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT json FROM plex_history ORDER BY ts DESC LIMIT 1"
+            ).fetchone()
+        if not row:
+            return ""
+        item = json.loads(row[0])
+        if item.get("id") not in (None, ""):
+            return "id:%s" % item["id"]
+        if item.get("row_id") not in (None, ""):
+            return "row:%s" % item["row_id"]
+        return "d:%s:%s:%s" % (item.get("date") or 0, item.get("rating_key") or "",
+                               item.get("user") or item.get("friendly_name") or "")
+
     def history_rows(self) -> List[Dict]:
         with self._connect() as db:
             rows = db.execute("SELECT json FROM plex_history ORDER BY ts DESC").fetchall()
@@ -403,6 +644,41 @@ class Store:
             db.executemany(
                 "INSERT OR REPLACE INTO plex_history (row_id, ts, json) VALUES (?, ?, ?)",
                 ((_history_id(row), int(row.get("date") or 0), json.dumps(row)) for row in rows),
+            )
+
+    def replace_jobs(self) -> Dict[str, Dict]:
+        with self._connect() as db:
+            rows = db.execute("SELECT item_id, json FROM replace_jobs").fetchall()
+        return {row[0]: json.loads(row[1]) for row in rows}
+
+    def save_replace_job(self, item_id: str, job: Dict) -> None:
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO replace_jobs (item_id, json) VALUES (?, ?)",
+                (str(item_id), json.dumps(job)),
+            )
+
+    def item_watch(self, item_id: str) -> Optional[List]:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT json FROM item_watch WHERE item_id = ?",
+                (str(item_id),),
+            ).fetchone()
+        if not row:
+            return None
+        return json.loads(row[0])
+
+    def item_watch_ready(self) -> bool:
+        with self._connect() as db:
+            row = db.execute("SELECT 1 FROM item_watch LIMIT 1").fetchone()
+        return bool(row)
+
+    def replace_item_watch(self, rows: Dict[str, List]) -> None:
+        with self._lock, self._connect() as db:
+            db.execute("DELETE FROM item_watch")
+            db.executemany(
+                "INSERT INTO item_watch (item_id, json) VALUES (?, ?)",
+                ((str(item_id), json.dumps(watchers)) for item_id, watchers in (rows or {}).items()),
             )
 
     def item_history(self, rating_key: str) -> Optional[Dict]:
@@ -460,19 +736,27 @@ class Store:
             if report is not None:
                 db.execute("INSERT INTO reclaim (id, json) VALUES (1, ?)",
                            (json.dumps(report),))
+            from . import __version__
             db.execute(
-                "INSERT OR REPLACE INTO dir_scan (id, ts, root, total, duration) "
-                "VALUES (1, ?, ?, ?, ?)",
-                (int(time.time()), root, total, duration),
+                "INSERT OR REPLACE INTO dir_scan (id, ts, root, total, duration, version) "
+                "VALUES (1, ?, ?, ?, ?, ?)",
+                (int(time.time()), root, total, duration, __version__),
             )
 
     def scan_info(self) -> Optional[Dict]:
         with self._connect() as db:
-            head = db.execute("SELECT ts, root, total, duration FROM dir_scan").fetchone()
+            head = db.execute("SELECT ts, root, total, duration, version FROM dir_scan").fetchone()
         if not head:
             return None
         return {"ts": head[0], "root": head[1], "total": head[2],
-                "duration": round(head[3], 1)}
+                "duration": round(head[3], 1), "version": head[4]}
+
+    def clear_scan(self) -> None:
+        """Drop the cached directory scan and the leftover report built from it."""
+        with self._lock, self._connect() as db:
+            db.execute("DELETE FROM dir_scan")
+            db.execute("DELETE FROM dir_tree")
+            db.execute("DELETE FROM reclaim")
 
     def reclaim_report(self) -> Optional[Dict]:
         with self._connect() as db:
@@ -528,4 +812,7 @@ def _library_row(row) -> Dict:
     return {
         "ts": int(row[0]), "used": int(row[1]), "total": int(row[2]),
         "movies": int(row[3]), "tv": int(row[4]), "other": int(row[5]),
+        "music": int(row[6]) if len(row) > 6 and row[6] is not None else 0,
+        "downloads": int(row[7]) if len(row) > 7 and row[7] is not None else 0,
+        "junk": int(row[8]) if len(row) > 8 and row[8] is not None else 0,
     }

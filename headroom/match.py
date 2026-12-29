@@ -6,7 +6,13 @@ import os
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-_GUID = re.compile(r"^(imdb|tmdb|tvdb)://([^/?]+)", re.I)
+_GUID_MARKERS = (
+    ("themoviedb://", "tmdb"),
+    ("thetvdb://", "tvdb"),
+    ("imdb://", "imdb"),
+    ("tmdb://", "tmdb"),
+    ("tvdb://", "tvdb"),
+)
 _ARTICLES = re.compile(r"^(the|a|an)\s+")
 _PUNCT = re.compile(r"[^a-z0-9]+")
 
@@ -17,15 +23,41 @@ def norm_path(path: str) -> str:
     return os.path.normpath(path).rstrip("/")
 
 
+def guid_tokens(value: str) -> List[str]:
+    """External ids from a Plex guid, including themoviedb and thetvdb agents."""
+    text = str(value or "")
+    lowered = text.lower()
+    found = []
+    for marker, kind in _GUID_MARKERS:
+        start = 0
+        while True:
+            at = lowered.find(marker, start)
+            if at < 0:
+                break
+            rest = text[at + len(marker):]
+            ident = []
+            for ch in rest:
+                if ch.isalnum():
+                    ident.append(ch)
+                else:
+                    break
+            if ident:
+                ident_text = "".join(ident)
+                if kind == "imdb":
+                    if not ident_text.lower().startswith("tt"):
+                        ident_text = "tt" + ident_text
+                    ident_text = ident_text.lower()
+                found.append("%s://%s" % (kind, ident_text))
+            start = at + len(marker)
+    return found
+
+
 def parse_guid(value: str) -> Optional[Tuple[str, str]]:
-    text = str(value or "").strip()
-    match = _GUID.match(text)
-    if not match:
+    tokens = guid_tokens(value)
+    if not tokens:
         return None
-    kind, ident = match.group(1).lower(), match.group(2)
-    if kind == "imdb" and not ident.startswith("tt"):
-        ident = "tt" + ident
-    return kind, ident.lower() if kind == "imdb" else ident
+    kind, ident = tokens[0].split("://", 1)
+    return kind, ident
 
 
 def guids_from_metadata(meta: Dict) -> Dict[str, str]:
@@ -39,9 +71,9 @@ def guids_from_metadata(meta: Dict) -> Dict[str, str]:
         else:
             values.append(str(item))
     for value in values:
-        parsed = parse_guid(value)
-        if parsed:
-            found[parsed[0]] = parsed[1]
+        for token in guid_tokens(value):
+            kind, ident = token.split("://", 1)
+            found[kind] = ident
     return found
 
 
