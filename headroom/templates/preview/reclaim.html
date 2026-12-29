@@ -5,7 +5,7 @@
 {% block content %}
 <header class="page-head">
   <h1>Reclaim</h1>
-  <p class="lede">Biggest and stalest first. {{ info('Index = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.', 'How the list is ranked') }}</p>
+  <p class="lede">Biggest and stalest first. {{ info('Deletability = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.\nShows use the oldest episode file date.', 'How the list is ranked') }}</p>
 </header>
 
 {% if state == 'loading' %}
@@ -30,26 +30,36 @@
     <fieldset class="segmented">
       <legend class="sr-only">Type</legend>
       <label><input type="radio" name="type" value="all" checked><span>All</span></label>
-      <label><input type="radio" name="type" value="movie"><span>Films</span></label>
-      <label><input type="radio" name="type" value="show"><span>TV</span></label>
+      <label><input type="radio" name="type" value="movie"><span>Movies</span></label>
+      <label><input type="radio" name="type" value="show"><span>TV Shows</span></label>
     </fieldset>
+    <label class="search-field"><span class="sr-only">Search titles</span><input type="search" name="q" placeholder="Search titles" autocomplete="off"></label>
+    <label class="sort-field">Sort
+      <select name="sort">
+        <option value="recommended">Recommended</option>
+        <option value="largest">Largest first</option>
+        <option value="watched">Least recently watched</option>
+        <option value="title">Title</option>
+      </select>
+    </label>
     <label class="toggle"><input type="checkbox" name="never"><span>Never watched</span></label>
   </form>
 
   <div class="list-head">
     <label class="check">
       <input type="checkbox" data-select-all>
-      <span>Select shown</span>
+      <span>Select displayed items</span>
     </label>
   </div>
 
   <h2 class="sr-only">Ranked list</h2>
   <ol class="group items" data-items data-used="{{ quota.used }}" data-total="{{ quota.total }}" data-now="{{ now }}"
-      data-plan="{{ url_for('preview.api_plan') }}">
+      data-plan="{{ url_for('preview.api_plan') }}" data-history-url="{{ url_for('preview.api_item_history') }}">
     {% for e in entries %}{{ entry_row(e) }}{% endfor %}
   </ol>
 
   <button type="button" class="btn show-more" data-more hidden>Show more</button>
+  <p class="footnote" data-hidden-selected hidden></p>
 
   <div class="card filter-empty" data-filter-empty hidden>
     {{ state_panel('empty', 'No matches', 'Nothing fits these filters.', glyph='check') }}
@@ -74,27 +84,29 @@
 {% block overlays %}
 <div class="dock" data-dock role="region" aria-label="Selected items" hidden>
   <p aria-live="polite"><strong data-dock-count></strong><span data-dock-bytes></span></p>
+  <p class="dock-note" data-dock-note hidden></p>
   <button type="button" class="btn btn-quiet" data-clear>Clear</button>
-  <button type="button" class="btn btn-primary" data-review{% if not can_delete %} disabled data-tip="{{ delete_tip }}"{% endif %}>Review…</button>
+  <button type="button" class="btn btn-primary" data-review{% if not can_delete %} disabled{% endif %}>Review…</button>
+  {% if not can_delete %}<p class="dock-reason">{{ delete_tip }}</p>{% endif %}
 </div>
 
 <dialog class="sheet" data-sheet aria-labelledby="sheet-title">
   <div class="sheet-inner" data-step="review" data-label="sheet-title">
     <header class="sheet-head">
-      <h2 id="sheet-title" data-sheet-title>Review removal</h2>
+      <h2 id="sheet-title" data-sheet-title>Review deletion</h2>
       <button type="button" class="icon-btn" data-sheet-close aria-label="Cancel">{{ icon('close') }}</button>
     </header>
     <div class="sheet-scroll">
       <p class="sheet-total"><span class="figure" data-sheet-bytes></span> will be freed</p>
       <p class="sheet-after" data-sheet-after></p>
+      <p class="warn-line" data-sheet-recent hidden></p>
+      <p class="warn-line" data-sheet-current hidden></p>
       <ul class="sheet-list" data-sheet-list></ul>
-      <ul class="notes">
-        <li>{{ icon('reclaim') }}<span data-sheet-torrents></span></li>
-        <li>{{ icon('shield') }}<span><span data-sheet-monitor></span> <button type="button" class="tip-btn info" data-sheet-monitor-tip data-tip="" aria-label="What unmonitoring means">{{ icon('info') }}</button></span></li>
-        <li data-sheet-recent hidden>{{ icon('alert') }}<span></span></li>
-      </ul>
+      <h3 class="sheet-sub">What will happen</h3>
+      <ul class="notes" data-sheet-actions></ul>
     </div>
     <footer class="sheet-actions">
+      <button type="button" class="btn" data-sheet-close>Cancel</button>
       <button type="button" class="btn btn-primary" data-continue>Continue</button>
     </footer>
   </div>
@@ -119,6 +131,7 @@
       <span class="glyph glyph-done">{{ icon('check') }}</span>
       <h2 id="done-title" tabindex="-1"><span data-done-bytes></span> freed</h2>
       <p data-done-text></p>
+      <ul class="confirm-names" data-done-results></ul>
     </div>
     <footer class="sheet-actions">
       <button type="button" class="btn btn-primary" data-sheet-close>Done</button>

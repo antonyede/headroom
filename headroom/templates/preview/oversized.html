@@ -34,6 +34,7 @@
         <span class="item-text">
           <span class="item-title">{{ item.title }} <span class="item-subtitle">{{ item.subtitle }}</span></span>
           <span class="item-meta"><span class="badge">{{ item.quality }}</span> Save about {{ item.savings_bytes|size }}</span>
+        <span class="compare-legend">Current {{ item.bytes|size }} → Typical {{ item.typical_bytes|size }}</span>
         </span>
         <span class="item-size">{{ item.bytes|size }}</span>
         {{ icon('chevron', 'row-chevron') }}
@@ -48,18 +49,37 @@
       <div class="item-detail" id="big-{{ item.id }}" hidden>
         {% if item.summary %}<p class="index-line">{{ item.summary }}</p>{% endif %}
         <h3>Watch history</h3>
-        <div data-item-history data-id="{{ item.id }}" data-pending="{{ '1' if item.history_pending else '0' }}"
+        <div data-item-history data-id="{{ item.id }}" data-pending="{{ '1' if item.history_pending or item.watchers else '0' }}"
              data-url="{{ url_for('preview.api_item_history') }}">
         {{ watch_history(item) }}
         </div>
         <div class="detail-foot">
           {{ open_in(item.links, item.title) }}
           <button type="button" class="tip-btn btn btn-small" data-tip="{{ item.resolution }} · {{ item.codec }}&#10;{{ '%.0f'|format(item.bitrate_mbps) }} Mbps&#10;{% if item.runtime_min >= 60 %}{{ item.runtime_min // 60 }} h {% endif %}{{ item.runtime_min % 60 }} min{% if item.episodes %} · {{ item.episodes }} episodes{% endif %}">File details</button>
-          <button type="button" class="btn btn-small" disabled>Replace with smaller (soon)</button>
+          <button type="button" class="btn btn-small" data-replace data-id="{{ item.id }}" data-efficient="{{ '1' if item.codec and '264' in item.codec else '0' }}" data-title="{{ item.title }}" data-bytes="{{ item.bytes }}" data-quality="{{ item.quality or '' }}">Replace with smaller</button>
+          <span class="item-meta" data-replace-pending hidden>Downloading smaller version</span>
         </div>
       </div>
     </li>
     {% endfor %}
   </ul>
 {% endif %}
+{% endblock %}
+
+{% block overlays %}
+<dialog class="sheet" data-replace-sheet aria-labelledby="replace-title"
+        data-search="{{ url_for('preview.api_replace_search') }}"
+        data-grab="{{ url_for('preview.api_replace_grab') }}"
+        data-add="{{ url_for('preview.api_replace_add') }}"
+        data-status="{{ url_for('preview.api_replace_status') }}">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <h2 id="replace-title" data-replace-heading>Replace with smaller</h2>
+      <button type="button" class="icon-btn" data-replace-close aria-label="Cancel">{{ icon('close') }}</button>
+    </header>
+    <div class="sheet-scroll" data-replace-body>
+      <p class="card-sub">Searching…</p>
+    </div>
+  </div>
+</dialog>
 {% endblock %}

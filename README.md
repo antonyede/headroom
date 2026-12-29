@@ -241,9 +241,10 @@ The tests use a fake `quota` script, so they run on any Linux machine.
 
 ## Ranking and removal
 
-Headroom ranks films and shows by one index: the space the default action
+Headroom ranks films and shows by Deletability: the space the default action
 would free, times the months since anyone watched it, or since it was added if
-nobody has. A favourite counts half. A film is a favourite after a second play
+nobody has. A film uses the Radarr file date, then the Plex added date. A show
+uses the oldest episode file date. A favourite counts half. A film is a favourite after a second play
 or a second viewer. A show is a favourite when two people watched it or an
 episode was replayed. Anything added in the last 90 days stays off the ranked
 list. For a show, the default action removes every season before the current
