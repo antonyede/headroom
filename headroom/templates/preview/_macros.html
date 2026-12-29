@@ -121,9 +121,9 @@
 {%- if item.never %}
 <span class="watch-line">Never watched</span>
 {%- elif item.watchers %}
-<span class="watch-line">{% if item.watchers[0].progress and 'artly' in (item.watchers[0].progress or '') %}Partly watched{% else %}Last watched{% endif %}{% if item.last_watched_ts %} · {{ item.last_watched_ts|ago }}{% endif %}{% if item.watchers|length > 1 %} · {{ item.watchers|length }} viewers{% endif %}</span>
+<span class="watch-line">{% if item.watchers[0].progress and 'artly' in (item.watchers[0].progress or '') %}Partly watched{% else %}Last watched{% endif %}{% if item.last_watched_ts %} · <span class="when">{{ item.last_watched_ts|ago }}</span>{% endif %}{% if item.watchers|length > 1 %} · {{ item.watchers|length }} viewers{% endif %}</span>
 {%- else %}
-<span class="watch-line">{% if item.last_watched_ts %}Last watched · {{ item.last_watched_ts|ago }}{% else %}Watched{% endif %}</span>
+<span class="watch-line">{% if item.last_watched_ts %}Last watched · <span class="when">{{ item.last_watched_ts|ago }}</span>{% else %}Watched{% endif %}</span>
 {%- endif %}
 {%- endmacro %}
 
@@ -217,14 +217,18 @@
         <span class="watch-line added-line" data-tip="{% if e.added_note %}{{ e.added_note }} · {% endif %}{{ e.added_ts|day }}">Added {{ e.added_ts|ago }}</span>
       </span>
     </button>
-    <button type="button" class="tip-btn item-size" data-score data-tip="{{ index_sentence(e) }}{% if e.notes %}&#10;{{ e.notes|join('&#10;'|safe) }}{% endif %}">
-      <span data-size>{% if e.size_label and not (e.reclaim_bytes or e.bytes) %}{{ e.size_label }}{% else %}{{ (e.reclaim_bytes or e.bytes)|size }}{% endif %}</span>
-      <small data-size-note>{% if e.status == 'ranked' %}Deletability {{ '{:,}'.format(e.index) }}{% elif e.status == 'new' %}protected{% else %}not ranked{% endif %}</small>
-    </button>
-    <button type="button" class="keep tip-btn" data-keep data-tip="Keep" aria-pressed="{{ 'true' if e.kept else 'false' }}" aria-label="Keep {{ e.title }}">
-      <span class="keep-off">{{ icon('shield') }}</span><span class="keep-on">{{ icon('shield-on') }}</span>
-    </button>
-    {{ row_menu(e.title, e.links) }}
+    <span class="item-trail">
+      <button type="button" class="tip-btn item-size" data-score data-tip="{{ index_sentence(e) }}{% if e.notes %}&#10;{{ e.notes|join('&#10;'|safe) }}{% endif %}">
+        <span data-size>{% if e.size_label and not (e.reclaim_bytes or e.bytes) %}{{ e.size_label }}{% else %}{{ (e.reclaim_bytes or e.bytes)|size }}{% endif %}</span>
+        <small data-size-note>{% if e.status == 'ranked' %}Deletability {{ '{:,}'.format(e.index) }}{% elif e.status == 'new' %}protected{% else %}not ranked{% endif %}</small>
+      </button>
+      <span class="item-actions">
+        <button type="button" class="keep tip-btn" data-keep data-tip="Keep" aria-pressed="{{ 'true' if e.kept else 'false' }}" aria-label="Keep {{ e.title }}">
+          <span class="keep-off">{{ icon('shield') }}</span><span class="keep-on">{{ icon('shield-on') }}</span>
+        </button>
+        {{ row_menu(e.title, e.links) }}
+      </span>
+    </span>
   </div>
   <div class="item-detail" id="detail-{{ e.id }}" hidden
        data-detail-url="{{ url_for('preview.api_item_detail', id=e.id) }}"></div>

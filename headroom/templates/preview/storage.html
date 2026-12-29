@@ -12,7 +12,7 @@
 
 {% macro path_row(path, size, note=None) %}
 <li class="path-row">
-  <span class="path">{{ path }}</span>
+  <span class="path" title="{{ path }}">{{ path|breakable }}</span>
   <span class="path-size">{{ size }}</span>
   {% if note %}<span class="path-note">{{ note }}</span>{% endif %}
 </li>
@@ -103,7 +103,7 @@
             <li class="path-row">
               <span class="dup-title">{{ g.paths|length }} copies of {{ g.bytes|size }}</span>
               <span class="path-size">saves {{ g.saving|size }}</span>
-              {% for p in g.paths %}<span class="path path-note">~/{{ p }}</span>{% endfor %}
+              {% for p in g.paths %}<span class="path path-note" title="~/{{ p }}">{{ ('~/' ~ p)|breakable }}</span>{% endfor %}
             </li>
             {% endfor %}
           </ol>

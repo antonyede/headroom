@@ -33,7 +33,8 @@
   <li class="look-item" data-path="{{ item.path }}" data-quality="" data-codec="" data-added="" data-manager="" data-year="">
     <label class="row partial-row">
       <input type="checkbox" value="{{ item.id }}" data-partial>
-      <span class="row-text"><span class="row-title">{{ item.name }}</span><span class="row-sub">Incomplete download</span></span>
+      {% set parts = item.name|filename_parts %}
+      <span class="row-text"><span class="row-title file-name" title="{{ item.name }}"><span class="file-name-start">{{ parts[0] }}</span><span class="file-name-end">{{ parts[1] }}</span></span><span class="row-sub">Incomplete download</span></span>
       <span class="row-value">{{ item.bytes|size }}</span>
     </label>
     {{ row_menu(item.name, [], item.path) }}
@@ -67,8 +68,9 @@
       <label class="check"><input type="checkbox" data-swap value="{{ item.id }}" data-save="{{ item.saving_bytes }}" data-title="{{ item.title }}" data-bytes="{{ item.bytes }}"><span class="sr-only">Select {{ item.title }}</span></label>
       {% endif %}
       <span class="row-text">
-        <span class="row-title">{{ item.title or item.name }}{% if item.subtitle %} <span class="item-subtitle">{{ item.subtitle }}</span>{% endif %}</span>
-        <span class="row-sub">{% if item.files %}{{ item.files|count }} files{% elif item.quality %}{{ item.quality }}{% endif %}{% if look_kind == 'h264' and item.saving_bytes %} · Save about {{ item.saving_bytes|size }}{% endif %}</span>
+        <span class="row-heading"><span class="row-title">{{ item.title or item.name }}</span>{% if item.subtitle and look_kind != 'h264' %} <span class="item-subtitle">{{ item.subtitle }}</span>{% endif %}</span>
+        <span class="row-sub">{% if look_kind == 'h264' and item.subtitle %}{{ item.subtitle }}{% if item.quality %} · {% endif %}{% endif %}{% if item.files %}{{ item.files|count }} files{% elif item.quality %}{{ item.quality }}{% endif %}</span>
+        {% if look_kind == 'h264' and item.saving_bytes %}<span class="row-sub save-about">Save about {{ item.saving_bytes|size }}</span>{% endif %}
       </span>
       <span class="row-value">{{ item.bytes|size }}</span>
       {% if look_kind == 'h264' %}

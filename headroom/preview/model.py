@@ -1483,13 +1483,21 @@ def status_tip(entry: Dict) -> str:
     return "Not ranked: nothing before the current season"
 
 
-def known_users() -> List[str]:
+def user_names(rows) -> List[str]:
     names = []
-    for row in _rows("get_users_table.json"):
-        name = row.get("friendly_name") or row.get("username") or ""
+    for row in rows or []:
+        name = (row or {}).get("friendly_name") or (row or {}).get("username") or ""
         if name and name not in names:
             names.append(name)
     return names
+
+
+def known_users() -> List[str]:
+    payloads = _RUNTIME.get("payloads")
+    if payloads is None and _RUNTIME.get("live"):
+        view = _RUNTIME.get("view") or {}
+        return list(view.get("known_users") or [])
+    return user_names(_rows("get_users_table.json"))
 
 
 def rank_entries(entries: List[Dict]) -> List[Dict]:
@@ -1949,8 +1957,13 @@ def chart_payload(node_id: str = "") -> Dict:
     view = _RUNTIME.get("view") or {}
     tree = view.get("chart")
     if tree is None:
-        data = page_data()
-        tree = data.get("chart") or build_tree(data.get("entries") or [])
+        if _RUNTIME.get("live") and _RUNTIME.get("payloads") is None:
+            tree = view.get("tree") or {
+                "key": "used", "name": "Used", "bytes": 0, "total": 0, "free": 0, "children": [],
+            }
+        else:
+            data = page_data()
+            tree = data.get("chart") or build_tree(data.get("entries") or [])
     if not node_id or node_id == "used":
         return chart_slice(tree, 2)
     found = find_chart_node(tree, node_id)
@@ -2325,6 +2338,9 @@ def history_payload(rng: str) -> Dict:
 def page_data(state: str = "ready") -> Dict:
     cached = _RUNTIME.get("view")
     if cached is not None and state == "ready":
+        return cached
+    # Live page requests serve the saved view and do not have source payloads.
+    if cached is not None and _RUNTIME.get("live") and _RUNTIME.get("payloads") is None:
         return cached
     library = build_library()
     oversized = build_oversized(library)

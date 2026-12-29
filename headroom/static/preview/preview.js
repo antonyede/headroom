@@ -16,6 +16,9 @@
     if (text !== undefined) e.textContent = text;
     return e;
   }
+  function breakableName(value) {
+    return escapeHtml(value).replace(/([/._-])/g, "$1<wbr>");
+  }
   function svgEl(name, attrs, parent) {
     var e = document.createElementNS("http://www.w3.org/2000/svg", name);
     for (var k in attrs) e.setAttribute(k, attrs[k]);
@@ -26,6 +29,42 @@
     var svg = svgEl("svg", { "class": "icon " + (cls || ""), "aria-hidden": "true" });
     svgEl("use", { href: "#i-" + name }, svg);
     return svg;
+  }
+  function visibleDock() {
+    var docks = $$(".dock").filter(function (dock) { return !dock.hidden; });
+    return docks[0] || null;
+  }
+  function syncDockSpace() {
+    var dock = visibleDock();
+    if (!dock || window.innerWidth > 859) {
+      document.body.style.removeProperty("--dock-space");
+      document.body.classList.remove("has-dock");
+      return;
+    }
+    var space = Math.ceil(window.innerHeight - dock.getBoundingClientRect().top + 16);
+    document.body.style.setProperty("--dock-space", space + "px");
+    document.body.classList.add("has-dock");
+  }
+  function keepClearOfDock(dock) {
+    syncDockSpace();
+    if (!dock || dock.hidden || window.innerWidth > 859) return;
+    var settle = function () {
+      syncDockSpace();
+      if (dock.hidden) return;
+      var rows = $$(".item.is-selected, .look-item:has([data-partial]:checked), .look-item:has([data-swap]:checked)");
+      var limit = dock.getBoundingClientRect().top - 12;
+      var target = null;
+      rows.forEach(function (row) {
+        var box = row.getBoundingClientRect();
+        if (box.bottom > limit && box.top < window.innerHeight) target = row;
+      });
+      if (!target) return;
+      var box = target.getBoundingClientRect();
+      if (box.bottom > limit) window.scrollBy(0, box.bottom - limit);
+    };
+    requestAnimationFrame(settle);
+    dock.addEventListener("animationend", settle, { once: true });
+    window.setTimeout(settle, 360);
   }
   function plural(n, one, many) {
     var count = Number(n) || 0;
@@ -298,12 +337,18 @@
 
   function initShell() {
     initTips();
-    var title = $(".page-head h1"), bar = $("[data-topbar]");
-    if (title && bar && "IntersectionObserver" in window) {
-      bar.textContent = title.textContent;
+    var title = $(".page-head h1"), bar = $("[data-topbar]"), barTitle = $("[data-topbar-title]");
+    if (title && bar && barTitle && "IntersectionObserver" in window) {
+      barTitle.textContent = title.textContent;
+      var barOffset = Math.round(bar.getBoundingClientRect().height) || 48;
       new IntersectionObserver(function (entries) {
-        bar.classList.toggle("is-on", !entries[0].isIntersecting && entries[0].boundingClientRect.top < 48);
-      }, { rootMargin: "-48px 0px 0px 0px" }).observe(title);
+        bar.classList.toggle("is-on", !entries[0].isIntersecting && entries[0].boundingClientRect.top < barOffset);
+      }, { rootMargin: "-" + barOffset + "px 0px 0px 0px" }).observe(title);
+    }
+    if ("serviceWorker" in navigator) {
+      var sw = document.body.getAttribute("data-sw");
+      var scope = document.body.getAttribute("data-sw-scope") || "/";
+      if (sw) navigator.serviceWorker.register(sw, { scope: scope }).catch(function () {});
     }
 
     // Broken art falls back to the icon underneath.
@@ -353,7 +398,10 @@
         row.setAttribute("aria-expanded", String(!open));
         var detail = document.getElementById(row.getAttribute("aria-controls"));
         detail.hidden = open;
-        if (!open) ensureDetail(detail).then(function () { loadItemHistory(detail); });
+        if (!open) ensureDetail(detail).then(function () {
+          loadItemHistory(detail);
+          detail.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        });
         return;
       }
       var preset = ev.target.closest("[data-preset]");
@@ -584,14 +632,18 @@
           '<span class="watch-line">' + escapeHtml(watch) + "</span>" +
           '<span class="watch-line added-line">Added ' + escapeHtml(agoLabel(e.added_ts)) + "</span></span>" +
         "</button>" +
-        '<button type="button" class="tip-btn item-size" data-score data-tip="' + tip + '">' +
-          '<span data-size>' + escapeHtml(size) + '</span><small data-size-note>' + escapeHtml(note) + "</small></button>" +
-        '<button type="button" class="keep tip-btn" data-keep data-tip="Keep" aria-pressed="' + (e.kept ? "true" : "false") +
-          '" aria-label="Keep ' + escapeHtml(e.title) + '"><span class="keep-off">' + iconUse("shield") +
-          '</span><span class="keep-on">' + iconUse("shield-on") + "</span></button>" +
-        '<details class="menu row-menu" data-menu><summary class="icon-btn" aria-label="More for ' + escapeHtml(e.title) + '">' +
-          iconUse("more") + '</summary><div class="menu-panel"><button type="button" class="menu-item" data-file-sheet>File details</button>' +
-          links + "</div></details>" +
+        '<span class="item-trail">' +
+          '<button type="button" class="tip-btn item-size" data-score data-tip="' + tip + '">' +
+            '<span data-size>' + escapeHtml(size) + '</span><small data-size-note>' + escapeHtml(note) + "</small></button>" +
+          '<span class="item-actions">' +
+            '<button type="button" class="keep tip-btn" data-keep data-tip="Keep" aria-pressed="' + (e.kept ? "true" : "false") +
+              '" aria-label="Keep ' + escapeHtml(e.title) + '"><span class="keep-off">' + iconUse("shield") +
+              '</span><span class="keep-on">' + iconUse("shield-on") + "</span></button>" +
+            '<details class="menu row-menu" data-menu><summary class="icon-btn" aria-label="More for ' + escapeHtml(e.title) + '">' +
+              iconUse("more") + '</summary><div class="menu-panel"><button type="button" class="menu-item" data-file-sheet>File details</button>' +
+              links + "</div></details>" +
+          "</span>" +
+        "</span>" +
       "</div>" +
       '<div class="item-detail" id="detail-' + escapeHtml(e.id) + '" hidden data-detail-url="' +
         escapeHtml(detailBase) + "?id=" + encodeURIComponent(e.id) + '"></div>';
@@ -622,7 +674,7 @@
     var text = source.getAttribute("data-file-text") || "";
     var body = $("[data-file-body]", dialog);
     if (text) {
-      body.innerHTML = "<p>" + escapeHtml(text) + "</p>";
+      body.innerHTML = "<p class=\"file-path\">" + escapeHtml(text) + "</p>";
     } else {
       var rows = [
         ["Year", host.getAttribute("data-year")],
@@ -818,6 +870,7 @@
       }
       var targetBtn = $(".target-form .btn-primary");
       if (targetBtn) targetBtn.classList.toggle("btn-primary", !sel.length);
+      keepClearOfDock(dock);
     }
 
     function syncUrl() {
@@ -1582,6 +1635,7 @@
       $("[data-partial-count]").textContent = picked.length + " selected";
       $("[data-partial-bytes]").textContent = "";
       void bytes;
+      keepClearOfDock(dock);
     }
     $$("[data-partial]").forEach(function (input) {
       input.addEventListener("change", paintDock);
@@ -1614,7 +1668,12 @@
           $("[data-partial-sheet-text]").textContent = "This frees " + fmtSize(plan.bytes) + ". This can’t be undone.";
           var names = $("[data-partial-names]");
           names.textContent = "";
-          (plan.items || []).forEach(function (item) { names.appendChild(el("li", "", item.name)); });
+          (plan.items || []).forEach(function (item) {
+            var li = el("li");
+            li.title = item.name;
+            li.innerHTML = breakableName(item.name);
+            names.appendChild(li);
+          });
           $("[data-partial-confirm]").textContent = "Delete " + plural(plan.count, "file");
           sheet.showModal();
         })
@@ -2213,6 +2272,7 @@
       var saving = picked.reduce(function (sum, input) { return sum + (+input.getAttribute("data-save") || 0); }, 0);
       $("[data-swap-count]").textContent = picked.length + " selected";
       $("[data-swap-bytes]").textContent = "Save about " + fmtSize(saving);
+      keepClearOfDock(swapDock);
     }
     $$("[data-swap]").forEach(function (input) { input.addEventListener("change", paintSwapDock); });
     var swapClear = $("[data-swap-clear]");

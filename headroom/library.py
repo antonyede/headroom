@@ -85,6 +85,24 @@ def _discard_fixture_view(store) -> None:
         store.save_library_state(view=None)
 
 
+def _users_from_payloads(payloads: Optional[Dict[str, Any]]) -> List[str]:
+    rows = _payload_rows(payloads, "get_users_table.json")
+    return model.user_names(rows)
+
+
+def settings_users(cfg: Config, store=None) -> List[str]:
+    """Users for the key-user picker. Live pages do not load fixture users."""
+    if source_of(cfg) != "live":
+        return model.known_users()
+    view = published_view(store) or {}
+    if view.get("known_users") is not None:
+        return list(view.get("known_users") or [])
+    if store is None:
+        return []
+    state = store.library_state() or {}
+    return _users_from_payloads(state.get("payloads"))
+
+
 def published_view(store) -> Optional[Dict[str, Any]]:
     """Return the in-memory view, loading the saved copy once if needed."""
     if store is None:
@@ -199,7 +217,10 @@ def view_looks_like_fixture(view: Optional[Dict[str, Any]]) -> bool:
     look = view.get("look") or {}
     music = look.get("music") or {}
     names = {str(item.get("name") or "") for item in (look.get("incomplete") or {}).get("items") or []}
-    return int(music.get("count") or 0) == 3184 and "harbour-notes-s02.mkv.part" in names
+    return int(music.get("count") or 0) == 3184 and (
+        "harbour-notes-s02.mkv.part" in names
+        or "Star.Wars.Episode.III.Revenge.of.the.Sith.2005.2160p.UHD.BluRay.REMUX.HDR.TrueHD.7.1.mkv.part" in names
+    )
 
 
 def _library_counts(view: Optional[Dict[str, Any]]) -> Tuple[int, int]:
@@ -285,6 +306,7 @@ def _build_view(payloads: Dict[str, Any], now: int, store=None, cfg: Optional[Co
         watch = _item_watch_rows(page)
         view = model.strip_play_history(page)
         view["inactive_names"] = sorted(model._inactive_names())
+        view["known_users"] = model.known_users()
         view["category_events"] = payloads.get("category_events.json") or []
         if not view_is_acceptable(view, previous):
             films, shows = _library_counts(view)
