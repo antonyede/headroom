@@ -62,6 +62,7 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
     app.config["JSON_SORT_KEYS"] = False
     app.secret_key = _secret_key(cfg)
     install_redaction(cfg.secrets())
+    library.prime_saved_view(cfg, store)
     library.start_warm(cfg, store)
 
     @app.before_request

@@ -32,6 +32,9 @@ _RUNNING = False
 _INDEX = {"at": 0, "index": None}  # type: Dict[str, Any]
 _WARM_LOCK = threading.Lock()
 _WARMING = False
+_WARM_AGAIN = None  # type: Optional[Tuple[Config, Any]]
+_VIEW_LOCK = threading.Lock()
+_VIEW_CACHE = {"store": None, "view": None, "ready": False}  # type: Dict[str, Any]
 
 
 class LibraryError(RuntimeError):
@@ -56,6 +59,56 @@ def invalidate() -> None:
     model.clear_runtime()
 
 
+def publish_view(store, view: Optional[Dict[str, Any]]) -> None:
+    """Swap the view page requests read. The rebuild itself never holds this lock."""
+    with _VIEW_LOCK:
+        _VIEW_CACHE["store"] = id(store) if store is not None else None
+        _VIEW_CACHE["view"] = view
+        _VIEW_CACHE["ready"] = True
+
+
+def _remember_saved_view(store, view: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Keep a loaded saved view unless a rebuild has already published one."""
+    with _VIEW_LOCK:
+        if _VIEW_CACHE.get("store") == id(store) and _VIEW_CACHE.get("ready"):
+            return _VIEW_CACHE.get("view")
+        _VIEW_CACHE["store"] = id(store)
+        _VIEW_CACHE["view"] = view
+        _VIEW_CACHE["ready"] = True
+        return view
+
+
+def _discard_fixture_view(store) -> None:
+    log.error("Saved library view looks like sample data; discarding it")
+    publish_view(store, None)
+    if store is not None:
+        store.save_library_state(view=None)
+
+
+def published_view(store) -> Optional[Dict[str, Any]]:
+    """Return the in-memory view, loading the saved copy once if needed."""
+    if store is None:
+        return None
+    with _VIEW_LOCK:
+        if _VIEW_CACHE.get("store") == id(store) and _VIEW_CACHE.get("ready"):
+            return _VIEW_CACHE.get("view")
+    meta = store.library_meta() or {}
+    view = meta.get("view")
+    if view_looks_like_fixture(view):
+        _discard_fixture_view(store)
+        return None
+    if view and view.get("entries") is not None:
+        return _remember_saved_view(store, view)
+    return _remember_saved_view(store, None)
+
+
+def prime_saved_view(cfg: Config, store=None) -> None:
+    """Load the last good saved view before the server accepts requests."""
+    if source_of(cfg) != "live" or store is None:
+        return
+    published_view(store)
+
+
 def start_warm(cfg: Config, store=None) -> None:
     """Rebuild or load the derived view off the request path."""
     if source_of(cfg) != "live" or store is None:
@@ -65,11 +118,13 @@ def start_warm(cfg: Config, store=None) -> None:
 
 def warm_library(cfg: Config, store) -> None:
     """Load the saved page view, and rebuild it when the saved copy is stale."""
-    global _WARMING
+    global _WARMING, _WARM_AGAIN
     with _WARM_LOCK:
         if _WARMING:
+            _WARM_AGAIN = (cfg, store)
             return
         _WARMING = True
+        _WARM_AGAIN = None
     started = time.time()
     try:
         meta_started = time.time()
@@ -77,8 +132,7 @@ def warm_library(cfg: Config, store) -> None:
         log.info("Library warm-up: page state loaded in %.2fs", time.time() - meta_started)
         view = meta.get("view")
         if view_looks_like_fixture(view):
-            log.error("Saved library view looks like sample data; discarding it")
-            store.save_library_state(view=None)
+            _discard_fixture_view(store)
             view = None
         if not _view_fresh(view):
             if not meta.get("has_payloads"):
@@ -88,12 +142,15 @@ def warm_library(cfg: Config, store) -> None:
             payloads = load_payloads(store)
             view = _build_view(payloads, int(time.time()), store, cfg)
             if view is not None:
+                publish_view(store, view)
                 store.save_library_state(view=view)
             log.info("Library warm-up: view rebuilt in %.2fs", time.time() - build_started)
         elif not store.item_watch_ready() and meta.get("has_payloads"):
             watch_started = time.time()
             _build_view(load_payloads(store), int(time.time()), store, cfg)
             log.info("Library warm-up: item history ready in %.2fs", time.time() - watch_started)
+        if store is not None:
+            snapshots.migrate_history(store)
         index_started = time.time()
         try:
             cached_index(cfg, store)
@@ -104,8 +161,13 @@ def warm_library(cfg: Config, store) -> None:
     except Exception:
         log.exception("Library warm-up failed after %.2fs", time.time() - started)
     finally:
+        again = None
         with _WARM_LOCK:
             _WARMING = False
+            again = _WARM_AGAIN
+            _WARM_AGAIN = None
+        if again is not None:
+            start_warm(again[0], again[1])
 
 
 def _view_ready(view: Optional[Dict[str, Any]]) -> bool:
@@ -177,24 +239,13 @@ def activate(cfg: Config, store=None) -> str:
         model.use_runtime(None, None)
         return mode
     model.set_live(True)
-    state = store.library_meta() if store is not None else None
-    view = (state or {}).get("view")
-    if view_looks_like_fixture(view):
-        log.error("Saved library view looks like sample data; discarding it")
-        if store is not None:
-            store.save_library_state(view=None)
-        view = None
-    if view and model.view_has_play_history(view):
-        view = model.strip_play_history(view)
-        if store is not None:
-            store.save_library_state(view=view)
+    view = published_view(store)
     if not _view_fresh(view):
         start_warm(cfg, store)
-    if store is not None:
-        snapshots.migrate_history(store)
     if view and view.get("entries") is not None:
         model.use_runtime(None, int(time.time()), view)
         return mode
+    state = store.library_meta() if store is not None else None
     if state and state.get("has_payloads"):
         raise LibraryError("Library", "Still loading your library")
     if state and state.get("error"):
@@ -504,13 +555,16 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
         snapshots.capture(cfg, store, stamp, movies=movies, series=series)
         calls = servarr.call_count()
         duration = time.time() - started
+        view = _build_view(state.get("payloads") or {}, stamp, store)
+        if view is not None:
+            publish_view(store, view)
         store.save_library_state(
             payloads=state.get("payloads"), movies=movies, series=series,
             hourly_at=stamp, kind="hourly",
             calls=calls, duration=round(duration, 2), error=None, failures=0,
             next_at=None, dirty="library",
             history_complete=1 if history_done else 0,
-            view=_build_view(state.get("payloads") or {}, stamp, store),
+            view=view,
             **marks
         )
         start_warm(cfg, store)
@@ -603,12 +657,15 @@ def sync(cfg: Config, store, full: Optional[bool] = None, force: bool = False) -
         calls = servarr.call_count()
         now = int(time.time())
         marks = _marks(movies, series, store)
+        view = _build_view(payloads, now, store, cfg)
+        if view is not None:
+            publish_view(store, view)
         store.save_library_state(
             payloads=payloads, movies=movies, series=series, synced_at=now,
             library_at=now, full_at=now if full else state.get("full_at"),
             daily_day=time.strftime("%Y-%m-%d") if full else state.get("daily_day"),
             kind=kind, calls=calls, duration=round(duration, 2), error=None,
-            failures=0, next_at=None, dirty=None, view=_build_view(payloads, now, store, cfg), **marks
+            failures=0, next_at=None, dirty=None, view=view, **marks
         )
         invalidate()
         snapshots.migrate_history(store)
