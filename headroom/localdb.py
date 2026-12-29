@@ -12,6 +12,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import threading
 import urllib.parse
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -389,6 +390,7 @@ def read_tautulli_users(path: str) -> List[Dict[str, Any]]:
 
 def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
     """Map rating key to paths, size, added_at and external ids."""
+    reset_file_cache()
     conn = open_readonly(path)
     try:
         if not _has_table(conn, "metadata_items"):
@@ -510,18 +512,40 @@ def _plex_deleted(value: Any) -> bool:
     return True
 
 
-def _plex_file_present(path: str) -> bool:
+_FILE_CACHE = {}  # type: Dict[str, Optional[set]]
+_FILE_LOCK = threading.Lock()
+
+
+def reset_file_cache() -> None:
+    with _FILE_LOCK:
+        _FILE_CACHE.clear()
+
+
+def file_present(path: str) -> bool:
     """False when the folder is here and the file is gone.
 
     A path whose folder is not on this machine may be a mapped library path,
-    so that file is kept.
+    so that file is kept. Each folder is listed once per rebuild.
     """
     if not path or not os.path.isabs(path):
         return True
     folder = os.path.dirname(path)
-    if folder and os.path.isdir(folder) and not os.path.exists(path):
-        return False
-    return True
+    if not folder:
+        return True
+    with _FILE_LOCK:
+        if folder not in _FILE_CACHE:
+            try:
+                _FILE_CACHE[folder] = set(os.listdir(folder))
+            except OSError:
+                _FILE_CACHE[folder] = None
+        names = _FILE_CACHE[folder]
+    if names is None:
+        return True
+    return os.path.basename(path) in names
+
+
+def _plex_file_present(path: str) -> bool:
+    return file_present(path)
 
 
 def _remember_guid(item: Dict[str, Any], value: Any) -> None:

@@ -26,6 +26,9 @@ def test_overview_drops_make_room_and_uses_compact_sizes(env):
     assert "Make room" not in side
     assert "next-target" not in side
     assert "Save about" not in side
+    assert "Save " not in side.split("Also worth a look", 1)[1]
+    assert "Older format (H.264)" not in side
+    assert "Unusually large versions" not in side
     assert " total" not in side.split("Also worth a look", 1)[1]
 
 

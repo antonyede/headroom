@@ -77,6 +77,7 @@ def _prepare():
         return mode, None
     except library.LibraryError as exc:
         model.clear_runtime()
+        model.set_live(library.source_of(cfg) == "live")
         return library.source_of(cfg), str(exc)
 
 

@@ -92,6 +92,20 @@ def _inflate(payloads):
     payloads["category_events.json"] = []
     media = payloads["get_library_media_info_movies.json"]["response"]["data"]["data"]
     payloads["get_library_media_info_movies.json"] = _wrap(list(media))
+    # The inflated snapshot is a stand-in live library, not the sample titles.
+    for movie in movies:
+        path = str(movie.get("path") or "")
+        if path.startswith("/home/preview/"):
+            movie["path"] = path.replace("/home/preview/", "/srv/library/")
+            movie["title"] = "Live " + str(movie.get("title") or "")
+    for show in series:
+        path = str(show.get("path") or "")
+        if path.startswith("/home/preview/"):
+            show["path"] = path.replace("/home/preview/", "/srv/library/")
+            show["title"] = "Live " + str(show.get("title") or "")
+    payloads["radarr_movies.json"] = movies
+    payloads["sonarr_series.json"] = series
+    payloads["look.json"] = {"incomplete": [], "music": {"bytes": 0, "files": 0, "artists": []}}
     return payloads, movies, series, history
 
 
@@ -159,7 +173,7 @@ def test_item_history_is_a_keyed_lookup(live_env):
         "friendly_name": "Mira",
         "media_type": "movie",
         "rating_key": "10001",
-        "title": "The Glass Harbor",
+            "title": "Live The Glass Harbor",
         "year": 2019,
         "guid": "",
         "percent_complete": "100",

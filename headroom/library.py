@@ -76,6 +76,10 @@ def warm_library(cfg: Config, store) -> None:
         meta = store.library_meta() or {}
         log.info("Library warm-up: page state loaded in %.2fs", time.time() - meta_started)
         view = meta.get("view")
+        if view_looks_like_fixture(view):
+            log.error("Saved library view looks like sample data; discarding it")
+            store.save_library_state(view=None)
+            view = None
         if not _view_fresh(view):
             if not meta.get("has_payloads"):
                 log.info("Library warm-up: no library snapshot yet")
@@ -83,7 +87,8 @@ def warm_library(cfg: Config, store) -> None:
             build_started = time.time()
             payloads = load_payloads(store)
             view = _build_view(payloads, int(time.time()), store, cfg)
-            store.save_library_state(view=view)
+            if view is not None:
+                store.save_library_state(view=view)
             log.info("Library warm-up: view rebuilt in %.2fs", time.time() - build_started)
         elif not store.item_watch_ready() and meta.get("has_payloads"):
             watch_started = time.time()
@@ -108,7 +113,55 @@ def _view_ready(view: Optional[Dict[str, Any]]) -> bool:
 
 
 def _view_fresh(view: Optional[Dict[str, Any]]) -> bool:
-    return _view_ready(view) and (view or {}).get("watch_version") == model.WATCH_VERSION
+    return (_view_ready(view) and (view or {}).get("watch_version") == model.WATCH_VERSION
+            and not view_looks_like_fixture(view))
+
+
+_FIXTURE_TITLES = {
+    "Harbor Frequency", "Paper Satellites", "Copper Lanterns",
+    "The Glass Harbor", "The Lantern District",
+}
+
+
+def view_looks_like_fixture(view: Optional[Dict[str, Any]]) -> bool:
+    """True when a saved view is the bundled sample library, not the live one."""
+    if not view:
+        return False
+    for entry in view.get("entries") or []:
+        path = str(entry.get("path") or "")
+        if path.startswith("/home/preview/"):
+            return True
+    titles = {entry.get("title") for entry in view.get("entries") or []}
+    if len(titles & _FIXTURE_TITLES) >= 3:
+        return True
+    look = view.get("look") or {}
+    music = look.get("music") or {}
+    names = {str(item.get("name") or "") for item in (look.get("incomplete") or {}).get("items") or []}
+    return int(music.get("count") or 0) == 3184 and "harbour-notes-s02.mkv.part" in names
+
+
+def _library_counts(view: Optional[Dict[str, Any]]) -> Tuple[int, int]:
+    films = shows = 0
+    for entry in (view or {}).get("entries") or []:
+        if entry.get("kind") == "movie":
+            films += 1
+        elif entry.get("kind") == "show":
+            shows += 1
+    return films, shows
+
+
+def view_is_acceptable(view: Optional[Dict[str, Any]], previous: Optional[Dict[str, Any]]) -> bool:
+    if not _view_ready(view) or view_looks_like_fixture(view):
+        return False
+    if not previous or not _view_ready(previous) or view_looks_like_fixture(previous):
+        return True
+    prev_films, prev_shows = _library_counts(previous)
+    films, shows = _library_counts(view)
+    if prev_films and films < prev_films * 0.7:
+        return False
+    if prev_shows and shows < prev_shows * 0.7:
+        return False
+    return True
 
 
 def activate(cfg: Config, store=None) -> str:
@@ -119,11 +172,18 @@ def activate(cfg: Config, store=None) -> str:
     """
     mode = source_of(cfg)
     if mode == "fixture":
+        model.set_live(False)
         model.clear_runtime()
         model.use_runtime(None, None)
         return mode
+    model.set_live(True)
     state = store.library_meta() if store is not None else None
     view = (state or {}).get("view")
+    if view_looks_like_fixture(view):
+        log.error("Saved library view looks like sample data; discarding it")
+        if store is not None:
+            store.save_library_state(view=None)
+        view = None
     if view and model.view_has_play_history(view):
         view = model.strip_play_history(view)
         if store is not None:
@@ -136,7 +196,7 @@ def activate(cfg: Config, store=None) -> str:
         model.use_runtime(None, int(time.time()), view)
         return mode
     if state and state.get("has_payloads"):
-        raise LibraryError("Library", "The library view is still being prepared.")
+        raise LibraryError("Library", "Still loading your library")
     if state and state.get("error"):
         raise LibraryError("Library", state["error"])
     raise LibraryError("Library", "The library has not been synced yet.")
@@ -153,22 +213,40 @@ def _item_watch_rows(page: Dict[str, Any]) -> Dict[str, List]:
     return rows
 
 
-def _build_view(payloads: Dict[str, Any], now: int, store=None, cfg: Optional[Config] = None) -> Dict[str, Any]:
-    model.use_runtime(payloads, int(now))
-    if cfg is not None:
-        model._RUNTIME["settings"] = {
-            "h264_min_bytes": int(cfg.h264_min_gb * (1024 ** 3)),
-            "h264_min_saving": int(cfg.h264_min_saving_gb * (1024 ** 3)),
-            "h264_min_ratio": float(cfg.h264_min_ratio),
-        }
-    page = model.page_data()
-    watch = _item_watch_rows(page)
-    view = model.strip_play_history(page)
-    view["inactive_names"] = sorted(model._inactive_names())
-    view["category_events"] = payloads.get("category_events.json") or []
-    if store is not None:
-        store.replace_item_watch(watch)
-    return view
+_BUILD_LOCK = threading.Lock()
+
+
+def _build_view(payloads: Dict[str, Any], now: int, store=None, cfg: Optional[Config] = None) -> Optional[Dict[str, Any]]:
+    """Build a view from these payloads only. Page requests cannot change this state."""
+    with _BUILD_LOCK:
+        previous = None
+        if store is not None:
+            previous = (store.library_meta() or {}).get("view")
+        model.set_live(True)
+        model.use_runtime(dict(payloads or {}), int(now))
+        if cfg is not None:
+            model._RUNTIME["settings"] = {
+                "h264_min_bytes": int(cfg.h264_min_gb * (1024 ** 3)),
+                "h264_min_saving": int(cfg.h264_min_saving_gb * (1024 ** 3)),
+                "h264_min_ratio": float(cfg.h264_min_ratio),
+            }
+        page = model.page_data()
+        watch = _item_watch_rows(page)
+        view = model.strip_play_history(page)
+        view["inactive_names"] = sorted(model._inactive_names())
+        view["category_events"] = payloads.get("category_events.json") or []
+        if not view_is_acceptable(view, previous):
+            films, shows = _library_counts(view)
+            log.error(
+                "Rejected rebuilt library view (%d films, %d shows); keeping the last good view",
+                films, shows,
+            )
+            if previous and view_is_acceptable(previous, None):
+                return previous
+            return None
+        if store is not None:
+            store.replace_item_watch(watch)
+        return view
 
 
 def load_payloads(store) -> Dict[str, Any]:
