@@ -40,10 +40,10 @@
 
     <main id="main" class="main" tabindex="-1">
       {% if sync.live %}
-      <div class="sync-line">
-        <button type="button" class="tip-btn" data-tip="{{ sync.tip }}">{{ sync.label }}</button>
-        <button type="button" class="btn" data-refresh data-url="{{ url_for('preview.api_refresh') }}"
-                {% if not sync.can_refresh %}disabled{% endif %}>Refresh now</button>
+      <div class="sync-line" data-sync>
+        <button type="button" class="btn refresh-btn" data-refresh data-url="{{ url_for('preview.api_refresh') }}"
+                aria-label="Refresh library" {% if not sync.can_refresh %}disabled{% endif %}>Refresh now</button>
+        <button type="button" class="tip-btn sync-status" data-tip="{{ sync.tip }}">{{ sync.label }}</button>
       </div>
       {% endif %}
       {% block content %}{% endblock %}

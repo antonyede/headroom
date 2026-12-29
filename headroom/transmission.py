@@ -162,6 +162,49 @@ def remove_torrents(client: Client, ids: List[int], delete_data: bool = True) ->
     client.call("torrent-remove", {"ids": list(ids), "delete-local-data": bool(delete_data)})
 
 
+def without_library(items: List[Dict], guard: Optional[Dict] = None) -> List[Dict]:
+    """Drop leftovers that are library folders, library paths, or hardlinks."""
+    if guard is None:
+        return items
+    if not (guard.get("paths") or guard.get("titles")):
+        return []
+    paths = [os.path.realpath(path) for path in guard.get("paths") or [] if path]
+    titles = set(guard.get("titles") or [])
+    inodes = set(guard.get("inodes") or [])
+    kept = []
+    for item in items:
+        path = os.path.realpath(item.get("path") or "")
+        name = os.path.basename(path)
+        title = " ".join("".join(ch.lower() if ch.isalnum() else " " for ch in name).split())
+        if title in titles or any(title.startswith(known + " ") for known in titles if known):
+            continue
+        if any(path == root or path.startswith(root + os.sep) or root.startswith(path + os.sep) for root in paths):
+            continue
+        if _shares_inode(path, inodes):
+            continue
+        kept.append(item)
+    return kept
+
+
+def _shares_inode(path: str, inodes: set) -> bool:
+    if not inodes or not path or not os.path.exists(path):
+        return False
+    targets = [path]
+    if os.path.isdir(path):
+        targets = []
+        for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+            for name in filenames:
+                targets.append(os.path.join(dirpath, name))
+    for target in targets:
+        try:
+            info = os.stat(target, follow_symlinks=False)
+        except OSError:
+            return True
+        if (info.st_dev, info.st_ino) in inodes:
+            return True
+    return False
+
+
 def find_leftovers(entries: Dict[str, List], snap: Snapshot,
                    before: float) -> List[Dict]:
     """Entries of the download folders that no torrent owns.

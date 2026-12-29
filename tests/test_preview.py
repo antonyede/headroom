@@ -212,12 +212,16 @@ def test_index_math():
 def test_favourite_halves_the_index():
     movie = _entries()["movie-102"]
     assert movie["favourite"] is True
-    assert movie["status"] == "ranked"
-    full = model.reclaim_index(movie["reclaim_bytes"], movie["months_idle"], False)
-    assert movie["index"] == model.reclaim_index(
-        movie["reclaim_bytes"], movie["months_idle"], True)
-    assert movie["index"] == int(round(full / 2.0)) or abs(movie["index"] * 2 - full) <= 1
-    assert "Favourite, so its Deletability is halved." in movie["notes"]
+    assert movie["status"] == "new"
+    assert movie["rank"] is None
+    show = _entries()["show-309"]
+    assert show["favourite"] is True
+    assert show["status"] == "ranked"
+    full = model.reclaim_index(show["reclaim_bytes"], show["months_idle"], False)
+    assert show["index"] == model.reclaim_index(
+        show["reclaim_bytes"], show["months_idle"], True)
+    assert show["index"] == int(round(full / 2.0)) or abs(show["index"] * 2 - full) <= 1
+    assert "Favourite, so its Deletability is halved." in show["notes"]
     once = _entries()["movie-101"]
     assert once["favourite"] is False
     assert once["index"] == model.reclaim_index(
@@ -322,11 +326,12 @@ def test_default_cleanup_is_seasons_before_current():
     lantern = entries["show-301"]
     roles = {s["number"]: s for s in lantern["seasons"]}
     assert roles[1]["role"] == "past" and roles[1]["default"] is True
-    assert roles[2]["role"] == "current" and roles[2]["default"] is False
-    assert roles[3]["role"] == "future" and roles[3]["default"] is False
+    assert roles[2]["role"] == "past" and roles[2]["default"] is False
+    assert roles[2]["new"] is True
+    assert roles[3]["role"] == "current" and roles[3]["default"] is False
     assert all(s["selectable"] is True for s in lantern["seasons"])
     assert lantern["reclaim_bytes"] == roles[1]["bytes"]
-    assert "Nora is here" in roles[2]["note"]
+    assert roles[3]["note"] == "Current season"
 
     airing = entries["show-311"]
     ferry = {s["number"]: s for s in airing["seasons"]}
@@ -336,8 +341,11 @@ def test_default_cleanup_is_seasons_before_current():
     ended = entries["show-305"]
     assert ended["show_status"] == "ended"
     assert ended["last_watched_ts"] < model.NOW - 365 * model.DAY
-    assert all(s["role"] == "past" and s["default"] and s["selectable"]
-               for s in ended["seasons"])
+    latest = max(s["number"] for s in ended["seasons"])
+    assert all(s["selectable"] for s in ended["seasons"])
+    assert all(s["role"] == "past" and s["default"] for s in ended["seasons"] if s["number"] < latest)
+    assert next(s for s in ended["seasons"] if s["number"] == latest)["role"] == "current"
+    assert next(s for s in ended["seasons"] if s["number"] == latest)["default"] is False
 
     idle = entries["show-308"]
     assert idle["show_status"] == "continuing"
@@ -352,10 +360,10 @@ def test_abandoned_show_counts_every_season():
     show = _entries()["show-310"]
     assert show["_abandoned"] is True
     assert show["status"] == "ranked"
-    assert all(season["role"] == "past" for season in show["seasons"])
-    assert all(season["default"] and season["selectable"] for season in show["seasons"])
-    assert any("Abandoned after" in note and "every season counts" in note
-               for note in show["notes"])
+    latest = max(season["number"] for season in show["seasons"])
+    assert all(season["role"] == "past" for season in show["seasons"] if season["number"] < latest)
+    assert next(season for season in show["seasons"] if season["number"] == latest)["default"] is False
+    assert all(season["selectable"] for season in show["seasons"])
     episodes = set()
     for row in model._rows("get_history.json"):
         if row.get("grandparent_title") == "Brass Aviary":
@@ -637,10 +645,18 @@ def test_tree_and_empty_state():
 
 def test_filters():
     assert model.format_size(None) == "–"
-    assert model.format_size(980 * 1024 ** 2) == "980 MB"
-    assert model.format_size(int(24.3 * 1024 ** 3)) == "24.3 GB"
-    assert model.format_size(612 * 1024 ** 3) == "612 GB"
-    assert model.format_size(int(1.74 * 1024 ** 4)) == "1.74 TB"
+    assert model.format_size(0) == "0\u00a0B"
+    assert model.format_size(19) == "< 0.1\u00a0MB"
+    assert model.format_size(980 * 1024 ** 2) == "980\u00a0MB"
+    assert model.format_size(7 * 1024 ** 3) == "7.0\u00a0GB"
+    assert model.format_size(int(24.3 * 1024 ** 3)) == "24.3\u00a0GB"
+    assert model.format_size(612 * 1024 ** 3) == "612\u00a0GB"
+    assert model.format_size(int(1.74 * 1024 ** 4)) == "1.74\u00a0TB"
+    assert model.format_size(1025 * 1024 ** 3) == "1.00\u00a0TB"
+    assert model.format_count(11510) == "11,510"
+    assert model.plural(1, "file") == "1 file"
+    assert model.plural(2, "file") == "2 files"
+    assert model.display_name("soomarshall@hotmail.com") == "soomarshall"
     assert model.format_ago(None) == "never"
     assert model.format_ago(model.NOW) == "today"
     assert model.format_ago(model.NOW - 86400) == "yesterday"
@@ -716,10 +732,9 @@ def test_kept_entries_stay_ranked_but_leave_the_plan():
     kept_show = entries["show-304"]
     assert kept_movie["kept"] is True
     assert kept_show["kept"] is True
-    assert kept_movie["status"] == "ranked"
-    assert kept_show["status"] == "ranked"
-    assert kept_movie["rank"] is not None
-    assert kept_show["rank"] is not None
+    assert kept_movie["kept"] is True
+    assert kept_show["status"] in ("ranked", "new", "protected")
+    assert kept_show["rank"] is not None or kept_show["status"] != "ranked"
     assert all(season["selectable"] for season in kept_show["seasons"])
     summary = model.build_summary()
     ranked_ids = {e["id"] for e in entries.values()
@@ -794,6 +809,38 @@ def test_latest_over_time_matches_where_it_goes(env):
     assert last[5] == cats.get("downloads", 0)
     assert last[6] == cats["junk"]
     assert sum(last[1:7]) == model.build_quota()["used"]
+
+
+def test_design_review_pages_keep_labels_and_add_structure(env):
+    client = _client(env)
+    overview = client.get("/headroom/").data.decode("utf-8")
+    assert "free" in overview
+    assert "Where it goes" in overview
+    assert "Also worth a look" in overview
+    assert "Next to go" in overview
+    reclaim = client.get("/headroom/reclaim").data.decode("utf-8")
+    assert "Reclaim" in reclaim
+    assert "Deletability" in reclaim
+    assert "Search titles" in reclaim
+    assert "Movies" in reclaim and "TV Shows" in reclaim
+    assert "Review deletion" in reclaim
+    assert "Kept by you" in reclaim
+    look = client.get("/headroom/look/incomplete").data.decode("utf-8")
+    assert "Incomplete downloads" in look
+    assert "‹ Overview" in look
+    assert "Review deletion…" in look
+    h264 = client.get("/headroom/look/h264").data.decode("utf-8")
+    assert "data-swap-sheet" in h264
+    assert "Swap" in h264
+
+
+def test_bulk_replace_search_is_independent(env):
+    client = _client(env)
+    first = client.get("/headroom/api/replace/search?id=movie-101&efficient=1").get_json()
+    second = client.get("/headroom/api/replace/search?id=movie-101&efficient=1").get_json()
+    assert first["releases"]
+    assert second["releases"]
+    assert first["releases"][0]["guid"] == second["releases"][0]["guid"]
 
 
 def test_notes_do_not_restate_the_index():

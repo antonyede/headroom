@@ -71,7 +71,8 @@ def plan(cfg: Config, selection: List[Dict], store=None) -> Dict:
             actions.append({
                 "service": "Plex",
                 "action": "delete files",
-                "detail": "Delete the movie files directly, then refresh the Plex library section.",
+                "title": entry["title"],
+                "detail": "Delete from disk and refresh Plex.",
             })
         elif entry["kind"] == "movie":
             items.append({
@@ -83,7 +84,8 @@ def plan(cfg: Config, selection: List[Dict], store=None) -> Dict:
             actions.append({
                 "service": "Radarr",
                 "action": "delete movie",
-                "detail": "Delete the movie and its files, and exclude it from import lists.",
+                "title": entry["title"],
+                "detail": "Remove from Radarr and delete the file. Radarr won’t add this movie again automatically.",
             })
         elif entry["kind"] == "show":
             seasons = _season_map(entry)
@@ -110,14 +112,16 @@ def plan(cfg: Config, selection: List[Dict], store=None) -> Dict:
                 actions.append({
                     "service": "Sonarr",
                     "action": "delete series",
-                    "detail": "Delete the series and its files, and exclude it from import lists.",
+                    "title": entry["title"],
+                    "detail": "Remove from Sonarr and delete all episodes. Sonarr won’t add this show again automatically.",
                 })
             else:
                 numbers = ", ".join(str(s["number"]) for s in picked)
                 actions.append({
                     "service": "Sonarr",
                     "action": "delete seasons",
-                    "detail": "Unmonitor season %s and delete those episode files. Other seasons stay monitored." % numbers,
+                    "title": entry["title"],
+                    "detail": "Delete the selected episodes and stop Sonarr from downloading them again. Other seasons stay as they are.",
                 })
         else:
             raise RemovalError("Unknown item %s" % chosen["id"])
@@ -127,7 +131,8 @@ def plan(cfg: Config, selection: List[Dict], store=None) -> Dict:
         actions.append({
             "service": "Transmission",
             "action": "remove torrents",
-            "detail": "Remove %d matching torrent%s and their local data." % (
+            "title": "",
+            "detail": "Remove %d torrent%s and their downloaded files from Transmission." % (
                 len(torrent_ids), "" if len(torrent_ids) == 1 else "s"),
         })
     return {
@@ -148,14 +153,19 @@ def execute(cfg: Config, selection: List[Dict], store=None) -> Dict:
             for season in item.get("seasons") or []:
                 _FIXTURE_REMOVED.add(season["id"])
         return {"ok": True, "bytes": planned["bytes"], "count": planned["count"],
+                "deleted": [item["id"] for item in planned["items"]],
+                "results": [{"id": item["id"], "title": item["title"], "ok": True}
+                            for item in planned["items"]],
                 "fixture": True}
 
     radarr = Radarr(cfg.radarr_url, cfg.radarr_api_key)
     sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key)
     index = library.cached_index(cfg, store)
     done = []
-    try:
-        for item in planned["items"]:
+    results = []
+    freed = 0
+    for item in planned["items"]:
+        try:
             if item["kind"] == "movie" and str(item["id"]).startswith("plex-"):
                 _delete_plex_movie(cfg, store, item)
             elif item["kind"] == "movie":
@@ -168,27 +178,27 @@ def execute(cfg: Config, selection: List[Dict], store=None) -> Dict:
                 series_id = int(item["id"].split("-", 1)[1])
                 _delete_seasons(sonarr, index, series_id, item["seasons"])
             done.append(item["id"])
-        if planned["torrents"]:
+            freed += int(item["bytes"])
+            results.append({"id": item["id"], "title": item["title"], "ok": True})
+        except (ServiceError, RemovalError) as exc:
+            results.append({"id": item["id"], "title": item["title"], "ok": False,
+                            "error": str(exc)})
+    if planned["torrents"] and done:
+        try:
             client = library._torrent_client(cfg)
             if client is None:
                 raise RemovalError("Transmission is not configured, so the torrent was left in place", 502)
             transmission.remove_torrents(client, planned["torrents"], delete_data=True)
-    except ServiceError as exc:
-        library.invalidate()
-        raise RemovalError(
-            "Could not finish the removal (%s). Some items may already have been deleted." % exc,
-            502,
-        ) from None
-    except transmission.TransmissionError as exc:
-        library.invalidate()
-        raise RemovalError(str(exc), 502) from None
+        except (transmission.TransmissionError, RemovalError) as exc:
+            results.append({"id": "", "title": "Transmission", "ok": False, "error": str(exc)})
     library.invalidate()
     try:
         library.sync(cfg, store, full=False, force=True)
     except Exception:
         pass
-    return {"ok": True, "bytes": planned["bytes"], "count": planned["count"],
-            "deleted": done, "fixture": False}
+    failed = [row for row in results if not row["ok"]]
+    return {"ok": not failed, "bytes": freed, "count": len(done),
+            "deleted": done, "results": results, "fixture": False}
 
 
 def _plex_files(entry: Dict, store=None) -> List[str]:

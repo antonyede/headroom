@@ -173,6 +173,8 @@ class FakeServices:
             length = int(query.get("length", ["50"])[0])
             chunk = rows[start:start + length]
             return FakeResponse(_ok({"data": chunk, "recordsFiltered": len(rows)}))
+        if cmd in ("get_server_info", "get_servers_info"):
+            return FakeResponse(_ok({"pms_identifier": "preview-server"}))
         if cmd == "get_users":
             return FakeResponse(_ok([
                 {"user_id": 1, "username": "mira", "friendly_name": "Mira",
@@ -345,8 +347,11 @@ def _sync(cfg, store):
     return library.sync(cfg, store, full=True)
 
 
-def test_live_library_matches_and_ranks(live_env):
+def test_live_library_matches_and_ranks(live_env, monkeypatch):
     cfg, store, mon, fake, _conf = live_env
+    # History backfill runs overnight. Keep this check on a daytime clock.
+    daytime = 1798369200  # 27 Dec 2026 12:00 UTC
+    monkeypatch.setattr("time.time", lambda: daytime)
     result = _sync(cfg, store)
     assert result["ok"]
     assert not any("/api/v3/episodefile" in call["url"] for call in fake.calls)
@@ -608,6 +613,8 @@ class LargeLibrary(FakeServices):
             rows = [{"id": 9, "date": 1700001000, "user": "mira", "media_type": "movie",
                      "rating_key": 20000, "title": "Film 0", "year": 2020}]
             return self._page(rows, query)
+        if cmd in ("get_server_info", "get_servers_info"):
+            return FakeResponse(_ok({"pms_identifier": "preview-server"}))
         if cmd == "get_users":
             return FakeResponse(_ok([
                 {"user_id": 1, "username": "mira", "friendly_name": "Mira",

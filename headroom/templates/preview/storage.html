@@ -43,14 +43,6 @@
     {{ state_panel('empty', 'No scan yet', 'The first scan starts about a minute after Headroom starts, then runs every few hours.', glyph='clock') }}
   </section>
 {% else %}
-  <section id="folders" aria-labelledby="folders-title">
-    <h2 id="folders-title" class="group-title">Largest folders {{ info('Sonarr and Radarr hard-link files from your downloads into your libraries. Those files only free space once every copy is gone, so “frees” shows what deleting a folder would actually give back.', 'Why some folders free less than their size') }}</h2>
-    <div class="group folders" data-folders data-src="{{ url_for('preview.api_directories') }}">
-      <nav class="crumbs" aria-label="Folder path" data-crumbs hidden></nav>
-      <ol class="dirs" data-dirs><li class="dirs-empty">Loading folders…</li></ol>
-    </div>
-  </section>
-
   {% set L = report.leftovers %}
   <section id="cleanup" aria-labelledby="cleanup-title">
     <h2 id="cleanup-title" class="group-title">Clean up</h2>
@@ -118,6 +110,14 @@
           {% else %}<p>No duplicates found.</p>{% endif %}
         </div>
       </details>
+    </div>
+  </section>
+
+  <section id="folders" aria-labelledby="folders-title">
+    <h2 id="folders-title" class="group-title">Largest folders {{ info('Sonarr and Radarr hard-link files from your downloads into your libraries. Those files only free space once every copy is gone, so “frees” shows what deleting a folder would actually give back.', 'Why some folders free less than their size') }}</h2>
+    <div class="group folders" data-folders data-src="{{ url_for('preview.api_directories') }}">
+      <nav class="crumbs" aria-label="Folder path" data-crumbs hidden></nav>
+      <ol class="dirs" data-dirs><li class="dirs-empty">Loading folders…</li></ol>
     </div>
   </section>
 

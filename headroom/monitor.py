@@ -139,7 +139,7 @@ class Monitor:
                           junk=self._junk_patterns(),
                           top_files=self.cfg.largest_files,
                           dup_min=self.cfg.duplicate_min_mb * 1024 * 1024)
-            report = build_report(result, tr)
+            report = build_report(result, tr, library.library_guard(self.cfg, self.store))
             self.store.save_scan(self.cfg.scan_path, result["total"], result["dirs"],
                                  time.time() - started, result["freeable"], report)
             self.scan_error = None
@@ -214,7 +214,7 @@ class Monitor:
         }
 
 
-def build_report(result: Dict, tr: Dict) -> Dict:
+def build_report(result: Dict, tr: Dict, guard: Optional[Dict] = None) -> Dict:
     """Turn a scan result into the "space you could free" report."""
     root = result["root"]
 
@@ -226,6 +226,7 @@ def build_report(result: Dict, tr: Dict) -> Dict:
     snap = tr["snapshot"]
     if snap:
         items = transmission.find_leftovers(result["watch"], snap, tr["read_at"])
+        items = transmission.without_library(items, guard if guard is not None else {})
         for it in items:
             it["path"] = rel(it["path"])
         leftovers.update(
