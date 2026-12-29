@@ -6,6 +6,58 @@
 <button type="button" class="tip-btn info" data-tip="{{ text }}" aria-label="{{ label }}">{{ icon('info') }}</button>
 {%- endmacro %}
 
+{% macro theme_choices() %}
+<div class="theme-seg" role="radiogroup" aria-label="Appearance">
+  <button type="button" role="radio" data-theme-choice="system" aria-checked="true">System</button>
+  <button type="button" role="radio" data-theme-choice="light" aria-checked="false">Light</button>
+  <button type="button" role="radio" data-theme-choice="dark" aria-checked="false">Dark</button>
+</div>
+{% endmacro %}
+
+{% macro refresh_control(sync) %}
+{% if sync.live %}
+<button type="button" class="nav-control tip-btn" data-refresh data-url="{{ url_for('preview.api_refresh') }}"
+        data-tip="{{ sync.label }}{% if sync.tip %}&#10;{{ sync.tip }}{% endif %}"
+        aria-label="Refresh library. {{ sync.label }}" {% if not sync.can_refresh %}disabled{% endif %}>
+  {{ icon('refresh') }}
+  <span class="nav-refresh-text">
+    <span class="nav-refresh-label">Refresh</span>
+    <span class="nav-refresh-status">{{ sync.label }}</span>
+  </span>
+</button>
+{% else %}
+<button type="button" class="nav-control" data-refresh-sample aria-label="Refresh library">
+  {{ icon('refresh') }}
+  <span class="nav-refresh-text">
+    <span class="nav-refresh-label">Refresh</span>
+    <span class="nav-refresh-status">Sample data</span>
+  </span>
+</button>
+{% endif %}
+{% endmacro %}
+
+{% macro nav_controls(sync, fixture_mode, active) %}
+<a class="nav-control" href="{{ url_for('preview.settings') }}"{% if active == 'settings' %} aria-current="page"{% endif %}>
+  {{ icon('settings') }}<span>Settings</span>
+</a>
+{{ refresh_control(sync) }}
+{{ theme_choices() }}
+{% endmacro %}
+
+{% macro phone_more(sync, active) %}
+<details class="phone-more" data-menu>
+  <summary aria-label="More">{{ icon('more') }}</summary>
+  <div class="menu-panel phone-more-panel">
+    <a class="nav-control" href="{{ url_for('preview.settings') }}"{% if active == 'settings' %} aria-current="page"{% endif %}>
+      {{ icon('settings') }}<span>Settings</span>
+    </a>
+    {{ refresh_control(sync) }}
+    <p class="phone-more-label">Appearance</p>
+    {{ theme_choices() }}
+  </div>
+</details>
+{% endmacro %}
+
 {% macro preview_menu(active, state) %}
 <details class="preview-menu">
   <summary><span class="preview-dot" aria-hidden="true"></span>Sample data</summary>
@@ -61,30 +113,29 @@
 {%- endmacro %}
 
 {% macro how_far(progress) -%}
-{{ progress|replace('Reached ', 'up to ')|replace('Finished', 'finished') }}
+{{ progress|replace('Reached ', 'up to ') }}
 {%- endmacro %}
 
 {# Who, how far and when, newest first. #}
 {% macro watch_lines(item, limit=2) -%}
-{%- for w in item.watchers[:limit] %}
-<span class="watch-line"><b>{{ w.name }}</b> <span>{{ how_far(w.progress) }}</span> <span>{{ w.last_watched_ts|ago }}</span></span>
+{%- if item.never %}
+<span class="watch-line">Never watched</span>
+{%- elif item.watchers %}
+<span class="watch-line">{% if item.watchers[0].progress and 'artly' in (item.watchers[0].progress or '') %}Partly watched{% else %}Last watched{% endif %}{% if item.last_watched_ts %} · {{ item.last_watched_ts|ago }}{% endif %}{% if item.watchers|length > 1 %} · {{ item.watchers|length }} viewers{% endif %}</span>
 {%- else %}
-<span class="watch-line"><b>Never watched</b> <span>added {{ item.added_ts|ago }}</span></span>
-{%- endfor %}
-{%- if item.watchers|length > limit %}
-<span class="watch-line">and {{ item.watchers|length - limit }} more</span>
+<span class="watch-line">{% if item.last_watched_ts %}Last watched · {{ item.last_watched_ts|ago }}{% else %}Watched{% endif %}</span>
 {%- endif %}
 {%- endmacro %}
 
 {% macro watch_history(item) %}
-{% if item.watchers %}
+{% if item.watchers and item.watchers[0].history %}
 <ul class="watchers">
   {% for w in item.watchers %}
   <li>
     <details class="watcher">
       <summary>
         <span class="avatar" style="--hue: {{ w.hue }}" aria-hidden="true">{{ w.initial }}</span>
-        <span class="watcher-name">{{ w.name }}{% if w.inactive %} <small>away</small>{% endif %}</span>
+        <span class="watcher-name">{{ w.name|showname }}{% if w.inactive %} <small>Inactive</small>{% endif %}</span>
         <span class="watcher-far">{{ how_far(w.progress) }}</span>
         <span class="watcher-when">{{ w.last_watched_ts|ago }}</span>
         {{ icon('chevron', 'disclosure') }}
@@ -97,7 +148,7 @@
             <tr>
               <td>{{ h.ts|day }}</td>
               {% if item.kind != 'movie' %}<td>{{ h.episode or '–' }}</td>{% endif %}
-              <td>{% if h.complete %}Finished{% else %}{{ h.percent }}%{% endif %}</td>
+              <td>{{ h.label or ('Watched' if h.complete else 'Started') }}</td>
             </tr>
             {% endfor %}
           </tbody>
@@ -109,9 +160,23 @@
 </ul>
 {% elif item.history_pending %}
 <p class="card-sub">Loading watch history…</p>
+{% elif item.last_watched_ts %}
+<p class="card-sub">Unknown user · Played{% if item.play_count %} {{ item.play_count }} time{% if item.play_count != 1 %}s{% endif %}{% endif %} · last {{ item.last_watched_ts|ago }} (before history was recorded)</p>
 {% else %}
-<p class="card-sub">No one in the household has played this.</p>
+<p class="card-sub">{% if item.never %}No one has watched this.{% elif item.partial %}Plex shows this as partly watched. No viewing history is available.{% else %}No viewing history is available.{% endif %}</p>
 {% endif %}
+{% endmacro %}
+
+{% macro row_menu(name, links, detail=None) %}
+<details class="menu row-menu" data-menu>
+  <summary class="icon-btn" aria-label="More for {{ name }}">{{ icon('more') }}</summary>
+  <div class="menu-panel">
+    <button type="button" class="menu-item" data-file-sheet{% if detail %} data-file-text="{{ detail }}"{% endif %}>File details</button>
+    {% for link in links or [] %}
+    <a href="{{ link.url }}" target="_blank" rel="noopener noreferrer" data-ext>{{ link.label }}{{ icon('open') }}</a>
+    {% endfor %}
+  </div>
+</details>
 {% endmacro %}
 
 {% macro open_in(links, name) %}
@@ -128,14 +193,7 @@
 {% endmacro %}
 
 {% macro index_sentence(e) -%}
-{%- if e.status == 'ranked' -%}
-{{ e.reclaim_bytes|size }} × {{ '%.1f'|format(e.months_idle) }} months since it was {{ 'watched' if e.basis == 'watched' else 'added' }}
-{%- if e.favourite %}, halved for a favourite{% endif %} = index {{ '{:,}'.format(e.index) }}
-{%- elif e.status == 'new' -%}
-Not ranked yet: added less than 90 days ago
-{%- else -%}
-Not ranked: nothing before the current season
-{%- endif -%}
+{{- e.status_tip or '' -}}
 {%- endmacro %}
 
 {% macro file_details(e) -%}
@@ -143,30 +201,38 @@ Not ranked: nothing before the current season
 {%- endmacro %}
 
 {% macro entry_row(e) %}
-<li class="item" data-id="{{ e.id }}">
+<li class="item" data-id="{{ e.id }}" data-quality="{{ e.quality or '' }}" data-codec="{{ e.codec or '' }}" data-added="{{ e.added_ts|day }}" data-manager="{{ e.manager or '' }}" data-path="{{ e.path or '' }}" data-year="{{ e.year or '' }}"{% if e.last_watched_ts %} data-last="{{ e.last_watched_ts }}"{% endif %}>
   <div class="item-row">
     <label class="check">
       <input type="checkbox" data-select>
       <span class="sr-only">Select {{ e.title }}</span>
     </label>
     <button type="button" class="item-main" aria-expanded="false" aria-controls="detail-{{ e.id }}">
-      <span class="art">{{ poster(e.kind, e.poster_url) }}<span class="rank" data-rank>{{ e.rank or '' }}</span></span>
+      <span class="row-chevron-wrap">{{ icon('chevron', 'row-chevron') }}</span>
+      <span class="art">{{ poster(e.kind, e.poster_url) }}</span>
       <span class="item-text">
-        <span class="item-title">{{ e.title }} <span class="item-subtitle">{{ e.year }}</span></span>
+        <span class="item-title">{{ e.title }}</span>
+        <span class="item-meta"><span class="type-icon" title="{{ 'Movie' if e.kind == 'movie' else 'TV Show' }}">{{ icon('movie' if e.kind == 'movie' else 'season') }}<span class="sr-only">{{ 'Movie' if e.kind == 'movie' else 'TV Show' }}</span></span>{% if e.kind != 'movie' and e.reclaim_label %} {{ e.reclaim_label }}{% endif %}</span>
         {{ watch_lines(e) }}
+        <span class="watch-line added-line" data-tip="{% if e.added_note %}{{ e.added_note }} · {% endif %}{{ e.added_ts|day }}">Added {{ e.added_ts|ago }}</span>
       </span>
     </button>
     <button type="button" class="tip-btn item-size" data-score data-tip="{{ index_sentence(e) }}{% if e.notes %}&#10;{{ e.notes|join('&#10;'|safe) }}{% endif %}">
-      <span data-size>{{ (e.reclaim_bytes or e.bytes)|size }}</span>
-      <small data-size-note>{% if e.status == 'ranked' %}index {{ '{:,}'.format(e.index) }}{% else %}not ranked{% endif %}</small>
+      <span data-size>{% if e.size_label and not (e.reclaim_bytes or e.bytes) %}{{ e.size_label }}{% else %}{{ (e.reclaim_bytes or e.bytes)|size }}{% endif %}</span>
+      <small data-size-note>{% if e.status == 'ranked' %}Deletability {{ '{:,}'.format(e.index) }}{% elif e.status == 'new' %}protected{% else %}not ranked{% endif %}</small>
     </button>
-    <button type="button" class="keep" data-keep data-tip="Keep: leave it off the list" aria-pressed="{{ 'true' if e.kept else 'false' }}" aria-label="Keep {{ e.title }}">
+    <button type="button" class="keep tip-btn" data-keep data-tip="Keep" aria-pressed="{{ 'true' if e.kept else 'false' }}" aria-label="Keep {{ e.title }}">
       <span class="keep-off">{{ icon('shield') }}</span><span class="keep-on">{{ icon('shield-on') }}</span>
     </button>
+    {{ row_menu(e.title, e.links) }}
   </div>
-  <div class="item-detail" id="detail-{{ e.id }}" hidden>
-    <p class="index-line">{{ index_sentence(e) }}</p>
-    {% if e.notes %}<p class="index-note">{{ e.notes|join(' ') }}</p>{% endif %}
+  <div class="item-detail" id="detail-{{ e.id }}" hidden
+       data-detail-url="{{ url_for('preview.api_item_detail', id=e.id) }}"></div>
+</li>
+{% endmacro %}
+
+{% macro entry_detail(e) %}
+    {% if e.year %}<p class="card-sub">{{ e.year }}</p>{% endif %}
 
     {% if e.kind == 'show' %}
     <div class="show-actions">
@@ -176,6 +242,13 @@ Not ranked: nothing before the current season
         <label><input type="radio" name="action-{{ e.id }}" value="all"><span>Whole show</span></label>
       </fieldset>
       <p class="action-note" data-action-note aria-live="polite"></p>
+      <label class="season-override">Current season
+        <select data-current-season data-show="{{ e.id }}">
+          {% for s in e.seasons %}
+          <option value="{{ s.number }}"{% if s.role == 'current' %} selected{% endif %}>Season {{ s.number }}</option>
+          {% endfor %}
+        </select>
+      </label>
       <ul class="seasons">
         {% for s in e.seasons %}
         <li data-season="{{ s.id }}">
@@ -188,7 +261,7 @@ Not ranked: nothing before the current season
             </span>
             <span class="season-size">{{ s.bytes|size }}</span>
           </label>
-          {{ info(s.note ~ '\nAdded ' ~ (s.added_ts|day) ~ ('\nLast watched ' ~ (s.last_watched_ts|day) if s.last_watched_ts else '\nNever watched'), 'About season ' ~ s.number) }}
+            <span class="season-when">{% if s.last_watched_ts %}Last watched {{ s.last_watched_ts|ago }}{% else %}Never watched{% endif %} · Added {{ s.added_ts|ago }}</span>
         </li>
         {% endfor %}
       </ul>
@@ -196,28 +269,29 @@ Not ranked: nothing before the current season
     {% endif %}
 
     <h3>Watch history</h3>
-    <div data-item-history data-id="{{ e.id }}" data-pending="{{ '1' if e.history_pending else '0' }}"
+    <div data-item-history data-id="{{ e.id }}" data-pending="1"
          data-url="{{ url_for('preview.api_item_history') }}">
-    {{ watch_history(e) }}
+      <div class="history-skeleton" role="status">
+        <span class="sr-only">Loading watch history…</span>
+        <span class="sk sk-line w2"></span>
+        <span class="sk sk-line short"></span>
+      </div>
     </div>
 
     <div class="detail-foot">
-      {{ open_in(e.links, e.title) }}
-      <button type="button" class="tip-btn btn btn-small" data-tip="{{ file_details(e) }}">File details</button>
+      <button type="button" class="btn btn-small keep keep-detail tip-btn" data-keep data-tip="Keep" aria-pressed="{{ 'true' if e.kept else 'false' }}" aria-label="Keep {{ e.title }}">{{ icon('shield') }}</button>
     </div>
-  </div>
-</li>
 {% endmacro %}
 
 {% macro target_form(action, submit, value=300) %}
 <form class="target-form" data-target-form method="get" action="{{ action }}">
   <label class="target-field">
-    <span>Free</span>
+    <span>Free up</span>
     <input type="number" name="target" inputmode="numeric" min="1" max="2000" step="1" value="{{ value }}" required aria-label="Space to free, in GB">
     <small>GB</small>
   </label>
   <span class="presets">
-    {% for n in [100, 300, 500] %}<button type="button" class="btn btn-small" data-preset="{{ n }}">{{ n }} GB</button>{% endfor %}
+    {% for n in [100, 300, 500] %}<button type="button" class="preset-chip" data-preset="{{ n }}" aria-pressed="false">{{ n }} GB</button>{% endfor %}
   </span>
   <button type="submit" class="btn btn-primary">{{ submit }}</button>
 </form>

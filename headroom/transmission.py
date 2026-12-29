@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -160,6 +161,75 @@ def remove_torrents(client: Client, ids: List[int], delete_data: bool = True) ->
     if not ids:
         return
     client.call("torrent-remove", {"ids": list(ids), "delete-local-data": bool(delete_data)})
+
+
+def _folder_title(name: str) -> str:
+    from . import match
+    text = match.norm_title(name)
+    return re.sub(r"\s+(?:19|20)\d{2}$", "", text).strip()
+
+
+def _absolute(path: str, root: str = "") -> str:
+    text = str(path or "")
+    if not text:
+        return ""
+    if root and not os.path.isabs(text):
+        text = os.path.join(root, text)
+    return os.path.realpath(text)
+
+
+def without_library(items: List[Dict], guard: Optional[Dict] = None,
+                    root: str = "") -> List[Dict]:
+    """Drop leftovers that are library content or a hardlink of library files.
+
+    Library content includes Sonarr and Radarr paths, Plex section roots, and
+    file paths Plex knows about. A download stays listed when its files are
+    not in the library, even if it shares a title with a library item.
+    `root` is the scan root. Cached reports store leftover paths relative to
+    that root, while library paths are absolute.
+    """
+    if guard is None:
+        return items
+    if not (guard.get("paths") or guard.get("inodes")):
+        return list(items)
+    paths = [_absolute(path) for path in guard.get("paths") or [] if path]
+    inodes = set(guard.get("inodes") or [])
+    kept = []
+    for item in items:
+        path = _absolute(item.get("path") or "", root)
+        if any(path == lib or path.startswith(lib + os.sep) for lib in paths if lib):
+            continue
+        if _library_share(path, inodes) >= 0.95:
+            continue
+        kept.append(item)
+    return kept
+
+
+def _library_share(path: str, inodes: set) -> float:
+    """Share of this file or folder whose bytes are library hardlinks."""
+    if not inodes or not path or not os.path.exists(path):
+        return 0.0
+    total = 0
+    shared = 0
+    if os.path.isdir(path):
+        targets = []
+        for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+            for name in filenames:
+                targets.append(os.path.join(dirpath, name))
+    else:
+        targets = [path]
+    for target in targets:
+        try:
+            info = os.stat(target, follow_symlinks=False)
+        except OSError:
+            continue
+        size = int(info.st_size or 0)
+        total += size
+        if (info.st_dev, info.st_ino) in inodes:
+            shared += size
+    if total <= 0:
+        return 0.0
+    return shared / float(total)
 
 
 def find_leftovers(entries: Dict[str, List], snap: Snapshot,

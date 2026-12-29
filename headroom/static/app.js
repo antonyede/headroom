@@ -388,7 +388,7 @@
       if (L.unscanned.length) intro += " Not checked, because they are outside the scanned folder: " +
         L.unscanned.map(function (f) { return "<code>" + esc(f) + "</code>"; }).join(", ") + ".";
       lrows = L.items.map(function (it) {
-        return item(showPath(root, it.path) + (it.is_dir ? "/" : ""), fmtBytes(it.bytes),
+        return item(showPath(root, it.path) + (it.is_dir ? "/" : ""), fmtBytes(it.freeable),
           [ageText(it.mtime), freesLine(it)]);
       });
     }
