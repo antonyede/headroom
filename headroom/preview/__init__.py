@@ -8,6 +8,7 @@ import secrets
 
 from flask import (Blueprint, abort, current_app, jsonify, redirect, render_template,
                    request, session, url_for)
+from markupsafe import Markup, escape
 
 from .. import __version__, library, removal, replace, snapshots
 from ..servarr import ServiceError
@@ -711,6 +712,29 @@ def count_filter(value):
 @bp.app_template_filter("showname")
 def showname_filter(value):
     return model.display_name(value)
+
+
+@bp.app_template_filter("breakable")
+def breakable_filter(value):
+    """Let long filenames wrap after separators instead of mid-token."""
+    text = str(escape(value or ""))
+    for sep in ("/", ".", "_", "-"):
+        text = text.replace(sep, sep + "<wbr>")
+    return Markup(text)
+
+
+@bp.app_template_filter("filename_parts")
+def filename_parts_filter(value):
+    """Split a download name so the extension can stay visible beside an ellipsis."""
+    name = str(value or "")
+    lower = name.lower()
+    for ext in (".mkv.part", ".mp4.part", ".avi.part", ".m4v.part", ".part"):
+        if lower.endswith(ext):
+            return name[: -len(ext)], name[-len(ext) :]
+    if "." in name[1:]:
+        stem, ext = name.rsplit(".", 1)
+        return stem + ".", ext
+    return name, ""
 
 
 @bp.app_template_filter("ago")

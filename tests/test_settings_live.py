@@ -6,7 +6,7 @@ from test_backend import live_env, _auth_client
 from test_fixture_race import _live_payloads
 
 
-FIXTURE_USERS = {"Nora", "Theo", "Priya", "Sam", "Wren"}
+FIXTURE_USERS = {"Nora", "Theo", "Priya", "Sam", "Wren", "Alexandria Montgomery-Whitfield"}
 
 
 LIVE_USERS = ["Ada Plex", "Bo Plex", "Cy Plex", "Dee Plex", "Eli Plex"]

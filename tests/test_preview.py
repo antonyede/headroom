@@ -20,7 +20,7 @@ Disk quotas for user test (uid 1000):
 OUT
 """
 
-CAST = {"Nora", "Theo", "Priya", "Sam", "Wren"}
+CAST = {"Nora", "Theo", "Priya", "Sam", "Wren", "Alexandria Montgomery-Whitfield"}
 FIXTURES = Path(model.FIXTURES_DIR)
 TEMPLATES = Path(__file__).resolve().parents[1] / "headroom" / "templates" / "preview"
 PAGES = ("/headroom/", "/headroom/reclaim",
@@ -740,7 +740,9 @@ def test_incomplete_delete_requires_a_password(env):
     assert denied.status_code == 403
     page = client.get("/headroom/look/incomplete")
     assert page.status_code == 200
-    assert b"harbour-notes-s02.mkv.part" in page.data
+    assert b"Star.Wars" in page.data
+    assert b"Revenge.of.the.Sith" in page.data
+    assert b"mkv.part" in page.data
     h264 = client.get("/headroom/look/h264")
     assert h264.status_code == 200
     assert b"estimate" in h264.data

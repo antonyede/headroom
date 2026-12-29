@@ -1,5 +1,5 @@
 /* App shell only. Pages stay network-first and library data is never cached. */
-var CACHE = "headroom-shell-v2";
+var CACHE = "headroom-shell-v8";
 var SHELL = [
   "static/preview/preview.css",
   "static/preview/preview.js",

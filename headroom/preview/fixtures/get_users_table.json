@@ -3,8 +3,8 @@
     "result": "success",
     "message": null,
     "data": {
-      "recordsFiltered": 5,
-      "recordsTotal": 5,
+      "recordsFiltered": 6,
+      "recordsTotal": 6,
       "draw": 1,
       "data": [
         {
@@ -91,6 +91,23 @@
           "keep_history": 1,
           "deleted_user": 0,
           "last_seen": 1777662000
+        },
+        {
+          "row_id": 6,
+          "user_id": 16,
+          "username": "Alexandria Montgomery-Whitfield",
+          "friendly_name": "Alexandria Montgomery-Whitfield",
+          "thumb": "https://plex.example/avatar/alexandria",
+          "email": "",
+          "is_active": 1,
+          "is_admin": 0,
+          "is_home_user": 1,
+          "is_allow_sync": 0,
+          "is_restricted": 0,
+          "do_notify": 0,
+          "keep_history": 1,
+          "deleted_user": 0,
+          "last_seen": 1798225200
         }
       ]
     }

@@ -32,7 +32,7 @@
       <button type="button" class="item-main" aria-expanded="false" aria-controls="big-{{ item.id }}">
         {{ poster('movie' if item.kind == 'movie' else 'show', item.poster_url) }}
         <span class="item-text">
-          <span class="item-title">{{ item.title }} <span class="item-subtitle">{{ item.subtitle }}</span></span>
+          <span class="item-heading"><span class="item-title">{{ item.title }}</span>{% if item.subtitle %} <span class="item-subtitle">{{ item.subtitle }}</span>{% endif %}</span>
           <span class="item-meta"><span class="badge">{{ item.quality }}</span> Save about {{ item.savings_bytes|size }}</span>
         <span class="compare-legend">Current {{ item.bytes|size }} → Typical {{ item.typical_bytes|size }}</span>
         </span>

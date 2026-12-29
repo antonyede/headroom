@@ -121,9 +121,9 @@
 {%- if item.never %}
 <span class="watch-line">Never watched</span>
 {%- elif item.watchers %}
-<span class="watch-line">{% if item.watchers[0].progress and 'artly' in (item.watchers[0].progress or '') %}Partly watched{% else %}Last watched{% endif %}{% if item.last_watched_ts %} · {{ item.last_watched_ts|ago }}{% endif %}{% if item.watchers|length > 1 %} · {{ item.watchers|length }} viewers{% endif %}</span>
+<span class="watch-line">{% if item.watchers[0].progress and 'artly' in (item.watchers[0].progress or '') %}Partly watched{% else %}Last watched{% endif %}{% if item.last_watched_ts %} · <span class="when">{{ item.last_watched_ts|ago }}</span>{% endif %}{% if item.watchers|length > 1 %} · {{ item.watchers|length }} viewers{% endif %}</span>
 {%- else %}
-<span class="watch-line">{% if item.last_watched_ts %}Last watched · {{ item.last_watched_ts|ago }}{% else %}Watched{% endif %}</span>
+<span class="watch-line">{% if item.last_watched_ts %}Last watched · <span class="when">{{ item.last_watched_ts|ago }}</span>{% else %}Watched{% endif %}</span>
 {%- endif %}
 {%- endmacro %}
 

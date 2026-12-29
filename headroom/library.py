@@ -217,7 +217,10 @@ def view_looks_like_fixture(view: Optional[Dict[str, Any]]) -> bool:
     look = view.get("look") or {}
     music = look.get("music") or {}
     names = {str(item.get("name") or "") for item in (look.get("incomplete") or {}).get("items") or []}
-    return int(music.get("count") or 0) == 3184 and "harbour-notes-s02.mkv.part" in names
+    return int(music.get("count") or 0) == 3184 and (
+        "harbour-notes-s02.mkv.part" in names
+        or "Star.Wars.Episode.III.Revenge.of.the.Sith.2005.2160p.UHD.BluRay.REMUX.HDR.TrueHD.7.1.mkv.part" in names
+    )
 
 
 def _library_counts(view: Optional[Dict[str, Any]]) -> Tuple[int, int]:

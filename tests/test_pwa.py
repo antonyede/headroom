@@ -39,6 +39,15 @@ def test_manifest_describes_the_headroom_app(env):
         assert icon_resp.data[:8] == b"\x89PNG\r\n\x1a\n"
     touch = client.get("/headroom/static/preview/icons/apple-touch-icon.png")
     assert touch.status_code == 200
+    assert touch.data[:8] == b"\x89PNG\r\n\x1a\n"
+
+    def png_size(data):
+        return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+
+    assert png_size(client.get("/headroom/static/preview/icons/icon-192.png").data) == (192, 192)
+    assert png_size(client.get("/headroom/static/preview/icons/icon-512.png").data) == (512, 512)
+    assert png_size(client.get("/headroom/static/preview/icons/icon-maskable-512.png").data) == (512, 512)
+    assert png_size(touch.data) == (180, 180)
 
 
 def test_service_worker_caches_only_the_shell(env):
