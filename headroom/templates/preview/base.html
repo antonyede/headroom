@@ -27,7 +27,8 @@
             ('overview', 'Overview', 'preview.overview'),
             ('reclaim', 'Reclaim', 'preview.reclaim'),
             ('oversized', 'Oversized', 'preview.oversized'),
-            ('storage', 'Files', 'preview.storage')] %}
+            ('storage', 'Files', 'preview.storage'),
+            ('settings', 'Settings', 'preview.settings')] %}
         <li>
           <a href="{{ url_for(endpoint) }}"{% if active == key %} aria-current="page"{% endif %}>
             {{ icon(key) }}<span>{{ label }}</span>
@@ -39,13 +40,14 @@
     </nav>
 
     <main id="main" class="main" tabindex="-1">
-      {% if sync.live %}
-      <div class="sync-line">
-        <button type="button" class="tip-btn" data-tip="{{ sync.tip }}">{{ sync.label }}</button>
-        <button type="button" class="btn" data-refresh data-url="{{ url_for('preview.api_refresh') }}"
-                {% if not sync.can_refresh %}disabled{% endif %}>Refresh now</button>
+      <div class="page-tools">
+        <a class="icon-btn tip-btn" href="{{ url_for('preview.settings') }}" data-tip="Settings" aria-label="Settings">{{ icon('gear') }}</a>
+        {% if sync.live %}
+        <button type="button" class="icon-btn tip-btn refresh-btn" data-refresh data-url="{{ url_for('preview.api_refresh') }}"
+                data-tip="{{ sync.label }}{% if sync.tip %}&#10;{{ sync.tip }}{% endif %}"
+                aria-label="Refresh library. {{ sync.label }}" {% if not sync.can_refresh %}disabled{% endif %}>{{ icon('refresh') }}</button>
+        {% endif %}
       </div>
-      {% endif %}
       {% block content %}{% endblock %}
       {% if fixture_mode %}<footer class="page-foot">{{ preview_menu(active, state) }}</footer>{% endif %}
     </main>
