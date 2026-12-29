@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -160,6 +161,73 @@ def remove_torrents(client: Client, ids: List[int], delete_data: bool = True) ->
     if not ids:
         return
     client.call("torrent-remove", {"ids": list(ids), "delete-local-data": bool(delete_data)})
+
+
+def _folder_title(name: str) -> str:
+    from . import match
+    text = match.norm_title(name)
+    return re.sub(r"\s+(?:19|20)\d{2}$", "", text).strip()
+
+
+def _absolute(path: str, root: str = "") -> str:
+    text = str(path or "")
+    if not text:
+        return ""
+    if root and not os.path.isabs(text):
+        text = os.path.join(root, text)
+    return os.path.realpath(text)
+
+
+def without_library(items: List[Dict], guard: Optional[Dict] = None,
+                    root: str = "") -> List[Dict]:
+    """Drop leftovers that are library folders, library paths, or hardlinks.
+
+    `root` is the scan root. Cached reports store leftover paths relative to
+    that root, while library paths are absolute.
+    """
+    if guard is None:
+        return items
+    if not (guard.get("paths") or guard.get("titles")):
+        return list(items)
+    paths = [_absolute(path) for path in guard.get("paths") or [] if path]
+    titles = set()
+    for title in guard.get("titles") or []:
+        cleaned = _folder_title(title)
+        if cleaned:
+            titles.add(cleaned)
+    inodes = set(guard.get("inodes") or [])
+    kept = []
+    for item in items:
+        path = _absolute(item.get("path") or "", root)
+        title = _folder_title(os.path.basename(path))
+        if title and (title in titles or any(title.startswith(known + " ") for known in titles if known)):
+            continue
+        if any(path == lib or path.startswith(lib + os.sep) or lib.startswith(path + os.sep)
+               for lib in paths if lib):
+            continue
+        if _shares_inode(path, inodes):
+            continue
+        kept.append(item)
+    return kept
+
+
+def _shares_inode(path: str, inodes: set) -> bool:
+    if not inodes or not path or not os.path.exists(path):
+        return False
+    targets = [path]
+    if os.path.isdir(path):
+        targets = []
+        for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+            for name in filenames:
+                targets.append(os.path.join(dirpath, name))
+    for target in targets:
+        try:
+            info = os.stat(target, follow_symlinks=False)
+        except OSError:
+            return True
+        if (info.st_dev, info.st_ino) in inodes:
+            return True
+    return False
 
 
 def find_leftovers(entries: Dict[str, List], snap: Snapshot,

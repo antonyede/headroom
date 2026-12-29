@@ -1,0 +1,37 @@
+{
+  "incomplete": [
+    {
+      "id": "partial-1",
+      "name": "harbour-notes-s02.mkv.part",
+      "path": "downloads/harbour-notes-s02.mkv.part",
+      "bytes": 3221225472
+    },
+    {
+      "id": "partial-2",
+      "name": "paper-lantern.cyberducksegment",
+      "path": "downloads/paper-lantern.cyberducksegment",
+      "bytes": 1073741824
+    }
+  ],
+  "music": {
+    "bytes": 25769803776,
+    "files": 3184,
+    "artists": [
+      {
+        "name": "North Quay",
+        "bytes": 12884901888,
+        "files": 1402
+      },
+      {
+        "name": "Glass Ensemble",
+        "bytes": 8589934592,
+        "files": 980
+      },
+      {
+        "name": "Field Notes",
+        "bytes": 4294967296,
+        "files": 802
+      }
+    ]
+  }
+}
