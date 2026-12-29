@@ -690,6 +690,7 @@ button.dir:hover .dir-name { color: var(--accent); }
   .presets { order: 3; width: 100%; }
   .presets .btn { flex: 1; }
   .toolbar { flex-direction: column; align-items: stretch; }
+  .search-field, .sort-field { width: 100%; flex: none; }
 
   .item-row > .check { width: 44px; }
   .group.items > li::before { left: 44px; }
@@ -761,7 +762,9 @@ button.dir:hover .dir-name { color: var(--accent); }
   display: flex; align-items: center; gap: 8px; min-height: 44px;
   padding: 0 12px; border-radius: 12px; background: var(--fill); color: var(--text-2);
 }
-.search-field { flex: 1 1 180px; }
+.search-field { flex: 1 1 auto; min-width: 180px; }
+.search-field input { border: 0; outline: none; box-shadow: none; background: transparent; }
+.search-field:focus-within, .sort-field:focus-within { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-fill) 45%, transparent); }
 .search-field .icon { width: 18px; height: 18px; flex: none; }
 .search-field input, .sort-field select {
   appearance: none; -webkit-appearance: none;
