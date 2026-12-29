@@ -71,12 +71,16 @@ def sizes_at(events: Iterable[Tuple[int, str, int]], ts: int) -> Dict[str, int]:
     return split
 
 
-def fit_used(split: Dict[str, int], used: int) -> Dict[str, int]:
-    """Keep a historical point on its recorded used total."""
+def fit_used(split: Dict[str, int], used: int, absorb_unknown: bool = True) -> Dict[str, int]:
+    """Keep a historical point on its recorded used total.
+
+    Unknown bytes are added to Other only when absorb_unknown is true.
+    Estimated history leaves that gap unmarked instead of calling it Other.
+    """
     out = {key: int(split.get(key) or 0) for key in KEYS}
     accounted = sum(out.values())
     used = int(used)
-    if accounted < used:
+    if accounted < used and absorb_unknown:
         out["other"] += used - accounted
     elif accounted > used and accounted:
         # Current files can exceed an older used figure. Scale, then put the

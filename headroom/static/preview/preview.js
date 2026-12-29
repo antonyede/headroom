@@ -512,8 +512,9 @@
       var e = r.e, u = units(e), bytes = sum(u, "bytes"), disk = onDisk(e), ranked = isRanked(e), kept = isKept(e);
       var usual = e.kind === "movie" ? e.bytes : sum(defaultSeasons(e), "bytes");
       $("[data-size]", r.li).textContent = fmtSize(bytes || usual || disk);
-      $("[data-size-note]", r.li).textContent = ranked ? "Deletability " + e.index.toLocaleString() : "not ranked";
-      var tip = ranked || e.status !== "ranked" ? r.tip : "Not ranked: nothing before the current season";
+      $("[data-size-note]", r.li).textContent = ranked ? "Deletability " + e.index.toLocaleString() : (e.status === "new" ? "protected" : "not ranked");
+      var tip = e.status_tip || r.tip;
+      if (!ranked && e.status === "ranked") tip = "Not ranked: nothing before the current season";
       if (e.kind === "show" && bytes && bytes !== usual) {
         tip += "\nYour choice: " + fmtSize(bytes) + " of " + fmtSize(disk) + " on disk";
       }
@@ -1053,18 +1054,22 @@
     var trail = [], arcs = {}, rowsById = {};
     var tree = source;
 
-    function prune(node) {
+    function prune(node, keepBytes) {
       if (!node.children) return store.removed[node.id] ? null : node;
-      node.children = node.children.map(prune).filter(Boolean);
-      node.bytes = sum(node.children, "bytes");
+      node.children = node.children.map(function (child) { return prune(child, false); }).filter(Boolean);
+      if (!keepBytes) node.bytes = sum(node.children, "bytes");
       return node.bytes ? node : null;
     }
     function prepare(node) {
       var freed = removedBytes();
-      node.children = (node.children || []).map(prune).filter(Boolean);
-      node.bytes = sum(node.children, "bytes") || node.bytes;
-      node.free = node.total - node.bytes;
-      if (!freed) node.free = Math.max(node.free, 0);
+      var used = node.bytes, free = node.free, total = node.total;
+      node.children = (node.children || []).map(function (child) {
+        child.keepBytes = true;
+        return prune(child, true);
+      }).filter(Boolean);
+      node.bytes = freed ? Math.max(0, used - freed) : used;
+      node.total = total;
+      node.free = freed ? Math.max((total || 0) - node.bytes, 0) : free;
       node.name = "All storage";
       return node;
     }
@@ -1770,7 +1775,16 @@
     initOverview();
     initLook();
   }
-  if (page === "reclaim") initReclaim();
+  if (page === "reclaim") {
+    initReclaim();
+    document.addEventListener("change", function (event) {
+      var select = event.target.closest("[data-current-season]");
+      if (!select) return;
+      postJson("api/season-current", { id: select.getAttribute("data-show"), season: +select.value })
+        .then(function () { window.location.reload(); })
+        .catch(function () {});
+    });
+  }
   if (page === "oversized") initOversized();
   if (page === "storage") {
     initFolders();

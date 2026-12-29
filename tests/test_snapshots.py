@@ -240,8 +240,9 @@ def test_history_migration_rewrites_old_splits_once(live_env):
     assert latest["downloads"] == cats.get("downloads", 0)
     assert latest["junk"] == cats["junk"]
     older = store.library_hourly_since(0)[0]
+    assert older["other"] < older["used"]
     assert (older["movies"] + older["tv"] + older["music"] + older["other"]
-            + older["downloads"] + older["junk"]) == older["used"]
+            + older["downloads"] + older["junk"]) <= older["used"]
 
     client = _client(cfg, store, mon)
     payload = client.get("/headroom/api/library/history?range=7d").get_json()

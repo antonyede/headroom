@@ -82,12 +82,12 @@ def warm_library(cfg: Config, store) -> None:
                 return
             build_started = time.time()
             payloads = load_payloads(store)
-            view = _build_view(payloads, int(time.time()), store)
+            view = _build_view(payloads, int(time.time()), store, cfg)
             store.save_library_state(view=view)
             log.info("Library warm-up: view rebuilt in %.2fs", time.time() - build_started)
         elif not store.item_watch_ready() and meta.get("has_payloads"):
             watch_started = time.time()
-            _build_view(load_payloads(store), int(time.time()), store)
+            _build_view(load_payloads(store), int(time.time()), store, cfg)
             log.info("Library warm-up: item history ready in %.2fs", time.time() - watch_started)
         index_started = time.time()
         try:
@@ -153,8 +153,14 @@ def _item_watch_rows(page: Dict[str, Any]) -> Dict[str, List]:
     return rows
 
 
-def _build_view(payloads: Dict[str, Any], now: int, store=None) -> Dict[str, Any]:
+def _build_view(payloads: Dict[str, Any], now: int, store=None, cfg: Optional[Config] = None) -> Dict[str, Any]:
     model.use_runtime(payloads, int(now))
+    if cfg is not None:
+        model._RUNTIME["settings"] = {
+            "h264_min_bytes": int(cfg.h264_min_gb * (1024 ** 3)),
+            "h264_min_saving": int(cfg.h264_min_saving_gb * (1024 ** 3)),
+            "h264_min_ratio": float(cfg.h264_min_ratio),
+        }
     page = model.page_data()
     watch = _item_watch_rows(page)
     view = model.strip_play_history(page)
@@ -524,7 +530,7 @@ def sync(cfg: Config, store, full: Optional[bool] = None, force: bool = False) -
             library_at=now, full_at=now if full else state.get("full_at"),
             daily_day=time.strftime("%Y-%m-%d") if full else state.get("daily_day"),
             kind=kind, calls=calls, duration=round(duration, 2), error=None,
-            failures=0, next_at=None, dirty=None, view=_build_view(payloads, now, store), **marks
+            failures=0, next_at=None, dirty=None, view=_build_view(payloads, now, store, cfg), **marks
         )
         invalidate()
         snapshots.migrate_history(store)
@@ -576,6 +582,7 @@ def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], L
     _fresh, history_done = _pull_history(cfg, store, tautulli, incremental_only=bool((store.library_state() or {}).get("history_complete")))
     store.save_library_state(plex_source=plex_source)
     torrents, torrent_rows = _torrent_flags(cfg, movies, series)
+    remember_plex_server_id(cfg, tautulli)
     return _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
                      users, libraries, history_done, torrents, torrent_rows, plex_items,
                      plex_sections)
@@ -699,7 +706,8 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
         },
         "directories.json": {"ts": int(time.time()), "total": 0, "root_path": "",
                              "root": {"bytes": 0, "children": {}}},
-        "plex_movies.json": _untracked_movies(movies, plex_items, plex_for_movie, plex_sections),
+        "plex_movies.json": _untracked_movies(movies, plex_items, plex_for_movie, plex_sections, mappings),
+        "season_overrides.json": _season_overrides(cfg),
         "plex_watch.json": _plex_watch_payload(plex_items),
         "episodes.json": _episode_rows(series, plex_items, plex_for_show),
         "look.json": _look_payload(cfg, plex_sections, torrent_rows),
@@ -1141,8 +1149,37 @@ def _movie_year(title: Any, year: Any) -> int:
     return 0
 
 
-def _untracked_movies(movies, plex_items, plex_for_movie, plex_sections) -> List[Dict]:
+def _movie_identity(movie: Dict) -> set:
+    ids = set()
+    if movie.get("tmdbId") not in (None, "", 0, "0"):
+        ids.add("tmdb:" + str(movie.get("tmdbId")))
+    imdb = str(movie.get("imdbId") or "").lower()
+    if imdb:
+        ids.add("imdb:" + (imdb if imdb.startswith("tt") else "tt" + imdb))
+    path = match.norm_path(movie.get("path") or "")
+    if path:
+        ids.add("path:" + path)
+    file_path = match.norm_path(((movie.get("movieFile") or {}).get("path")) or "")
+    if file_path:
+        ids.add("path:" + file_path)
+    return ids
+
+
+def _plex_identity(item: Dict, mappings) -> set:
+    ids = set()
+    for kind, ident in match.guids_from_metadata(item).items():
+        ids.add("%s:%s" % (kind, ident))
+    for path in item.get("files") or []:
+        rewritten = match.rewrite_path(path, mappings)
+        ids.add("path:" + match.norm_path(rewritten))
+    return ids
+
+
+def _untracked_movies(movies, plex_items, plex_for_movie, plex_sections, mappings=None) -> List[Dict]:
     matched = {str(row.get("rating_key") or "") for row in plex_for_movie.values()}
+    known = set()
+    for movie in movies or []:
+        known.update(_movie_identity(movie))
     movie_sections = {
         str(section.get("id"))
         for section in (plex_sections or [])
@@ -1154,6 +1191,15 @@ def _untracked_movies(movies, plex_items, plex_for_movie, plex_sections) -> List
             continue
         key = str(item.get("rating_key") or "")
         if not key or key in matched:
+            continue
+        plex_ids = _plex_identity(item, mappings)
+        if plex_ids & known:
+            continue
+        folders = {match.norm_path(os.path.dirname(match.rewrite_path(path, mappings)))
+                   for path in item.get("files") or []}
+        title = match.norm_title(item.get("title") or "")
+        if any(("path:" + folder) in known and title == match.norm_title(movie.get("title") or "")
+               for folder in folders for movie in movies or []):
             continue
         section = str(item.get("library_section_id") or "")
         if movie_sections and section and section not in movie_sections:
@@ -1922,6 +1968,140 @@ def save_keeps(cfg: Config, ids: List[str]) -> None:
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(sorted(set(ids)), fh)
     os.replace(tmp, path)
+
+
+def _season_overrides(cfg: Config) -> Dict[str, int]:
+    found = {}
+    raw = getattr(cfg, "library_current_season", "") or ""
+    for part in str(raw).split(","):
+        if "=" not in part:
+            continue
+        name, number = part.split("=", 1)
+        try:
+            found[name.strip()] = int(number.strip())
+        except ValueError:
+            continue
+    path = os.path.join(cfg.data_dir, "season_overrides.json")
+    if os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                stored = json.load(handle)
+        except (OSError, ValueError):
+            stored = {}
+        if isinstance(stored, dict):
+            for key, value in stored.items():
+                try:
+                    found[str(key)] = int(value)
+                except (TypeError, ValueError):
+                    continue
+    return found
+
+
+def save_season_override(cfg: Config, show_id: str, season: int) -> None:
+    os.makedirs(cfg.data_dir, exist_ok=True)
+    path = os.path.join(cfg.data_dir, "season_overrides.json")
+    current = {}
+    if os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                current = json.load(handle) or {}
+        except (OSError, ValueError):
+            current = {}
+    current[str(show_id)] = int(season)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(current, handle)
+    os.replace(tmp, path)
+    invalidate()
+
+
+def remember_plex_server_id(cfg: Config, tautulli=None) -> str:
+    if cfg.plex_server_id:
+        return cfg.plex_server_id
+    cached = model._cached_plex_server_id(cfg)
+    if cached:
+        return cached
+    ident = ""
+    if tautulli is not None:
+        for command in ("get_server_info", "get_servers_info"):
+            try:
+                data = tautulli.cmd(command)
+            except Exception:
+                continue
+            ident = _plex_id_from(data)
+            if ident:
+                break
+    if not ident:
+        ident = _plex_id_from_tautulli_files(cfg)
+    if ident:
+        os.makedirs(cfg.data_dir, exist_ok=True)
+        path = os.path.join(cfg.data_dir, "plex_server_id")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(ident)
+    return ident
+
+
+def _plex_id_from(data: Any) -> str:
+    if isinstance(data, list) and data:
+        data = data[0]
+    if not isinstance(data, dict):
+        return ""
+    for key in ("pms_identifier", "machine_identifier", "identifier"):
+        value = str(data.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def _plex_id_from_tautulli_files(cfg: Config) -> str:
+    db_path = localdb.detect_tautulli(cfg.tautulli_db_path) or ""
+    folders = []
+    if db_path:
+        folders.append(os.path.dirname(db_path))
+        folders.append(os.path.dirname(os.path.dirname(db_path)))
+    for folder in folders:
+        candidate = os.path.join(folder, "config.ini")
+        if not os.path.isfile(candidate):
+            continue
+        try:
+            with open(candidate, encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    if line.strip().startswith("pms_identifier"):
+                        return line.split("=", 1)[-1].strip().strip('"')
+        except OSError:
+            continue
+    return ""
+
+
+def library_guard(cfg: Config, store) -> Dict[str, Any]:
+    """Paths, titles and inodes that leftovers must not list."""
+    state = store.library_state() if store is not None else None
+    movies = list((state or {}).get("movies") or [])
+    series = list((state or {}).get("series") or [])
+    paths = []
+    titles = set()
+    for movie in movies:
+        if movie.get("path"):
+            paths.append(match.norm_path(movie.get("path")))
+        if movie.get("title"):
+            titles.add(match.norm_title(movie.get("title")))
+    for show in series:
+        if show.get("path"):
+            paths.append(match.norm_path(show.get("path")))
+        if show.get("title"):
+            titles.add(match.norm_title(show.get("title")))
+    inodes = set()
+    for root in paths:
+        if not root or not os.path.isdir(root):
+            continue
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            for name in filenames:
+                try:
+                    info = os.stat(os.path.join(dirpath, name), follow_symlinks=False)
+                except OSError:
+                    continue
+                inodes.add((info.st_dev, info.st_ino))
+    return {"paths": paths, "titles": titles, "inodes": inodes}
 
 
 def apply_keeps(entries: List[Dict], kept: Optional[List[str]]) -> None:

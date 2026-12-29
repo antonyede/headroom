@@ -187,7 +187,7 @@ def _estimate_points(cfg: Config, store: Store, since: int, first_real: Optional
         reading = store.reading_at_or_before(ts) or store.latest_reading()
         used = int(reading["used"]) if reading else sum(split.values())
         total = int(reading["total"]) if reading else 0
-        split = categories.fit_used(split, used)
+        split = categories.fit_used(split, used, absorb_unknown=False)
         row = {"ts": ts, "used": used, "total": total}
         row.update(split)
         points.append(row)
@@ -304,7 +304,7 @@ def migrate_history(store: Store) -> bool:
         if latest_ts is not None and int(row["ts"]) == latest_ts:
             split = current
         else:
-            split = categories.fit_used(categories.sizes_at(events, int(row["ts"])), int(row["used"]))
+            split = categories.fit_used(categories.sizes_at(events, int(row["ts"])), int(row["used"]), absorb_unknown=False)
         store.replace_library_split("library_hourly", int(row["ts"]), split)
     daily = store.library_daily_all()
     last_day = int(daily[-1]["day"]) if daily else None
@@ -312,7 +312,7 @@ def migrate_history(store: Store) -> bool:
         if latest_ts is None and last_day is not None and int(row["day"]) == last_day:
             split = current
         else:
-            split = categories.fit_used(categories.sizes_at(events, int(row["ts"])), int(row["used"]))
+            split = categories.fit_used(categories.sizes_at(events, int(row["ts"])), int(row["used"]), absorb_unknown=False)
         store.replace_library_split("library_daily", int(row["day"]), split)
     store.set_schema_version(categories.SCHEMA_VERSION)
     return True

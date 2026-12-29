@@ -108,6 +108,65 @@ def _apply_keeps(entries):
                 entry["seasons"] = [s for s in entry["seasons"] if s["id"] not in gone]
 
 
+def _align_disk_totals(data):
+    """Header, category bar and chart all use the latest disk reading."""
+    store = _store()
+    if store is None or library.source_of(_cfg()) != "live":
+        return data
+    reading = store.latest_reading()
+    if not reading:
+        return data
+    used, total = int(reading["used"]), int(reading["total"])
+    quota = dict(data.get("quota_raw") or {})
+    quota["used"] = used
+    quota["total"] = total
+    quota["free"] = max(total - used, 0)
+    quota["percent"] = round(used / total * 100, 1) if total else 0.0
+    data["quota_raw"] = quota
+    data["percent_raw"] = quota["percent"]
+    source = {"used": used}
+    summary = data.get("summary") or {}
+    for row in summary.get("categories") or []:
+        key = row.get("key")
+        if key == "movies":
+            source["movies_bytes"] = int(row.get("bytes") or 0)
+        elif key == "tv":
+            source["tv_bytes"] = int(row.get("bytes") or 0)
+        elif key == "music":
+            source["music_bytes"] = int(row.get("bytes") or 0)
+        elif key == "downloads":
+            source["downloads_bytes"] = int(row.get("bytes") or 0)
+        elif key == "other":
+            source["other_only_bytes"] = int(row.get("bytes") or 0)
+        elif key == "junk":
+            source["junk_bytes"] = int(row.get("bytes") or 0)
+    split = model.categories.from_quota(source, data.get("entries") or [], used=used)
+    summary = dict(data.get("summary") or {})
+    rows = []
+    for row in summary.get("categories") or []:
+        item = dict(row)
+        if item.get("key") in split:
+            item["bytes"] = split[item["key"]]
+        rows.append(item)
+    summary["categories"] = rows
+    data["summary"] = summary
+    chart = data.get("chart")
+    if chart:
+        chart = dict(chart)
+        chart["bytes"] = used
+        chart["total"] = total
+        chart["free"] = max(total - used, 0)
+        children = []
+        for child in chart.get("children") or []:
+            node = dict(child)
+            if node.get("key") in split:
+                node["bytes"] = split[node["key"]]
+            children.append(node)
+        chart["children"] = children
+        data["chart"] = chart
+    return data
+
+
 def _live_storage(data):
     store = _store()
     if store is None or library.source_of(_cfg()) != "live":
@@ -163,6 +222,7 @@ def _context(active):
     else:
         data = model.page_data(state if not error else "ready")
         data = _live_storage(data)
+        data = _align_disk_totals(data)
     if "look" not in data:
         data["look"] = model.build_look(data.get("entries") or [])
     if data.get("chart"):
@@ -471,6 +531,22 @@ def api_keep():
         kept = [item for item in kept if item != item_id]
     library.save_keeps(_cfg(), kept)
     return jsonify({"ok": True, "kept": kept})
+
+
+@bp.route("/api/season-current", methods=["POST"])
+def api_season_current():
+    if not _check_csrf():
+        return jsonify({"error": "missing CSRF token"}), 400
+    body = request.get_json(silent=True) or {}
+    show_id = str(body.get("id") or "")
+    try:
+        season = int(body.get("season"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "season is required"}), 400
+    if not show_id.startswith("show-") or season <= 0:
+        return jsonify({"error": "Pick a show and a season."}), 400
+    library.save_season_override(_cfg(), show_id, season)
+    return jsonify({"ok": True, "id": show_id, "season": season})
 
 
 def _require_delete():

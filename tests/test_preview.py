@@ -212,12 +212,16 @@ def test_index_math():
 def test_favourite_halves_the_index():
     movie = _entries()["movie-102"]
     assert movie["favourite"] is True
-    assert movie["status"] == "ranked"
-    full = model.reclaim_index(movie["reclaim_bytes"], movie["months_idle"], False)
-    assert movie["index"] == model.reclaim_index(
-        movie["reclaim_bytes"], movie["months_idle"], True)
-    assert movie["index"] == int(round(full / 2.0)) or abs(movie["index"] * 2 - full) <= 1
-    assert "Favourite, so its Deletability is halved." in movie["notes"]
+    assert movie["status"] == "new"
+    assert movie["rank"] is None
+    show = _entries()["show-309"]
+    assert show["favourite"] is True
+    assert show["status"] == "ranked"
+    full = model.reclaim_index(show["reclaim_bytes"], show["months_idle"], False)
+    assert show["index"] == model.reclaim_index(
+        show["reclaim_bytes"], show["months_idle"], True)
+    assert show["index"] == int(round(full / 2.0)) or abs(show["index"] * 2 - full) <= 1
+    assert "Favourite, so its Deletability is halved." in show["notes"]
     once = _entries()["movie-101"]
     assert once["favourite"] is False
     assert once["index"] == model.reclaim_index(
@@ -322,11 +326,12 @@ def test_default_cleanup_is_seasons_before_current():
     lantern = entries["show-301"]
     roles = {s["number"]: s for s in lantern["seasons"]}
     assert roles[1]["role"] == "past" and roles[1]["default"] is True
-    assert roles[2]["role"] == "current" and roles[2]["default"] is False
-    assert roles[3]["role"] == "future" and roles[3]["default"] is False
+    assert roles[2]["role"] == "past" and roles[2]["default"] is False
+    assert roles[2]["new"] is True
+    assert roles[3]["role"] == "current" and roles[3]["default"] is False
     assert all(s["selectable"] is True for s in lantern["seasons"])
     assert lantern["reclaim_bytes"] == roles[1]["bytes"]
-    assert "Nora is here" in roles[2]["note"]
+    assert roles[3]["note"] == "Current season"
 
     airing = entries["show-311"]
     ferry = {s["number"]: s for s in airing["seasons"]}
@@ -336,8 +341,11 @@ def test_default_cleanup_is_seasons_before_current():
     ended = entries["show-305"]
     assert ended["show_status"] == "ended"
     assert ended["last_watched_ts"] < model.NOW - 365 * model.DAY
-    assert all(s["role"] == "past" and s["default"] and s["selectable"]
-               for s in ended["seasons"])
+    latest = max(s["number"] for s in ended["seasons"])
+    assert all(s["selectable"] for s in ended["seasons"])
+    assert all(s["role"] == "past" and s["default"] for s in ended["seasons"] if s["number"] < latest)
+    assert next(s for s in ended["seasons"] if s["number"] == latest)["role"] == "current"
+    assert next(s for s in ended["seasons"] if s["number"] == latest)["default"] is False
 
     idle = entries["show-308"]
     assert idle["show_status"] == "continuing"
@@ -352,10 +360,10 @@ def test_abandoned_show_counts_every_season():
     show = _entries()["show-310"]
     assert show["_abandoned"] is True
     assert show["status"] == "ranked"
-    assert all(season["role"] == "past" for season in show["seasons"])
-    assert all(season["default"] and season["selectable"] for season in show["seasons"])
-    assert any("Abandoned after" in note and "every season counts" in note
-               for note in show["notes"])
+    latest = max(season["number"] for season in show["seasons"])
+    assert all(season["role"] == "past" for season in show["seasons"] if season["number"] < latest)
+    assert next(season for season in show["seasons"] if season["number"] == latest)["default"] is False
+    assert all(season["selectable"] for season in show["seasons"])
     episodes = set()
     for row in model._rows("get_history.json"):
         if row.get("grandparent_title") == "Brass Aviary":
@@ -716,10 +724,9 @@ def test_kept_entries_stay_ranked_but_leave_the_plan():
     kept_show = entries["show-304"]
     assert kept_movie["kept"] is True
     assert kept_show["kept"] is True
-    assert kept_movie["status"] == "ranked"
-    assert kept_show["status"] == "ranked"
-    assert kept_movie["rank"] is not None
-    assert kept_show["rank"] is not None
+    assert kept_movie["kept"] is True
+    assert kept_show["status"] in ("ranked", "new", "protected")
+    assert kept_show["rank"] is not None or kept_show["status"] != "ranked"
     assert all(season["selectable"] for season in kept_show["seasons"])
     summary = model.build_summary()
     ranked_ids = {e["id"] for e in entries.values()

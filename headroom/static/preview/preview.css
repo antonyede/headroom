@@ -641,7 +641,7 @@ button.dir:hover .dir-name { color: var(--accent); }
 
 @media (max-width: 980px) {
   .overview-layout { grid-template-columns: minmax(0, 1fr); }
-  .overview-side { position: static; order: -1; }
+  .overview-side { position: static; order: 0; }
 }
 @media (max-width: 859px) {
   body { font-size: 1rem; }
@@ -662,7 +662,7 @@ button.dir:hover .dir-name { color: var(--accent); }
   .nav-list a[aria-current="page"] { color: var(--accent); background: var(--glass-selected); }
 
   .topbar { left: 0; height: calc(48px + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); }
-  .main { padding: calc(var(--space-5) + env(safe-area-inset-top)) var(--space-4) calc(170px + env(safe-area-inset-bottom)); }
+  .main { padding: calc(var(--space-5) + env(safe-area-inset-top)) var(--space-4) calc(108px + env(safe-area-inset-bottom)); }
   .page-foot { display: block; text-align: center; }
   .page-foot .preview-panel { justify-items: center; }
   .page-head h1 { font-size: 2.125rem; }
