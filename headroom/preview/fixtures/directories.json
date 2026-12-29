@@ -74,11 +74,11 @@
         "loose": 67108864,
         "children": {"salt-pollen.mkv":{"bytes":8289256719,"freeable":8289256719,"children":{}}}
        },
-       "Amber Frequency (2015)": {
+       "The Lord of the Rings: The Return of the King (2015)": {
         "bytes": 40710498998,
         "freeable": 2035524949,
         "loose": 67108864,
-        "children": {"amber-frequency.mkv":{"bytes":40643390134,"freeable":0,"children":{}}}
+        "children": {"return-of-the-king.mkv":{"bytes":40643390134,"freeable":0,"children":{}}}
        },
        "Kite Weather (2021)": {
         "bytes": 7392169555,
@@ -588,7 +588,7 @@
      "seed-pack-orchid": {"bytes":28991029248,"freeable":1159641169,"loose":28991029248,"children":{}},
      "seed-pack-lantern": {"bytes":19327352832,"freeable":773094113,"loose":19327352832,"children":{}},
      "seed-pack-cedar": {"bytes":13958643712,"freeable":558345748,"loose":13958643712,"children":{}},
-     "old-iso-pack": {"bytes":4509715660,"freeable":4509715660,"loose":4509715660,"children":{}},
+     "Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.HDR.DoVi": {"bytes":4509715660,"freeable":4509715660,"loose":4509715660,"children":{}},
      "unfinished-encode": {"bytes":3006477107,"freeable":3006477107,"loose":3006477107,"children":{}},
      "sample-reels": {"bytes":2254857830,"freeable":2254857830,"loose":2254857830,"children":{}},
      "trailer-dumps": {"bytes":1717986918,"freeable":1717986918,"loose":1717986918,"children":{}},
