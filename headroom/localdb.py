@@ -478,8 +478,13 @@ def _attach_files(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
         item = items.get(str(raw["rating_key"]))
         if not item:
             continue
-        if raw["file"]:
-            item["files"].append(str(raw["file"]))
+        path = str(raw["file"] or "")
+        # The same file can be attached through more than one media row.
+        # Count that path once so a season is not larger than its files.
+        if path and path in item["files"]:
+            continue
+        if path:
+            item["files"].append(path)
         try:
             item["size"] += int(raw["size"] or 0)
         except (TypeError, ValueError):

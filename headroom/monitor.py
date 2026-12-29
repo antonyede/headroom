@@ -140,8 +140,8 @@ class Monitor:
                           top_files=self.cfg.largest_files,
                           dup_min=self.cfg.duplicate_min_mb * 1024 * 1024)
             report = build_report(result, tr, library.library_guard(self.cfg, self.store))
-            from . import __version__
-            report["scan_version"] = __version__
+            from . import scan_cache_version
+            report["scan_version"] = scan_cache_version()
             self.store.save_scan(self.cfg.scan_path, result["total"], result["dirs"],
                                  time.time() - started, result["freeable"], report)
             self.scan_error = None
@@ -162,8 +162,8 @@ class Monitor:
         except Exception:
             log.exception("Could not read last scan info")
             last = None
-        from . import __version__
-        if last and last.get("version") != __version__:
+        from . import scan_cache_version
+        if last and last.get("version") != scan_cache_version():
             try:
                 self.store.clear_scan()
             except Exception:

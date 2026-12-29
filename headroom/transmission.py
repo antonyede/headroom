@@ -180,10 +180,11 @@ def _absolute(path: str, root: str = "") -> str:
 
 def without_library(items: List[Dict], guard: Optional[Dict] = None,
                     root: str = "") -> List[Dict]:
-    """Drop leftovers that are a library path or a hardlink of library files.
+    """Drop leftovers that are library content or a hardlink of library files.
 
-    A download folder stays listed when its files are not in the library,
-    even if it sits under the same parent as library folders or shares a title.
+    Library content includes Sonarr and Radarr paths, Plex section roots, and
+    file paths Plex knows about. A download stays listed when its files are
+    not in the library, even if it shares a title with a library item.
     `root` is the scan root. Cached reports store leftover paths relative to
     that root, while library paths are absolute.
     """

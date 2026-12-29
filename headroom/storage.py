@@ -736,11 +736,11 @@ class Store:
             if report is not None:
                 db.execute("INSERT INTO reclaim (id, json) VALUES (1, ?)",
                            (json.dumps(report),))
-            from . import __version__
+            from . import scan_cache_version
             db.execute(
                 "INSERT OR REPLACE INTO dir_scan (id, ts, root, total, duration, version) "
                 "VALUES (1, ?, ?, ?, ?, ?)",
-                (int(time.time()), root, total, duration, __version__),
+                (int(time.time()), root, total, duration, scan_cache_version()),
             )
 
     def scan_info(self) -> Optional[Dict]:
