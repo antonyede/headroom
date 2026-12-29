@@ -26,7 +26,7 @@ INACTIVE_DAYS = 182
 ABANDON_DAYS = 90
 PLAN_CAP_GB = 2000
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-WATCH_VERSION = 8
+WATCH_VERSION = 9
 DEFAULT_TV_MIN = 45
 DEFAULT_FILM_MIN = 110
 H264_MIN_BYTES = 2 * GiB
@@ -1524,8 +1524,16 @@ def _episode_children(show: Dict, season: Dict) -> List[Dict]:
                       if int(row.get("show_id") or 0) == int(str(show["id"]).split("-", 1)[1])
                       and int(row.get("season") or 0) == int(season["number"])]
     if stored:
-        return [{"id": row["id"], "name": row.get("title") or ("Episode %s" % row.get("episode")),
-                 "bytes": int(row.get("bytes") or 0)} for row in stored if int(row.get("bytes") or 0)]
+        children = [{"id": row["id"], "name": row.get("title") or ("Episode %s" % row.get("episode")),
+                     "bytes": int(row.get("bytes") or 0)} for row in stored if int(row.get("bytes") or 0)]
+        season_bytes = int(season.get("bytes") or 0)
+        episode_bytes = sum(child["bytes"] for child in children)
+        # Plex can list files the season size on Reclaim does not include.
+        # Keep the season at the Reclaim size and split that size instead.
+        if season_bytes > 0 and episode_bytes > season_bytes:
+            stored = []
+        else:
+            return children
     count = int(season.get("episodes") or 0)
     if count <= 0:
         return []
@@ -1621,10 +1629,9 @@ def balance_chart(node: Dict) -> Dict:
         balanced.append(balance_chart(child))
     positive = [child for child in balanced if int(child.get("bytes") or 0) > 0]
     total = sum(int(child.get("bytes") or 0) for child in positive)
-    if positive and total > parent:
-        # Keep each item at its real size. The parent grows to cover them.
-        node["bytes"] = total
-        parent = total
+    # Keep the parent at its own size, including the header total. Children
+    # that are short leave the remainder as Other / unmatched. Children are
+    # not allowed to rewrite a Reclaim size or the header.
     if positive and parent > total:
         balanced.append({
             "key": "unmatched-" + str(node.get("key") or node.get("id") or "node"),

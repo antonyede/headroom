@@ -1184,8 +1184,12 @@
 
     function prune(node, keepBytes) {
       if (!node.children) return store.removed[node.id] ? null : node;
+      var before = sum(node.children, "bytes");
       node.children = node.children.map(function (child) { return prune(child, false); }).filter(Boolean);
-      if (!keepBytes) node.bytes = sum(node.children, "bytes");
+      var after = sum(node.children, "bytes");
+      // Keep the stored Reclaim size. Only shrink it when a child was removed.
+      if (after < before) node.bytes = Math.max(0, (node.bytes || 0) - (before - after));
+      else if (!keepBytes && !(node.bytes > 0)) node.bytes = after;
       return node.bytes ? node : null;
     }
     function prepare(node) {

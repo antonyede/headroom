@@ -905,6 +905,15 @@ def _episode_rows(series, plex_items, plex_for_show) -> List[Dict]:
             "title": item.get("title") or ("Episode %d" % episode),
             "bytes": int(item.get("size") or 0),
         })
+    # One row per episode. A second Plex item for the same episode would
+    # otherwise make the chart season larger than Reclaim.
+    unique = {}
+    for row in rows:
+        key = (row["show_id"], row["season"], row["episode"])
+        previous = unique.get(key)
+        if previous is None or row["bytes"] > previous["bytes"]:
+            unique[key] = row
+    rows = list(unique.values())
     rows.sort(key=lambda row: (row["show_id"], row["season"], row["episode"]))
     return rows
 
@@ -2117,8 +2126,12 @@ def _plex_id_from_tautulli_files(cfg: Config) -> str:
     return ""
 
 
-def library_guard(cfg: Config, store) -> Dict[str, Any]:
-    """Paths, titles and inodes that leftovers must not list."""
+def library_guard(cfg: Optional[Config], store) -> Dict[str, Any]:
+    """Paths, titles and inodes that leftovers must not list.
+
+    Sonarr and Radarr paths are not enough. Plex library roots, and every
+    file Plex knows about, are library content even when no *arr manages them.
+    """
     state = store.library_state() if store is not None else None
     movies = list((state or {}).get("movies") or [])
     series = list((state or {}).get("series") or [])
@@ -2134,9 +2147,21 @@ def library_guard(cfg: Config, store) -> Dict[str, Any]:
             paths.append(match.norm_path(show.get("path")))
         if show.get("title"):
             titles.add(match.norm_title(show.get("title")))
+    plex_paths, plex_files = _plex_library_paths(cfg)
+    paths.extend(plex_paths)
+    paths.extend(plex_files)
     inodes = set()
     for root in paths:
-        if not root or not os.path.isdir(root):
+        if not root:
+            continue
+        if os.path.isfile(root):
+            try:
+                info = os.stat(root, follow_symlinks=False)
+            except OSError:
+                continue
+            inodes.add((info.st_dev, info.st_ino))
+            continue
+        if not os.path.isdir(root):
             continue
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             for name in filenames:
@@ -2145,7 +2170,36 @@ def library_guard(cfg: Config, store) -> Dict[str, Any]:
                 except OSError:
                     continue
                 inodes.add((info.st_dev, info.st_ino))
-    return {"paths": paths, "titles": titles, "inodes": inodes}
+    # Keep each path once. Roots and *arr folders often overlap.
+    seen = set()
+    unique = []
+    for path in paths:
+        if path and path not in seen:
+            seen.add(path)
+            unique.append(path)
+    return {"paths": unique, "titles": titles, "inodes": inodes}
+
+
+def _plex_library_paths(cfg: Optional[Config]) -> Tuple[List[str], List[str]]:
+    """Plex section roots and media file paths, or empty lists."""
+    if cfg is None:
+        return [], []
+    path = localdb.detect_plex(getattr(cfg, "plex_db_path", "") or "")
+    if not path:
+        return [], []
+    roots = []
+    files = []
+    try:
+        for section in localdb.read_plex_sections(path):
+            for root in section.get("roots") or []:
+                roots.append(match.norm_path(root))
+        for item in localdb.read_plex_items(path).values():
+            for file_path in item.get("files") or []:
+                files.append(match.norm_path(file_path))
+    except localdb.LocalDbError as exc:
+        log.warning("Plex library paths unavailable for leftover filtering: %s", exc)
+        return roots, files
+    return roots, files
 
 
 def clean_leftover_report(report: Optional[Dict], cfg: Config, store) -> Optional[Dict]:
@@ -2162,11 +2216,26 @@ def clean_leftover_report(report: Optional[Dict], cfg: Config, store) -> Optiona
     if not root and store is not None:
         info = store.scan_info() or {}
         root = str(info.get("root") or "")
+    folders = list(leftovers.get("folders") or [])
+    if folders:
+        items = [item for item in items if _under_download_folder(item.get("path") or "", folders, root)]
     guard = library_guard(cfg, store)
     leftovers["items"] = transmission.without_library(items, guard, root=root)
     cleaned = dict(report)
     cleaned["leftovers"] = leftovers
     return cleaned
+
+
+def _under_download_folder(path: str, folders: List[str], root: str) -> bool:
+    """True when a leftover path sits in one of the scanned download folders."""
+    absolute = path if os.path.isabs(path) else os.path.join(root or "", path)
+    absolute = os.path.realpath(absolute)
+    for folder in folders:
+        base = folder if os.path.isabs(folder) else os.path.join(root or "", folder)
+        base = os.path.realpath(base)
+        if absolute == base or absolute.startswith(base + os.sep):
+            return True
+    return False
 
 
 def apply_keeps(entries: List[Dict], kept: Optional[List[str]]) -> None:

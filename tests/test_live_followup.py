@@ -56,6 +56,11 @@ def test_cached_leftovers_drop_library_folders_by_path_title_and_hardlink(tmp_pa
         [{"path": "files/TV", "is_dir": True, "bytes": 40, "freeable": 40, "mtime": 1}],
         guard, root=str(root))
     assert [item["path"] for item in kept] == ["files/TV"]
+    # A Plex section root is library content, including titles Sonarr does not manage.
+    rooted = dict(guard)
+    rooted["paths"] = list(guard["paths"]) + [str(root / "files" / "TV"), str(root / "files" / "Movies")]
+    kept = transmission.without_library(cached, rooted, root=str(root))
+    assert [item["path"] for item in kept] == ["downloads/old.partial"]
 
 
 def test_serving_a_cached_report_reapplies_the_library_filter(tmp_path):
@@ -268,7 +273,7 @@ def test_chart_children_sum_to_the_parent_and_never_exceed_it():
     }
     balanced = model.balance_chart(deepcopy(node))
     assert [item["bytes"] for item in balanced["children"]] == [80, 40]
-    assert balanced["bytes"] == 120
+    assert balanced["bytes"] == 100
 
     short = {
         "key": "tv", "name": "TV Shows", "bytes": 100,
@@ -279,6 +284,121 @@ def test_chart_children_sum_to_the_parent_and_never_exceed_it():
     assert filled["children"][-1]["name"] == "Other / unmatched"
     assert filled["children"][-1]["bytes"] == 30
     assert filled["children"][0]["bytes"] == 70
+
+
+def test_plex_only_library_folder_is_not_a_leftover(tmp_path):
+    import sqlite3
+    root = tmp_path / "home"
+    tv = root / "files" / "TV"
+    movies = root / "files" / "Movies"
+    show = tv / "Cesar Millan - Better Human Better Dog"
+    show.mkdir(parents=True)
+    episode = show / "e1.mkv"
+    episode.write_bytes(b"plex-only-episode")
+    movies.mkdir(parents=True)
+    film = movies / "ROTS Ultimate Edition.mp4"
+    film.write_bytes(b"plex-only-film")
+    downloads = root / "downloads"
+    downloads.mkdir()
+    stray = downloads / "old.partial"
+    stray.write_bytes(b"stray")
+    plex = tmp_path / "plex.db"
+    db = sqlite3.connect(plex)
+    db.executescript("""
+        CREATE TABLE metadata_items (
+            id INTEGER PRIMARY KEY, metadata_type INTEGER, parent_id INTEGER,
+            title TEXT, year INTEGER, added_at INTEGER, guid TEXT, library_section_id INTEGER
+        );
+        CREATE TABLE media_items (id INTEGER PRIMARY KEY, metadata_item_id INTEGER);
+        CREATE TABLE media_parts (
+            id INTEGER PRIMARY KEY, media_item_id INTEGER, file TEXT, size INTEGER
+        );
+        CREATE TABLE library_sections (id INTEGER PRIMARY KEY, name TEXT, section_type INTEGER);
+        CREATE TABLE section_locations (
+            id INTEGER PRIMARY KEY, library_section_id INTEGER, root_path TEXT
+        );
+        INSERT INTO library_sections VALUES (1, 'Movies', 1), (2, 'TV', 2);
+        INSERT INTO metadata_items VALUES
+            (10, 2, NULL, 'Cesar Millan - Better Human Better Dog', 2020, 1, '', 2),
+            (11, 4, 10, 'Episode', 2020, 1, '', 2),
+            (20, 1, NULL, 'ROTS Ultimate Edition', 2005, 1, '', 1);
+        INSERT INTO media_items VALUES (1, 11), (2, 20);
+    """)
+    db.execute("INSERT INTO section_locations VALUES (1, 2, ?), (2, 1, ?)", (str(tv), str(movies)))
+    db.execute("INSERT INTO media_parts VALUES (1, 1, ?, 16)", (str(episode),))
+    db.execute("INSERT INTO media_parts VALUES (2, 2, ?, 14)", (str(film),))
+    db.commit()
+    db.close()
+
+    class Cfg:
+        plex_db_path = str(plex)
+
+    guard = library.library_guard(Cfg(), None)
+    items = [
+        {"path": "files/TV/Cesar Millan - Better Human Better Dog", "is_dir": True, "bytes": 16, "freeable": 16, "mtime": 1},
+        {"path": "files/Movies/ROTS Ultimate Edition.mp4", "is_dir": False, "bytes": 14, "freeable": 14, "mtime": 1},
+        {"path": "downloads/old.partial", "is_dir": False, "bytes": 5, "freeable": 5, "mtime": 1},
+    ]
+    kept = transmission.without_library(items, guard, root=str(root))
+    assert [item["path"] for item in kept] == ["downloads/old.partial"]
+
+    report = {
+        "root": str(root),
+        "leftovers": {
+            "folders": ["downloads"],
+            "items": items + [{"path": "files/TV", "is_dir": True, "bytes": 16, "freeable": 16, "mtime": 1}],
+        },
+    }
+    cleaned = library.clean_leftover_report(report, Cfg(), None)
+    assert [item["path"] for item in cleaned["leftovers"]["items"]] == ["downloads/old.partial"]
+
+
+def test_scan_cache_key_changes_when_the_app_version_does_not(tmp_path):
+    from headroom import __version__, scan_cache_version
+    store = Store(tmp_path / "h.db")
+    store.save_scan("/home", 10, [("files", 10, 10)], 0.2, 10, {"leftovers": {"items": [1]}})
+    key = store.scan_info()["version"]
+    assert key == scan_cache_version()
+    assert key != __version__
+    assert key.startswith(__version__)
+
+
+def test_chart_season_stays_at_the_reclaim_size_when_episodes_are_larger():
+    payloads = _payloads()
+    show = next(row for row in payloads["sonarr_series.json"] if row["id"] == 301)
+    season = next(item for item in show["seasons"] if item["seasonNumber"] == 1)
+    reclaim = int(season["statistics"]["sizeOnDisk"])
+    payloads["episodes.json"] = [
+        {"id": "episode-301-1-1", "show_id": 301, "season": 1, "episode": 1,
+         "title": "Episode 1", "bytes": reclaim},
+        {"id": "episode-301-1-1", "show_id": 301, "season": 1, "episode": 1,
+         "title": "Episode 1 again", "bytes": reclaim},
+    ]
+    model.use_runtime(payloads, model.NOW)
+    try:
+        library_view = model.build_library()
+        entry = next(item for item in library_view["entries"] if item["id"] == "show-301")
+        season_entry = next(item for item in entry["seasons"] if item["number"] == 1)
+        tree = model.build_tree(library_view["entries"])
+        tv = next(child for child in tree["children"] if child["key"] == "tv")
+        show_node = next(child for child in tv["children"] if child.get("id") == "show-301")
+        season_node = next(child for child in show_node["children"] if child.get("id") == season_entry["id"])
+        assert season_node["bytes"] == season_entry["bytes"] == reclaim
+        assert show_node["bytes"] == entry["bytes"]
+        assert sum(int(child["bytes"]) for child in season_node["children"]) == reclaim
+        assert tree["bytes"] == model.build_quota()["used"]
+        movies = {item["id"]: item["bytes"] for item in library_view["entries"] if item["kind"] == "movie"}
+        movie_node = next(child for child in tree["children"] if child["key"] == "movies")
+
+        def walk(node):
+            if node.get("id") in movies:
+                assert int(node["bytes"]) == int(movies[node["id"]])
+            for child in node.get("children") or []:
+                walk(child)
+
+        walk(movie_node)
+    finally:
+        model.clear_runtime()
 
 
 def test_plex_view_newer_than_tautulli_protects_the_movie():
