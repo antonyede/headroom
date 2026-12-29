@@ -140,6 +140,8 @@ class Monitor:
                           top_files=self.cfg.largest_files,
                           dup_min=self.cfg.duplicate_min_mb * 1024 * 1024)
             report = build_report(result, tr, library.library_guard(self.cfg, self.store))
+            from . import __version__
+            report["scan_version"] = __version__
             self.store.save_scan(self.cfg.scan_path, result["total"], result["dirs"],
                                  time.time() - started, result["freeable"], report)
             self.scan_error = None
@@ -159,6 +161,13 @@ class Monitor:
             last = self.store.scan_info()
         except Exception:
             log.exception("Could not read last scan info")
+            last = None
+        from . import __version__
+        if last and last.get("version") != __version__:
+            try:
+                self.store.clear_scan()
+            except Exception:
+                log.exception("Could not drop the scan from the previous version")
             last = None
         wait = 60.0
         if last:
@@ -226,7 +235,8 @@ def build_report(result: Dict, tr: Dict, guard: Optional[Dict] = None) -> Dict:
     snap = tr["snapshot"]
     if snap:
         items = transmission.find_leftovers(result["watch"], snap, tr["read_at"])
-        items = transmission.without_library(items, guard if guard is not None else {})
+        items = transmission.without_library(
+            items, guard if guard is not None else {}, root=result.get("root") or "")
         for it in items:
             it["path"] = rel(it["path"])
         leftovers.update(

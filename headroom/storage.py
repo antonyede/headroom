@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS dir_scan (
     ts       INTEGER NOT NULL,
     root     TEXT NOT NULL,
     total    INTEGER NOT NULL,
-    duration REAL NOT NULL
+    duration REAL NOT NULL,
+    version  TEXT
 );
 -- Every directory from the latest scan. path is relative to the scan root
 -- ("" is the root itself); nchild counts the sub-directories recorded for it.
@@ -173,6 +174,13 @@ class Store:
                 # 1.1 scans have no freeable figures: rescan soon after upgrading.
                 db.execute("ALTER TABLE dir_tree ADD COLUMN freeable INTEGER")
                 db.execute("DELETE FROM dir_scan")
+            scan_cols = [r[1] for r in db.execute("PRAGMA table_info(dir_scan)")]
+            if scan_cols and "version" not in scan_cols:
+                # A deploy changes leftover filtering. Drop the cached scan and report.
+                db.execute("ALTER TABLE dir_scan ADD COLUMN version TEXT")
+                db.execute("DELETE FROM dir_scan")
+                db.execute("DELETE FROM reclaim")
+                db.execute("DELETE FROM dir_tree")
             state_cols = [r[1] for r in db.execute("PRAGMA table_info(library_state)")]
             for name, decl in (
                 ("hourly_at", "INTEGER"), ("library_at", "INTEGER"), ("daily_day", "TEXT"),
@@ -728,19 +736,27 @@ class Store:
             if report is not None:
                 db.execute("INSERT INTO reclaim (id, json) VALUES (1, ?)",
                            (json.dumps(report),))
+            from . import __version__
             db.execute(
-                "INSERT OR REPLACE INTO dir_scan (id, ts, root, total, duration) "
-                "VALUES (1, ?, ?, ?, ?)",
-                (int(time.time()), root, total, duration),
+                "INSERT OR REPLACE INTO dir_scan (id, ts, root, total, duration, version) "
+                "VALUES (1, ?, ?, ?, ?, ?)",
+                (int(time.time()), root, total, duration, __version__),
             )
 
     def scan_info(self) -> Optional[Dict]:
         with self._connect() as db:
-            head = db.execute("SELECT ts, root, total, duration FROM dir_scan").fetchone()
+            head = db.execute("SELECT ts, root, total, duration, version FROM dir_scan").fetchone()
         if not head:
             return None
         return {"ts": head[0], "root": head[1], "total": head[2],
-                "duration": round(head[3], 1)}
+                "duration": round(head[3], 1), "version": head[4]}
+
+    def clear_scan(self) -> None:
+        """Drop the cached directory scan and the leftover report built from it."""
+        with self._lock, self._connect() as db:
+            db.execute("DELETE FROM dir_scan")
+            db.execute("DELETE FROM dir_tree")
+            db.execute("DELETE FROM reclaim")
 
     def reclaim_report(self) -> Optional[Dict]:
         with self._connect() as db:

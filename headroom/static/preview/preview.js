@@ -558,7 +558,8 @@
     function paintRow(r) {
       var e = r.e, u = units(e), bytes = sum(u, "bytes"), disk = onDisk(e), ranked = isRanked(e), kept = isKept(e);
       var usual = e.kind === "movie" ? e.bytes : sum(defaultSeasons(e), "bytes");
-      $("[data-size]", r.li).textContent = fmtSize(bytes || usual || disk);
+      var shown = bytes || usual || disk;
+      $("[data-size]", r.li).textContent = (!shown && e.size_label) ? e.size_label : fmtSize(shown);
       $("[data-size-note]", r.li).textContent = ranked ? "Deletability " + e.index.toLocaleString() : (e.status === "new" ? "protected" : "not ranked");
       var tip = e.status_tip || r.tip;
       if (!ranked && e.status === "ranked") tip = "Not ranked: nothing before the current season";
