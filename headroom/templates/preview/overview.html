@@ -156,8 +156,8 @@
     <li>
       <a class="row" href="{{ url_for('preview.look', kind='h264') }}">
         <span class="tile tile-plain">{{ icon('movie') }}</span>
-        <span class="row-text"><span class="row-title">Older format (H.264)</span><span class="row-sub">{{ look.h264.count }} titles · estimate</span></span>
-        <span class="row-value">Save {{ look.h264.saving_bytes|compact }}</span>
+        <span class="row-text"><span class="row-title">Older format</span><span class="row-sub">{{ look.h264.count }} titles · estimate</span></span>
+        <span class="row-value">{{ look.h264.saving_bytes|compact }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
@@ -186,8 +186,8 @@
     <li>
       <a class="row" href="{{ url_for('preview.oversized') }}">
         <span class="tile tile-plain">{{ icon('oversized') }}</span>
-        <span class="row-text"><span class="row-title">Unusually large versions</span></span>
-        <span class="row-value">Save {{ summary.oversized_bytes|compact }}</span>
+        <span class="row-text"><span class="row-title">Large versions</span></span>
+        <span class="row-value">{{ summary.oversized_bytes|compact }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>

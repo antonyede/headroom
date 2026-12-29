@@ -1985,19 +1985,78 @@
     });
   }
 
+  function themeChoice() {
+    try {
+      var saved = localStorage.getItem("headroom.theme");
+      if (saved === "light" || saved === "dark" || saved === "system") return saved;
+    } catch (err) {}
+    return "system";
+  }
+
+  function resolvedTheme(choice) {
+    if (choice === "light" || choice === "dark") return choice;
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+
+  function applyTheme(choice) {
+    if (choice === "light" || choice === "dark") document.documentElement.setAttribute("data-theme", choice);
+    else document.documentElement.removeAttribute("data-theme");
+    var resolved = resolvedTheme(choice);
+    var meta = document.querySelector('meta[name="theme-color"]:not([media])');
+    if (!meta) {
+      meta = document.createElement("meta");
+      meta.setAttribute("name", "theme-color");
+      document.head.appendChild(meta);
+    }
+    meta.setAttribute("content", resolved === "dark" ? "#000000" : "#f2f2f7");
+    $$("[data-theme-choice]").forEach(function (button) {
+      button.setAttribute("aria-checked", button.getAttribute("data-theme-choice") === choice ? "true" : "false");
+    });
+  }
+
+  function initTheme() {
+    applyTheme(themeChoice());
+    $$("[data-theme-choice]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        var next = button.getAttribute("data-theme-choice");
+        try { localStorage.setItem("headroom.theme", next); } catch (err) {}
+        applyTheme(next);
+      });
+    });
+    if (window.matchMedia) {
+      var media = window.matchMedia("(prefers-color-scheme: dark)");
+      var onChange = function () {
+        if (themeChoice() === "system") applyTheme("system");
+      };
+      if (media.addEventListener) media.addEventListener("change", onChange);
+      else if (media.addListener) media.addListener(onChange);
+    }
+  }
+
   function initRefresh() {
-    var button = $("[data-refresh]");
-    if (!button) return;
-    button.addEventListener("click", function () {
-      button.disabled = true;
-      button.textContent = "Refreshing…";
-      postJson(button.getAttribute("data-url"), {})
-        .then(function () { window.setTimeout(function () { location.reload(); }, 1500); })
-        .catch(function (err) {
-          button.disabled = false;
-          button.removeAttribute("aria-busy");
-          showToast(err.message || "Couldn’t refresh. Try again.");
+    $$("[data-refresh-sample]").forEach(function (button) {
+      button.addEventListener("click", function () { location.reload(); });
+    });
+    $$("[data-refresh]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        var label = $(".nav-refresh-label", button);
+        var previous = label ? label.textContent : "";
+        $$("[data-refresh]").forEach(function (other) {
+          other.disabled = true;
+          other.setAttribute("aria-busy", "true");
         });
+        if (label) label.textContent = "Refreshing…";
+        postJson(button.getAttribute("data-url"), {})
+          .then(function () { window.setTimeout(function () { location.reload(); }, 1500); })
+          .catch(function (err) {
+            $$("[data-refresh]").forEach(function (other) {
+              other.disabled = false;
+              other.removeAttribute("aria-busy");
+            });
+            if (label) label.textContent = previous || "Refresh";
+            showToast(err.message || "Couldn’t refresh. Try again.");
+          });
+      });
     });
   }
 
@@ -2257,6 +2316,7 @@
   }
 
   initShell();
+  initTheme();
   initRefresh();
   initReplace();
   initSelectAll();

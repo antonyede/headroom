@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from .. import categories, match
+from .. import categories, localdb, match
 
 NOW = int(datetime(2026, 12, 27, 19, 0, tzinfo=timezone.utc).timestamp())
 GiB = 1024 ** 3
@@ -35,8 +36,40 @@ H264_MIN_BYTES = 2 * GiB
 H264_MIN_SAVING = 1 * GiB
 H264_MIN_RATIO = 0.30
 _YEAR_TAIL = re.compile(r"\s*\((?:19|20)\d{2}\)\s*$")
-_CACHE = {}  # type: Dict[str, Any]
-_RUNTIME = {"payloads": None, "now": None, "view": None}  # type: Dict[str, Any]
+
+
+def _blank_runtime() -> Dict[str, Any]:
+    return {
+        "payloads": None, "now": None, "view": None, "live": False,
+        "cache": {}, "history_start": None, "history_start_ready": False,
+        "settings": None,
+    }
+
+
+_RUNTIME_VAR = contextvars.ContextVar("headroom_runtime")
+
+
+class _RuntimeProxy:
+    """Per-context library state. A page request cannot replace a rebuild's payloads."""
+
+    def _data(self) -> Dict[str, Any]:
+        data = _RUNTIME_VAR.get(None)
+        if data is None:
+            data = _blank_runtime()
+            _RUNTIME_VAR.set(data)
+        return data
+
+    def __getitem__(self, key: str) -> Any:
+        return self._data()[key]
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        self._data()[key] = value
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self._data().get(key, default)
+
+
+_RUNTIME = _RuntimeProxy()
 
 
 def clock() -> int:
@@ -45,16 +78,31 @@ def clock() -> int:
     return NOW
 
 
+def set_live(live: bool) -> None:
+    _RUNTIME["live"] = bool(live)
+
+
 def use_runtime(payloads: Optional[Dict[str, Any]], now: Optional[int],
                 view: Optional[Dict[str, Any]] = None) -> None:
-    _RUNTIME["payloads"] = payloads
-    _RUNTIME["now"] = now
-    _RUNTIME["view"] = view
-    _CACHE.clear()
+    live = bool(_RUNTIME.get("live"))
+    data = _blank_runtime()
+    data["payloads"] = payloads
+    data["now"] = now
+    data["view"] = view
+    data["live"] = live
+    _RUNTIME_VAR.set(data)
 
 
 def clear_runtime() -> None:
-    use_runtime(None, None)
+    _RUNTIME_VAR.set(_blank_runtime())
+
+
+def _cache() -> Dict[str, Any]:
+    cache = _RUNTIME.get("cache")
+    if cache is None:
+        cache = {}
+        _RUNTIME["cache"] = cache
+    return cache
 
 DEFAULT_LINKS = {
     "radarr_url": "https://radarr.example",
@@ -72,10 +120,13 @@ def _load(name: str) -> Any:
         if name not in payloads:
             raise KeyError("live library snapshot is missing %s" % name)
         return payloads[name]
-    if name not in _CACHE:
+    if _RUNTIME.get("live"):
+        raise KeyError("live library has no snapshot for %s" % name)
+    cache = _cache()
+    if name not in cache:
         with open(os.path.join(FIXTURES_DIR, name), encoding="utf-8") as fh:
-            _CACHE[name] = json.load(fh)
-    return _CACHE[name]
+            cache[name] = json.load(fh)
+    return cache[name]
 
 
 def _rows(name: str) -> List[Dict]:
@@ -95,13 +146,16 @@ def _optional_payload(name: str, default: Any) -> Any:
     if payloads is not None:
         value = payloads.get(name)
         return default if value is None else value
+    if _RUNTIME.get("live"):
+        return default
     path = os.path.join(FIXTURES_DIR, name)
-    if name not in _CACHE:
+    cache = _cache()
+    if name not in cache:
         if not os.path.isfile(path):
             return default
         with open(path, encoding="utf-8") as fh:
-            _CACHE[name] = json.load(fh)
-    return _CACHE[name]
+            cache[name] = json.load(fh)
+    return cache[name]
 
 
 def parse_ts(value: Any) -> Optional[int]:
@@ -576,9 +630,18 @@ def reclaim_index(reclaim_bytes: int, months: float, favourite: bool, key_user: 
 
 
 def history_start() -> Optional[int]:
+    if _RUNTIME.get("history_start_ready"):
+        return _RUNTIME.get("history_start")
     dates = [parse_ts(row.get("date")) for row in _rows("get_history.json")]
     dates = [stamp for stamp in dates if stamp]
-    return min(dates) if dates else None
+    value = min(dates) if dates else None
+    _RUNTIME["history_start"] = value
+    _RUNTIME["history_start_ready"] = True
+    return value
+
+
+def localdb_file_present(path: str) -> bool:
+    return localdb.file_present(path)
 
 
 def favourite_cutoff() -> int:
@@ -761,6 +824,7 @@ def _notes(grace: bool, favourite: bool, inactive_only: bool, was_favourite: boo
 
 
 def build_library() -> Dict:
+    localdb.reset_file_cache()
     inactive = _inactive_names()
     torrents = _torrent_ids()
     flags = _load("preview_flags.json")
@@ -876,10 +940,8 @@ def build_library() -> Dict:
         if not movie.get("hasFile"):
             continue
         movie_path = str((movie.get("movieFile") or {}).get("path") or movie.get("path") or "")
-        if movie_path and os.path.isabs(movie_path):
-            folder = os.path.dirname(movie_path)
-            if folder and os.path.isdir(folder) and not os.path.exists(movie_path):
-                continue
+        if movie_path and os.path.isabs(movie_path) and not localdb_file_present(movie_path):
+            continue
         key = _norm(movie["title"]) + "|" + str(movie.get("year") or "")
         plex_key = str(movie.get("_plex_key") or "")
         media = movie_media_by_key.get(plex_key) or movie_media.get(key) or {}
