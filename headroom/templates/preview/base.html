@@ -1,4 +1,4 @@
-{% from "preview/_macros.html" import icon, preview_menu %}
+{% from "preview/_macros.html" import icon, preview_menu, nav_controls %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -10,6 +10,12 @@
   <title>{% block title %}{% endblock %} · Headroom</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%230071e3'/%3E%3Crect x='3' y='9' width='10' height='4' rx='1' fill='white'/%3E%3Crect x='3' y='3' width='10' height='4' rx='1' fill='white' opacity='.35'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="{{ url_for('static', filename='preview/preview.css') }}?v={{ version }}">
+  <script>
+    try {
+      var savedTheme = localStorage.getItem("headroom.theme");
+      if (savedTheme === "light" || savedTheme === "dark") document.documentElement.setAttribute("data-theme", savedTheme);
+    } catch (err) {}
+  </script>
 </head>
 <body data-page="{{ active }}" data-state="{{ state }}"
       data-source="{{ source }}" data-can-delete="{{ '1' if can_delete else '0' }}"
@@ -27,8 +33,7 @@
             ('overview', 'Overview', 'preview.overview'),
             ('reclaim', 'Reclaim', 'preview.reclaim'),
             ('oversized', 'Oversized', 'preview.oversized'),
-            ('storage', 'Files', 'preview.storage'),
-            ('settings', 'Settings', 'preview.settings')] %}
+            ('storage', 'Files', 'preview.storage')] %}
         <li>
           <a href="{{ url_for(endpoint) }}"{% if active == key %} aria-current="page"{% endif %}>
             {{ icon(key) }}<span>{{ label }}</span>
@@ -36,18 +41,15 @@
         </li>
         {% endfor %}
       </ul>
-      {% if fixture_mode %}<div class="nav-foot">{{ preview_menu(active, state) }}</div>{% endif %}
+      <div class="nav-foot">
+        <div class="nav-controls">{{ nav_controls(sync, fixture_mode, active) }}</div>
+        {% if fixture_mode %}{{ preview_menu(active, state) }}{% endif %}
+      </div>
     </nav>
 
+    <div class="phone-tools">{{ nav_controls(sync, fixture_mode, active) }}</div>
+
     <main id="main" class="main" tabindex="-1">
-      <div class="page-tools">
-        <a class="icon-btn tip-btn" href="{{ url_for('preview.settings') }}" data-tip="Settings" aria-label="Settings">{{ icon('gear') }}</a>
-        {% if sync.live %}
-        <button type="button" class="icon-btn tip-btn refresh-btn" data-refresh data-url="{{ url_for('preview.api_refresh') }}"
-                data-tip="{{ sync.label }}{% if sync.tip %}&#10;{{ sync.tip }}{% endif %}"
-                aria-label="Refresh library. {{ sync.label }}" {% if not sync.can_refresh %}disabled{% endif %}>{{ icon('refresh') }}</button>
-        {% endif %}
-      </div>
       {% block content %}{% endblock %}
       {% if fixture_mode %}<footer class="page-foot">{{ preview_menu(active, state) }}</footer>{% endif %}
     </main>

@@ -6,6 +6,35 @@
 <button type="button" class="tip-btn info" data-tip="{{ text }}" aria-label="{{ label }}">{{ icon('info') }}</button>
 {%- endmacro %}
 
+{% macro nav_controls(sync, fixture_mode, active) %}
+<a class="nav-control" href="{{ url_for('preview.settings') }}"{% if active == 'settings' %} aria-current="page"{% endif %}>
+  {{ icon('settings') }}<span>Settings</span>
+</a>
+{% if sync.live %}
+<button type="button" class="nav-control tip-btn" data-refresh data-url="{{ url_for('preview.api_refresh') }}"
+        data-tip="{{ sync.label }}{% if sync.tip %}&#10;{{ sync.tip }}{% endif %}"
+        aria-label="Refresh library. {{ sync.label }}" {% if not sync.can_refresh %}disabled{% endif %}>
+  {{ icon('refresh') }}
+  <span class="nav-refresh-text">
+    <span class="nav-refresh-label">Refresh</span>
+    <span class="nav-refresh-status">{{ sync.label }}</span>
+  </span>
+</button>
+{% else %}
+<button type="button" class="nav-control" data-refresh-sample aria-label="Refresh library">
+  {{ icon('refresh') }}
+  <span class="nav-refresh-text">
+    <span class="nav-refresh-label">Refresh</span>
+    <span class="nav-refresh-status">Sample data</span>
+  </span>
+</button>
+{% endif %}
+<button type="button" class="nav-control" data-theme-toggle aria-label="Switch colour mode">
+  <span class="theme-when-light">{{ icon('moon') }}<span>Dark</span></span>
+  <span class="theme-when-dark">{{ icon('sun') }}<span>Light</span></span>
+</button>
+{% endmacro %}
+
 {% macro preview_menu(active, state) %}
 <details class="preview-menu">
   <summary><span class="preview-dot" aria-hidden="true"></span>Sample data</summary>

@@ -1985,19 +1985,46 @@
     });
   }
 
+  function currentTheme() {
+    var forced = document.documentElement.getAttribute("data-theme");
+    if (forced === "light" || forced === "dark") return forced;
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+
+  function initTheme() {
+    $$("[data-theme-toggle]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        var next = currentTheme() === "dark" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", next);
+        try { localStorage.setItem("headroom.theme", next); } catch (err) {}
+      });
+    });
+  }
+
   function initRefresh() {
-    var button = $("[data-refresh]");
-    if (!button) return;
-    button.addEventListener("click", function () {
-      button.disabled = true;
-      button.textContent = "Refreshing…";
-      postJson(button.getAttribute("data-url"), {})
-        .then(function () { window.setTimeout(function () { location.reload(); }, 1500); })
-        .catch(function (err) {
-          button.disabled = false;
-          button.removeAttribute("aria-busy");
-          showToast(err.message || "Couldn’t refresh. Try again.");
+    $$("[data-refresh-sample]").forEach(function (button) {
+      button.addEventListener("click", function () { location.reload(); });
+    });
+    $$("[data-refresh]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        var label = $(".nav-refresh-label", button);
+        var previous = label ? label.textContent : "";
+        $$("[data-refresh]").forEach(function (other) {
+          other.disabled = true;
+          other.setAttribute("aria-busy", "true");
         });
+        if (label) label.textContent = "Refreshing…";
+        postJson(button.getAttribute("data-url"), {})
+          .then(function () { window.setTimeout(function () { location.reload(); }, 1500); })
+          .catch(function (err) {
+            $$("[data-refresh]").forEach(function (other) {
+              other.disabled = false;
+              other.removeAttribute("aria-busy");
+            });
+            if (label) label.textContent = previous || "Refresh";
+            showToast(err.message || "Couldn’t refresh. Try again.");
+          });
+      });
     });
   }
 
@@ -2257,6 +2284,7 @@
   }
 
   initShell();
+  initTheme();
   initRefresh();
   initReplace();
   initSelectAll();
