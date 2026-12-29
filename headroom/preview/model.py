@@ -26,7 +26,7 @@ INACTIVE_DAYS = 182
 ABANDON_DAYS = 90
 PLAN_CAP_GB = 2000
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-WATCH_VERSION = 7
+WATCH_VERSION = 8
 DEFAULT_TV_MIN = 45
 DEFAULT_FILM_MIN = 110
 H264_MIN_BYTES = 2 * GiB
@@ -207,17 +207,24 @@ def duration_minutes(value: Any) -> int:
 
 
 def estimate_runtime(kind: str, primary: Any = 0, fallback: Any = 0, episodes: int = 1) -> int:
-    """Sonarr/Radarr runtime, then Plex or Tautulli duration, then a default."""
+    """Sonarr/Radarr runtime, then Plex or Tautulli duration, then a default.
+
+    A season total is the sum of its episodes. When only a per-episode or
+    average length is known, multiply by the episode count.
+    """
+    count = max(int(episodes or 1), 1)
     minutes = int(primary or 0)
     if minutes > 0:
         return minutes
-    minutes = duration_minutes(fallback)
-    if minutes > 0:
-        return minutes
-    count = max(int(episodes or 1), 1)
+    each = duration_minutes(fallback)
     if kind == "movie":
-        return DEFAULT_FILM_MIN
-    return DEFAULT_TV_MIN * count
+        return each or DEFAULT_FILM_MIN
+    if each <= 0:
+        each = DEFAULT_TV_MIN
+    elif count > 1 and each > DEFAULT_TV_MIN * 2 and each >= 90:
+        # Already a season total, not one episode.
+        return each
+    return each * count
 
 
 def typical_bytes(runtime_min: int, resolution: str) -> int:
@@ -406,7 +413,8 @@ def _apply_plex_watch(last: Optional[int], play_count: int, watch: Dict[str, Any
     seen = parse_ts(watch.get("last_viewed_at"))
     watched = views > 0
     partial = (not watched) and (bool(watch.get("partial")) or seen is not None)
-    if (watched or partial) and last is None and seen is not None:
+    # The most recent date wins, whether it came from Tautulli or Plex.
+    if seen is not None and (last is None or seen > last):
         last = seen
     if watched:
         play_count = max(int(play_count or 0), views)
@@ -1604,24 +1612,6 @@ def build_tree(entries: Optional[List[Dict]] = None) -> Dict:
     return balance_chart(tree)
 
 
-def _scale_bytes(node: Dict, target: int) -> None:
-    """Shrink a node and its children so the node equals target bytes."""
-    current = int(node.get("bytes") or 0)
-    node["bytes"] = max(int(target), 0)
-    kids = node.get("children") or []
-    if not kids or current <= 0:
-        return
-    assigned = 0
-    for index, child in enumerate(kids):
-        if index == len(kids) - 1:
-            share = max(node["bytes"] - assigned, 0)
-        else:
-            share = int(round(int(child.get("bytes") or 0) * node["bytes"] / float(current)))
-            share = min(share, max(node["bytes"] - assigned, 0))
-        assigned += share
-        _scale_bytes(child, share)
-
-
 def balance_chart(node: Dict) -> Dict:
     """Make each node's children sum to that node, without exceeding it."""
     kids = list(node.get("children") or [])
@@ -1631,17 +1621,10 @@ def balance_chart(node: Dict) -> Dict:
         balanced.append(balance_chart(child))
     positive = [child for child in balanced if int(child.get("bytes") or 0) > 0]
     total = sum(int(child.get("bytes") or 0) for child in positive)
-    if positive and total > parent > 0:
-        assigned = 0
-        for index, child in enumerate(positive):
-            if index == len(positive) - 1:
-                share = max(parent - assigned, 0)
-            else:
-                share = int(round(int(child.get("bytes") or 0) * parent / float(total)))
-                share = min(share, max(parent - assigned, 0))
-            assigned += share
-            _scale_bytes(child, share)
-        total = sum(int(child.get("bytes") or 0) for child in positive)
+    if positive and total > parent:
+        # Keep each item at its real size. The parent grows to cover them.
+        node["bytes"] = total
+        parent = total
     if positive and parent > total:
         balanced.append({
             "key": "unmatched-" + str(node.get("key") or node.get("id") or "node"),
