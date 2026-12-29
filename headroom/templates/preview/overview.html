@@ -13,11 +13,15 @@
          data-used="{{ quota.used }}" data-total="{{ quota.total }}"
          data-warning="{{ thresholds.warning }}" data-high="{{ thresholds.high }}" data-critical="{{ thresholds.critical }}">
   <div class="capacity-head">
-    <h2 id="capacity-title"><span class="figure" data-used-text>{{ quota.used|size }}</span> <span class="figure-sub">{% if quota.total %}of {{ quota.total|size }} used{% else %}quota unknown{% endif %}</span></h2>
+    <h2 id="capacity-title"><span class="figure" data-free-text>{% if quota.total %}{{ quota.free|size }} free{% else %}unknown{% endif %}</span></h2>
+    <p class="figure-sub" data-used-text>{% if quota.total %}{{ quota.used|size }} of {{ quota.total|size }} used · {{ quota.percent|round|int }}%{% else %}quota unknown{% endif %}</p>
     <div class="capacity-free">
-      {% if status %}<button type="button" class="tip-btn chip chip-{{ quota.level }}" data-tip="More than {{ limit|round|int }}% of the disk is used.">{{ icon('alert') }}<span>{{ status }}</span></button>{% endif %}
-      <span data-free-text>{% if quota.total %}{{ quota.free|size }} free{% else %}unknown{% endif %}</span>
+      {% if status %}<span class="chip chip-{{ quota.level }}">{{ icon('alert') }}<span>{{ status }}</span></span>{% endif %}
     </div>
+    {% if quota.level == 'critical' %}
+    <p class="capacity-warn">Your disk is more than {{ limit|round|int }}% full.</p>
+    <a class="btn btn-primary" href="{{ url_for('preview.reclaim') }}">Start Reclaim</a>
+    {% endif %}
   </div>
   <div class="capacity-bar" role="img"
        aria-label="{% if quota.total %}{{ quota.percent|round|int }}% used{% else %}Quota unknown{% endif %}: {% for c in summary.categories %}{{ c.label }} {{ c.bytes|size }}{% if not loop.last %}, {% endif %}{% endfor %}">
@@ -32,7 +36,6 @@
   <div class="card-head">
     <h2 id="space-title" class="card-title">Where it goes</h2>
   </div>
-  <ul class="chart-key" data-space-legend></ul>
   <div class="space-grid" data-space>
     <div class="sunburst" data-sunburst>
       <svg viewBox="-100 -100 200 200" aria-hidden="true" focusable="false"></svg>
@@ -53,7 +56,7 @@
   <div class="card-head">
     <div>
       <h2 id="usage-title" class="card-title">Over time</h2>
-      <p class="card-sub">
+      <p class="card-sub" data-usage-sub>
         {% if quota.change_7d is not none %}{{ 'Up' if quota.change_7d >= 0 else 'Down' }} {{ quota.change_7d|abs|size }} this week{% endif %}
       </p>
     </div>
@@ -76,16 +79,17 @@
     <li><i class="dash" aria-hidden="true"></i>Capacity</li>
     <li data-estimate-key hidden>
       <i class="swatch estimate" aria-hidden="true"></i>
-      Estimate
-      {{ info('The lighter dashed stretch is an estimate from files still on disk. Titles deleted before Headroom started recording are unknown.', 'About the estimate') }}
+      Estimated data is shown in lighter colours
     </li>
   </ul>
   <details class="explain">
     <summary>Show as a table</summary>
+    <div class="chart-table-wrap">
     <table class="chart-table" data-chart-table>
       <thead><tr><th scope="col">Date</th><th scope="col">Movies</th><th scope="col">TV Shows</th><th scope="col">Music</th><th scope="col">Other</th><th scope="col">Downloads</th><th scope="col">Junk &amp; caches</th></tr></thead>
       <tbody></tbody>
     </table>
+    </div>
   </details>
 </section>
 
@@ -136,7 +140,7 @@
       <a class="row" href="{{ url_for('preview.reclaim', view='never') }}">
         <span class="tile tile-plain">{{ icon('never') }}</span>
         <span class="row-text"><span class="row-title">Never watched</span><span class="row-sub">{{ look.never.count }} titles</span></span>
-        <span class="row-value">{{ look.never.bytes|size }}</span>
+        <span class="row-value">{{ look.never.bytes|size }} total</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
@@ -146,7 +150,7 @@
       <a class="row" href="{{ url_for('preview.look', kind='incomplete') }}">
         <span class="tile tile-plain">{{ icon('other') }}</span>
         <span class="row-text"><span class="row-title">Incomplete downloads</span><span class="row-sub">{{ look.incomplete.count }} files</span></span>
-        <span class="row-value">{{ look.incomplete.bytes|size }}</span>
+        <span class="row-value">{{ look.incomplete.bytes|size }} total</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
@@ -156,7 +160,7 @@
       <a class="row" href="{{ url_for('preview.look', kind='h264') }}">
         <span class="tile tile-plain">{{ icon('movie') }}</span>
         <span class="row-text"><span class="row-title">Older format (H.264)</span><span class="row-sub">{{ look.h264.count }} titles · estimate</span></span>
-        <span class="row-value">{{ look.h264.bytes|size }}</span>
+        <span class="row-value">Save about {{ look.h264.saving_bytes|size }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
@@ -164,9 +168,9 @@
     {% if look.music.bytes %}
     <li>
       <a class="row" href="{{ url_for('preview.look', kind='music') }}">
-        <span class="tile tile-plain">{{ icon('storage') }}</span>
+        <span class="tile tile-plain">{{ icon('music') }}</span>
         <span class="row-text"><span class="row-title">Music</span><span class="row-sub">{{ look.music.count }} files</span></span>
-        <span class="row-value">{{ look.music.bytes|size }}</span>
+        <span class="row-value">{{ look.music.bytes|size }} total</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
@@ -176,7 +180,7 @@
       <a class="row" href="{{ url_for('preview.look', kind='uhd') }}">
         <span class="tile tile-plain">{{ icon('oversized') }}</span>
         <span class="row-text"><span class="row-title">4K</span><span class="row-sub">{{ look.uhd.count }} titles</span></span>
-        <span class="row-value">{{ look.uhd.bytes|size }}</span>
+        <span class="row-value">{{ look.uhd.bytes|size }} total</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
@@ -186,7 +190,7 @@
       <a class="row" href="{{ url_for('preview.oversized') }}">
         <span class="tile tile-plain">{{ icon('oversized') }}</span>
         <span class="row-text"><span class="row-title">Unusually large versions</span></span>
-        <span class="row-value">save {{ summary.oversized_bytes|size }}</span>
+        <span class="row-value">Save about {{ summary.oversized_bytes|size }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>

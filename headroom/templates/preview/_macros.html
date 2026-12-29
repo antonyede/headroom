@@ -66,17 +66,12 @@
 
 {# Who, how far and when, newest first. #}
 {% macro watch_lines(item, limit=2) -%}
-{%- for w in item.watchers[:limit] %}
-<span class="watch-line"><b>{{ w.name }}</b> <span>{{ how_far(w.progress) }}</span> <span>{{ w.last_watched_ts|ago }}</span></span>
-{%- else %}
 {%- if item.never %}
-<span class="watch-line"><b>Never watched</b> <span>added {{ item.added_ts|ago }}</span></span>
+<span class="watch-line">Never watched</span>
+{%- elif item.watchers %}
+<span class="watch-line">{% if item.watchers[0].progress and 'artly' in (item.watchers[0].progress or '') %}Partly watched{% else %}Last watched{% endif %}{% if item.last_watched_ts %} · {{ item.last_watched_ts|ago }}{% endif %}{% if item.watchers|length > 1 %} · {{ item.watchers|length }} viewers{% endif %}</span>
 {%- else %}
-<span class="watch-line"><b>Watched</b>{% if item.last_watched_ts %} <span>{{ item.last_watched_ts|ago }}</span>{% endif %}</span>
-{%- endif %}
-{%- endfor %}
-{%- if item.watchers|length > limit %}
-<span class="watch-line">and {{ item.watchers|length - limit }} more</span>
+<span class="watch-line">{% if item.last_watched_ts %}Last watched · {{ item.last_watched_ts|ago }}{% else %}Watched{% endif %}</span>
 {%- endif %}
 {%- endmacro %}
 
@@ -88,7 +83,7 @@
     <details class="watcher">
       <summary>
         <span class="avatar" style="--hue: {{ w.hue }}" aria-hidden="true">{{ w.initial }}</span>
-        <span class="watcher-name">{{ w.name }}{% if w.inactive %} <small>away</small>{% endif %}</span>
+        <span class="watcher-name">{{ w.name|showname }}{% if w.inactive %} <small>Inactive</small>{% endif %}</span>
         <span class="watcher-far">{{ how_far(w.progress) }}</span>
         <span class="watcher-when">{{ w.last_watched_ts|ago }}</span>
         {{ icon('chevron', 'disclosure') }}
@@ -114,7 +109,7 @@
 {% elif item.history_pending %}
 <p class="card-sub">Loading watch history…</p>
 {% else %}
-<p class="card-sub">No one in the household has played this.</p>
+<p class="card-sub">{% if item.never %}No one has watched this.{% elif item.last_watched_ts or item.partial %}Plex shows this as partly watched. No viewing history is available.{% else %}No viewing history is available.{% endif %}</p>
 {% endif %}
 {% endmacro %}
 
@@ -147,9 +142,11 @@
       <span class="sr-only">Select {{ e.title }}</span>
     </label>
     <button type="button" class="item-main" aria-expanded="false" aria-controls="detail-{{ e.id }}">
+      <span class="row-chevron-wrap">{{ icon('chevron', 'row-chevron') }}</span>
       <span class="art">{{ poster(e.kind, e.poster_url) }}</span>
       <span class="item-text">
-        <span class="item-title">{{ e.title }}{% if e.year %} <span class="item-subtitle">{{ e.year }}</span>{% endif %}</span>
+        <span class="item-title">{{ e.title }}</span>
+        <span class="item-meta">{% if e.kind == 'movie' %}Movie{% if e.year %} · {{ e.year }}{% endif %}{% else %}TV Show{% if e.reclaim_label %} · {{ e.reclaim_label }}{% endif %}{% endif %}</span>
         {{ watch_lines(e) }}
         <span class="watch-line added-line" data-tip="{% if e.added_note %}{{ e.added_note }} · {% endif %}{{ e.added_ts|day }}">Added {{ e.added_ts|ago }}</span>
       </span>
@@ -158,8 +155,9 @@
       <span data-size>{{ (e.reclaim_bytes or e.bytes)|size }}</span>
       <small data-size-note>{% if e.status == 'ranked' %}Deletability {{ '{:,}'.format(e.index) }}{% elif e.status == 'new' %}protected{% else %}not ranked{% endif %}</small>
     </button>
-    <button type="button" class="keep" data-keep data-tip="Keep: leave it off the list" aria-pressed="{{ 'true' if e.kept else 'false' }}" aria-label="Keep {{ e.title }}">
+    <button type="button" class="keep" data-keep aria-pressed="{{ 'true' if e.kept else 'false' }}" aria-label="Keep {{ e.title }}">
       <span class="keep-off">{{ icon('shield') }}</span><span class="keep-on">{{ icon('shield-on') }}</span>
+      <span class="keep-label">Keep</span>
     </button>
   </div>
   <div class="item-detail" id="detail-{{ e.id }}" hidden
@@ -197,7 +195,7 @@
             </span>
             <span class="season-size">{{ s.bytes|size }}</span>
           </label>
-          {{ info(s.note ~ '\nAdded ' ~ (s.added_ts|day) ~ ('\nLast watched ' ~ (s.last_watched_ts|day) if s.last_watched_ts else '\nNever watched'), 'About season ' ~ s.number) }}
+            <span class="season-when">{% if s.last_watched_ts %}Last watched {{ s.last_watched_ts|ago }}{% else %}Never watched{% endif %} · Added {{ s.added_ts|ago }}</span>
         </li>
         {% endfor %}
       </ul>
@@ -216,7 +214,18 @@
 
     <div class="detail-foot">
       {{ open_in(e.links, e.title) }}
-      <button type="button" class="tip-btn btn btn-small" data-tip="{{ file_details(e) }}">File details</button>
+      <button type="button" class="btn btn-small keep keep-detail" data-keep aria-pressed="{{ 'true' if e.kept else 'false' }}">Keep</button>
+      <details class="file-details">
+        <summary>File details</summary>
+        <dl>
+          <div><dt>Quality</dt><dd>{{ e.quality }}</dd></div>
+          {% if e.codec %}<div><dt>Format</dt><dd>{{ e.codec }}</dd></div>{% endif %}
+          <div><dt>Added</dt><dd>{{ e.added_ts|day }}</dd></div>
+          <div><dt>Managed by</dt><dd>{{ e.manager }}</dd></div>
+          <div><dt>Location</dt><dd>{{ e.path }}</dd></div>
+        </dl>
+        <button type="button" class="btn btn-small" data-copy="{{ e.path }}">Copy path</button>
+      </details>
     </div>
 {% endmacro %}
 

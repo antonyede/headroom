@@ -27,7 +27,14 @@
     svgEl("use", { href: "#i-" + name }, svg);
     return svg;
   }
-  function plural(n, one, many) { return n + " " + (n === 1 ? one : many || one + "s"); }
+  function plural(n, one, many) {
+    var count = Number(n) || 0;
+    return count.toLocaleString("en-NZ") + " " + (count === 1 ? one : many || one + "s");
+  }
+  function showname(name) {
+    var text = String(name || "");
+    return text.indexOf("@") >= 0 ? text.split("@")[0] : text;
+  }
   function sum(list, key) { return list.reduce(function (a, x) { return a + x[key]; }, 0); }
   function readJson(id, dflt) {
     var node = document.getElementById(id);
@@ -54,12 +61,23 @@
   }
 
   // Same rules as the `size` template filter.
-  function trim(s) { return s.indexOf(".") < 0 ? s : s.replace(/0+$/, "").replace(/\.$/, ""); }
   function fmtSize(b) {
-    if (b >= 1024 * GiB) return trim((b / (1024 * GiB)).toFixed(2)) + " TB";
-    if (b >= 100 * GiB) return Math.round(b / GiB) + " GB";
-    if (b >= GiB) return trim((b / GiB).toFixed(1)) + " GB";
-    return Math.round(b / Math.pow(1024, 2)) + " MB";
+    var n = Math.abs(Number(b) || 0);
+    var sign = Number(b) < 0 ? "-" : "";
+    if (!n) return "0\u00a0B";
+    if (n < 1024) return sign + "< 0.1\u00a0MB";
+    if (n < 1024 * 1024) return sign + Math.max(1, Math.round(n / 1024)) + "\u00a0KB";
+    var mb = n / (1024 * 1024);
+    if (mb < 1000) return sign + Math.round(mb) + "\u00a0MB";
+    var gb = n / GiB;
+    if (gb < 100) {
+      var one = gb.toFixed(1);
+      if (Number(one) < 100) return sign + one + "\u00a0GB";
+    }
+    if (gb < 1024) return sign + Math.round(gb) + "\u00a0GB";
+    var tb = n / (1024 * GiB);
+    if (tb < 1000) return sign + tb.toFixed(2) + "\u00a0TB";
+    return sign + (tb / 1024).toFixed(2) + "\u00a0PB";
   }
   // "Season 1", "Seasons 1–3", "Seasons 1, 3 and 4".
   function seasonLabel(numbers) {
@@ -259,6 +277,24 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { toast.hidden = true; }, 4000);
   }
+  function showKeepToast(row, kept) {
+    toast.textContent = "";
+    toast.appendChild(document.createTextNode(kept ? "“" + row.e.title + "” will be kept." : row.e.title + " is back on the list."));
+    if (kept) {
+      var undo = el("button", "link-btn", "Undo");
+      undo.type = "button";
+      undo.addEventListener("click", function () {
+        store.kept[row.id] = false;
+        save();
+        postJson("api/keep", { id: row.id, kept: false }).catch(function () {});
+        if (page === "reclaim") location.reload();
+      });
+      toast.appendChild(undo);
+    }
+    toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toast.hidden = true; }, 6000);
+  }
 
   function initShell() {
     initTips();
@@ -324,8 +360,19 @@
       if (preset) {
         var form = preset.closest("form");
         form.elements.target.value = preset.getAttribute("data-preset");
+        $$("[data-preset]", form).forEach(function (btn) {
+          btn.classList.toggle("is-on", btn === preset);
+          btn.setAttribute("aria-pressed", btn === preset ? "true" : "false");
+        });
         if (page === "reclaim") form.requestSubmit();
         else form.elements.target.dispatchEvent(new Event("input", { bubbles: true }));
+        return;
+      }
+      var copy = ev.target.closest("[data-copy]");
+      if (copy) {
+        var path = copy.getAttribute("data-copy") || "";
+        if (navigator.clipboard) navigator.clipboard.writeText(path).catch(function () {});
+        showToast("Path copied");
         return;
       }
       if (ev.target.closest("[data-reset-preview]")) {
@@ -556,16 +603,23 @@
 
     function render() {
       var type = filters.elements.type.value, neverOnly = filters.elements.never.checked;
+      var query = (filters.elements.q && filters.elements.q.value || "").trim().toLowerCase();
+      var sort = filters.elements.sort ? filters.elements.sort.value : "recommended";
       var counts = { unranked: 0, kept: 0 }, position = 0, matched = 0, extra = 0;
       visible = [];
-      rows.forEach(function (r) {
+      var ordered = rows.slice();
+      if (sort === "largest") ordered.sort(function (a, b) { return bytesOf(b.e) - bytesOf(a.e); });
+      else if (sort === "watched") ordered.sort(function (a, b) { return (a.e.last_watched_ts || 0) - (b.e.last_watched_ts || 0); });
+      else if (sort === "title") ordered.sort(function (a, b) { return a.e.title.localeCompare(b.e.title); });
+      ordered.forEach(function (r) {
         var e = r.e;
         if (gone(e)) { r.li.remove(); delete selected[r.id]; return; }
         var group = isKept(e) ? "kept" : isRanked(e) ? "" : "unranked";
         lists[group].appendChild(r.li);
         if (!group) position++;
         paintRow(r);
-        var show = (type === "all" || e.kind === type) && (!neverOnly || e.never);
+        var show = (type === "all" || e.kind === type) && (!neverOnly || e.never) &&
+          (!query || e.title.toLowerCase().indexOf(query) >= 0);
         if (show && !group) {
           matched++;
           if (matched > limit && !selected[r.id]) { show = false; extra++; }
@@ -573,7 +627,7 @@
         r.li.hidden = !show;
         if (show && group) counts[group]++;
         if (show && !group && units(e).length) visible.push(r);
-        if (!show || isKept(e) || !units(e).length) delete selected[r.id];
+        if (isKept(e) || !units(e).length) delete selected[r.id];
       });
 
       ["unranked", "kept"].forEach(function (name) {
@@ -583,7 +637,7 @@
       });
       list.hidden = !matched;
       more.hidden = !extra;
-      more.textContent = "Show " + Math.min(extra, PAGE_SIZE) + " more";
+      more.textContent = "Show " + Math.min(extra, PAGE_SIZE) + " more (" + extra + " remaining)";
       $(".list-head").hidden = !visible.length;
       $("[data-filter-empty]").hidden = !!(matched || counts.unranked || counts.kept);
       renderSelection();
@@ -601,10 +655,19 @@
       var picked = visible.filter(function (r) { return selected[r.id]; }).length;
       selectAll.checked = !!visible.length && picked === visible.length;
       selectAll.indeterminate = !!picked && picked < visible.length;
-      selectAll.nextElementSibling.textContent = picked && picked === visible.length ? "Deselect all" : "Select shown";
+      selectAll.nextElementSibling.textContent = picked && picked === visible.length
+        ? "Clear selection" : "Select " + visible.length + " displayed items";
       dock.hidden = !sel.length;
       $("[data-dock-count]").textContent = sel.length + " selected";
       $("[data-dock-bytes]").textContent = fmtSize(selectionBytes());
+      var hidden = sel.filter(function (r) { return r.li.hidden; }).length;
+      var note = $("[data-dock-note]");
+      if (note) {
+        note.hidden = !hidden;
+        note.textContent = hidden ? hidden + " selected items are hidden by this filter" : "";
+      }
+      var targetBtn = $(".target-form .btn-primary");
+      if (targetBtn) targetBtn.classList.toggle("btn-primary", !sel.length);
     }
 
     function syncUrl() {
@@ -622,11 +685,6 @@
       targetResult.textContent = "Picking…";
       fetchJson(planUrl(list.getAttribute("data-plan"), gb, entries))
         .then(function (plan) {
-          filters.elements.type.value = "all";
-          filters.elements.never.checked = false;
-          selected = {};
-          chosen = {};
-          preset = {};
           plan.picked.forEach(function (id) { if (byId[id]) selected[id] = true; });
           limit = PAGE_SIZE;
           render();
@@ -658,6 +716,10 @@
       syncUrl();
       render();
     });
+    filters.addEventListener("input", function () {
+      limit = PAGE_SIZE;
+      render();
+    });
     filters.addEventListener("submit", function (ev) { ev.preventDefault(); });
     more.addEventListener("click", function () {
       var before = visible.length;
@@ -667,8 +729,9 @@
     });
     selectAll.addEventListener("change", function () {
       var on = selectAll.checked;
-      selected = {};
-      if (on) visible.forEach(function (r) { selected[r.id] = true; });
+      visible.forEach(function (r) {
+        if (on) selected[r.id] = true; else delete selected[r.id];
+      });
       renderSelection();
     });
 
@@ -706,14 +769,19 @@
       var index = visible.indexOf(r);
       store.kept[r.id] = value;
       save();
-      postJson("api/keep", { id: r.id, kept: value }).catch(function () {});
       hideTip();
       render();
-      // The row may have left the list: keep keyboard focus where the user was.
+      postJson("api/keep", { id: r.id, kept: value }).then(function () {
+        showKeepToast(r, value);
+      }).catch(function () {
+        if (value) delete store.kept[r.id]; else store.kept[r.id] = true;
+        save();
+        render();
+        showToast("Couldn’t save this change. Try again.");
+      });
       if (r.li.offsetParent) button.focus();
       else if (visible.length) visible[Math.min(Math.max(index, 0), visible.length - 1)].keep.focus();
       else $('[data-fold="' + (value ? "kept" : "unranked") + '"] summary').focus();
-      showToast(value ? "Keeping " + r.e.title : r.e.title + " is back on the list");
     });
 
     /* review, confirm, delete */
@@ -752,27 +820,31 @@
       return scope ? r.e.title + " (" + scope + ")" : r.e.title;
     }
 
+    var plannedReview = null;
+
     function renderSheet() {
       var sel = selection(), bytes = selectionBytes();
       if (!sel.length) { sheet.close(); return; }
-      $("[data-sheet-title]").textContent = "Review " + plural(sel.length, "item");
+      $("[data-sheet-title]").textContent = "Review deletion";
       $("[data-sheet-bytes]").textContent = fmtSize(bytes);
       $("[data-sheet-after]").textContent = total
-        ? "Your disk goes from " + Math.round(used / total * 100) +
-          "% to " + Math.round((used - bytes) / total * 100) + "% full."
-        : "Quota is unknown, so the disk percentage cannot be shown.";
+        ? "Free space: " + fmtSize(Math.max(0, total - used)) + " → " + fmtSize(Math.max(0, total - used + bytes))
+        : "Quota is unknown, so free space cannot be shown.";
 
       var ul = $("[data-sheet-list]");
       ul.textContent = "";
       sel.forEach(function (r) {
         var li = el("li");
-        var name = el("span", "name", r.e.title);
-        if (r.e.kind === "show") name.appendChild(el("span", "tag", scopeLabel(r.e)));
+        var name = el("span", "name", r.e.title + (r.e.year ? " (" + r.e.year + ")" : ""));
+        var meta = (r.e.kind === "movie" ? "Movie" : "TV Show") +
+          (r.e.kind === "show" && scopeLabel(r.e) ? " · " + scopeLabel(r.e) : "") +
+          (r.e.last_watched_ts ? " · Last watched " + agoText(r.e.last_watched_ts) : r.e.never ? " · Never watched" : "");
+        name.appendChild(el("span", "tag", meta));
         li.appendChild(name);
         li.appendChild(el("span", "size", fmtSize(bytesOf(r.e))));
         var x = el("button", "icon-btn");
         x.type = "button";
-        x.setAttribute("aria-label", "Don’t remove " + r.e.title);
+        x.setAttribute("aria-label", "Remove “" + r.e.title + "” from selection");
         x.appendChild(icon("close"));
         x.addEventListener("click", function () {
           delete selected[r.id];
@@ -784,24 +856,40 @@
         ul.appendChild(li);
       });
 
-      var count = torrents(sel);
-      $("[data-sheet-torrents]").textContent = count ?
-        "Files are deleted, and " + plural(count, "torrent") + " removed from Transmission." :
-        "Files are deleted from disk.";
-      var whole = sel.filter(function (r) { return wholeShow(r.e); });
-      var partial = sel.some(function (r) { return r.e.kind === "show" && !wholeShow(r.e); });
-      $("[data-sheet-monitor]").textContent = "Unmonitored in " + managersOf(sel).join(" and ") + ".";
-      setTip($("[data-sheet-monitor-tip]"), "So nothing is downloaded again." +
-        (partial ? "\nFor shows, only the seasons listed. New episodes still download." : "") +
-        (whole.length ? "\n" + whole.map(function (r) { return r.e.title; }).join(", ") + " stops downloading altogether." : ""));
+      var actions = $("[data-sheet-actions]");
+      actions.textContent = "";
+      ((plannedReview && plannedReview.actions) || []).forEach(function (action) {
+        var li = el("li");
+        li.appendChild(icon(action.service === "Transmission" ? "other" : "reclaim"));
+        var text = action.detail + (action.title ? " " + action.title : "");
+        li.appendChild(el("span", "", text));
+        actions.appendChild(li);
+      });
 
       var recent = sel.filter(function (r) {
         return units(r.e).some(function (u) { return u.last && now - u.last < 182 * 86400; });
       });
       var recentNote = $("[data-sheet-recent]");
       recentNote.hidden = !recent.length;
-      recentNote.lastElementChild.textContent = "Watched in the last 6 months: " +
-        recent.map(function (r) { return r.e.title; }).join(", ") + ".";
+      recentNote.textContent = recent.length ? "Watched in the last 6 months: " +
+        recent.map(function (r) { return r.e.title; }).join(", ") + "." : "";
+      var current = sel.filter(function (r) {
+        return units(r.e).some(function (u) { return u.role === "current" || u.role === "future"; });
+      });
+      var currentNote = $("[data-sheet-current]");
+      currentNote.hidden = !current.length;
+      currentNote.textContent = current.length ? "Includes seasons of " +
+        current.map(function (r) { return r.e.title; }).join(", ") +
+        " that someone is still watching or hasn’t reached." : "";
+    }
+
+    function agoText(ts) {
+      var days = Math.max(0, now - ts) / 86400;
+      if (days < 1) return "today";
+      if (days < 60) return Math.round(days / 7) + " weeks ago";
+      if (days < 365) return Math.round(days / 30) + " months ago";
+      var years = Math.round(days / 365);
+      return years === 1 ? "1 year ago" : years + " years ago";
     }
 
     function renderConfirm(planned) {
@@ -815,15 +903,11 @@
       var count = torrents(sel), single = allUnits(sel).length === 1;
       var text = $("[data-confirm-text]");
       text.textContent = "";
-      text.appendChild(document.createTextNode((single ? "It" : "They") + " will be deleted from disk" +
-        (!count ? "" : single ? " and its torrent removed" : ", along with " + plural(count, "torrent")) +
-        ". This frees "));
+      text.appendChild(document.createTextNode("This frees "));
       text.appendChild(el("strong", "", fmtSize(selectionBytes())));
-      text.appendChild(document.createTextNode(" and can’t be undone."));
-      if (planned && planned.actions && planned.actions.length) {
-        text.appendChild(document.createTextNode(" " + planned.actions.map(function (a) {
-          return a.detail;
-        }).join(" ")));
+      text.appendChild(document.createTextNode(". This can’t be undone."));
+      if ($("[data-sheet-recent]") && !$("[data-sheet-recent]").hidden) {
+        text.appendChild(document.createTextNode(" " + $("[data-sheet-recent]").textContent));
       }
       var inUse = sel.filter(function (r) {
         return units(r.e).some(function (u) { return u.role === "current" || u.role === "future"; });
@@ -838,7 +922,8 @@
       sel.slice(0, 4).forEach(function (r) { names.appendChild(el("li", "", named(r))); });
       if (sel.length > 4) names.appendChild(el("li", "more", "and " + (sel.length - 4) + " more"));
       $("[data-sheet-error]").hidden = true;
-      confirmBtn.textContent = one ? "Delete" : "Delete " + sel.length + " items";
+      confirmBtn.textContent = !one ? "Delete " + sel.length + " items" :
+        first.e.kind === "movie" ? "Delete movie" : wholeShow(first.e) ? "Delete show" : "Delete season";
     }
 
     function setBusy(on) {
@@ -849,6 +934,20 @@
 
     $("[data-review]").addEventListener("click", function () {
       if (!canDelete()) return;
+      var button = $("[data-review]");
+      button.disabled = true;
+      postJson("api/remove/plan", { items: selectionPayload(selection()) }).then(function (planned) {
+        button.disabled = false;
+        plannedReview = planned;
+        step("review");
+        setBusy(false);
+        renderSheet();
+        sheet.showModal();
+      }).catch(function (err) {
+        button.disabled = false;
+        showToast(err.message || "Couldn’t prepare the deletion. Try again.");
+      });
+      return;
       step("review");
       setBusy(false);
       renderSheet();
@@ -932,6 +1031,27 @@
       }
       postJson("api/remove", { items: selectionPayload(sel) }).then(function (result) {
         setBusy(false);
+        var results = result.results || [];
+        var failed = results.filter(function (row) { return !row.ok; });
+        if (failed.length) {
+          var deletedIds = {};
+          results.forEach(function (row) { if (row.ok) deletedIds[row.id] = true; });
+          sel.forEach(function (r) {
+            if (!deletedIds[r.id]) return;
+            units(r.e).forEach(function (u) { store.removed[u.id] = { bytes: u.bytes, kind: u.kind }; });
+            delete selected[r.id];
+          });
+          save();
+          render();
+          var box = $("[data-sheet-error]");
+          box.hidden = false;
+          $("[data-sheet-error-text]", box).textContent = (results.length - failed.length) + " items deleted. " +
+            failed.length + " couldn’t be deleted. " + failed.map(function (row) {
+              return row.title + ": " + (row.error || "the service didn’t respond");
+            }).join(" ");
+          confirmBtn.textContent = "Retry failed items";
+          return;
+        }
         finish(result.bytes || sum(doomed, "bytes"));
       }).catch(function (err) {
         setBusy(false);
@@ -969,8 +1089,8 @@
     var d = box.dataset, total = +d.total, used = +d.used - removedBytes();
     if (!total) return;
     var percent = used / total * 100;
-    setText("[data-used-text]", fmtSize(used));
     setText("[data-free-text]", fmtSize(total - used) + " free");
+    setText("[data-used-text]", fmtSize(used) + " of " + fmtSize(total) + " used · " + Math.round(percent) + "%");
     ["movies", "tv"].forEach(function (kind) {
       var seg = $('[data-cat-seg="' + kind + '"]', box);
       var bytes = +seg.dataset.bytes - removedBytes(kind);
@@ -1089,22 +1209,7 @@
       var token = CAT_VAR[category] || "--cat-other";
       return "color-mix(in srgb, var(" + token + ") " + strength + "%, var(--surface))";
     }
-    function drawLegend() {
-      if (!legend) return;
-      legend.textContent = "";
-      var node = current();
-      var rows = ordered(node).slice(0, 8);
-      var category = trail.length ? (trail[0].key || "other") : "";
-      rows.forEach(function (child, i) {
-        var li = el("li");
-        var sw = el("i", "swatch");
-        var key = trail.length ? category : (child.key || "other");
-        sw.style.background = color(key, trail.length ? 2 : 1, i);
-        li.appendChild(sw);
-        li.appendChild(document.createTextNode(child.name));
-        legend.appendChild(li);
-      });
-    }
+    function drawLegend() {}
 
     function sector(a0, a1, r0, r1) {
       function p(r, a) { return (r * Math.sin(a)).toFixed(2) + " " + (-r * Math.cos(a)).toFixed(2); }
@@ -1124,7 +1229,7 @@
         : node.name));
       if (note) center.appendChild(el("small", "", note));
     }
-    function rest() { show(current(), trail.length ? "Back" : ""); }
+    function rest() { show(current(), ""); }
     function hot(id, node) {
       box.classList.toggle("is-hovering", !!id);
       Object.keys(arcs).forEach(function (k) { arcs[k].classList.toggle("is-hot", k === id); });
@@ -1263,37 +1368,85 @@
 
   function initLook() {
     var button = $("[data-partial-review]");
-    if (!button) return;
+    var dock = $("[data-partial-dock]");
+    var sheet = $("[data-partial-sheet]");
+    if (!button || !dock || !sheet) return;
     var status = $("[data-partial-status]");
+    var pendingIds = [];
+
+    function selectedPartials() {
+      return $$("[data-partial]:checked");
+    }
+    function paintDock() {
+      var picked = selectedPartials();
+      dock.hidden = !picked.length;
+      var bytes = picked.reduce(function (sum, input) {
+        var row = input.closest("li");
+        var size = row && $(".row-value", row);
+        return sum + (size ? 0 : 0);
+      }, 0);
+      $("[data-partial-count]").textContent = picked.length + " selected";
+      $("[data-partial-bytes]").textContent = "";
+      void bytes;
+    }
+    $$("[data-partial]").forEach(function (input) {
+      input.addEventListener("change", paintDock);
+    });
+    var clear = $("[data-partial-clear]");
+    if (clear) clear.addEventListener("click", function () {
+      $$("[data-partial]").forEach(function (input) { input.checked = false; });
+      paintDock();
+    });
+    $$("[data-partial-close]").forEach(function (btn) {
+      btn.addEventListener("click", function () { sheet.close(); });
+    });
+
     button.addEventListener("click", function () {
-      var ids = $$("[data-partial]:checked").map(function (input) { return input.value; });
+      var ids = selectedPartials().map(function (input) { return input.value; });
       if (!ids.length) {
         if (status) status.textContent = "Select at least one file.";
         return;
       }
       if (!canDelete()) {
-        if (status) status.textContent = document.body.getAttribute("data-delete-tip") || "Deletion is off.";
+        if (status) status.textContent = document.body.getAttribute("data-delete-tip") || "Deletion is off until an admin password is set.";
         return;
       }
       button.disabled = true;
       postJson(button.getAttribute("data-plan"), { ids: ids })
         .then(function (plan) {
-          var names = (plan.items || []).map(function (item) { return item.name; }).join(", ");
-          var ok = window.confirm("Delete " + plan.count + " leftover file" + (plan.count === 1 ? "" : "s") +
-            " (" + fmtSize(plan.bytes) + ")? This cannot be undone.\n" + names);
-          if (!ok) {
-            button.disabled = false;
-            return null;
-          }
-          return postJson(button.getAttribute("data-delete"), { ids: ids });
-        })
-        .then(function (result) {
-          if (!result) return;
-          window.location.reload();
+          button.disabled = false;
+          pendingIds = ids;
+          $("[data-partial-heading]").textContent = "Permanently delete " + plural(plan.count, "file") + "?";
+          $("[data-partial-sheet-text]").textContent = "This frees " + fmtSize(plan.bytes) + ". This can’t be undone.";
+          var names = $("[data-partial-names]");
+          names.textContent = "";
+          (plan.items || []).forEach(function (item) { names.appendChild(el("li", "", item.name)); });
+          $("[data-partial-confirm]").textContent = "Delete " + plural(plan.count, "file");
+          sheet.showModal();
         })
         .catch(function (err) {
           button.disabled = false;
-          if (status) status.textContent = err.message || "Could not delete those files.";
+          if (status) status.textContent = err.message || "Couldn’t prepare the deletion. Try again.";
+        });
+    });
+    $("[data-partial-confirm]").addEventListener("click", function () {
+      var confirmBtn = $("[data-partial-confirm]");
+      confirmBtn.disabled = true;
+      postJson(button.getAttribute("data-delete"), { ids: pendingIds })
+        .then(function (result) {
+          confirmBtn.disabled = false;
+          sheet.close();
+          pendingIds.forEach(function (id) {
+            var input = document.querySelector('[data-partial][value="' + id + '"]');
+            if (input) input.closest("li").remove();
+          });
+          paintDock();
+          if (status) status.textContent = "Deleted " + plural(result.count || pendingIds.length, "file") +
+            ". Freed " + fmtSize(result.bytes || 0) + ".";
+        })
+        .catch(function (err) {
+          confirmBtn.disabled = false;
+          if (status) status.textContent = err.message || "Couldn’t delete those files. Try again.";
         });
     });
   }
@@ -1444,7 +1597,9 @@
         var idx = Math.round(i * (points.length - 1) / Math.max(n - 1, 1));
         var p = points[idx];
         var tr = el("tr");
-        tr.appendChild(el("td", "", day(p[0], true) + (estimated[idx] ? " (estimate)" : "")));
+        var stamp = new Date(p[0] * 1000);
+        var label = stamp.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+        tr.appendChild(el("td", "", label + (estimated[idx] ? " (estimate)" : "")));
         var cols = [1, 2, 3, 4, 5, 6];
         cols.forEach(function (k) { tr.appendChild(el("td", "", fmtSize(p[k]))); });
         body.appendChild(tr);
@@ -1464,6 +1619,17 @@
           estimateNote = d.estimate_note || "";
           var key = $("[data-estimate-key]");
           if (key) key.hidden = !estimated.some(Boolean);
+          var sub = $("[data-usage-sub]");
+          if (sub && points.length > 1) {
+            var delta = used(points[points.length - 1]) - used(points[0]);
+            var rangeName = { "7d": "week", "30d": "month", "90d": "3 months", "1y": "year" }[range] || "range";
+            sub.textContent = (delta >= 0 ? "Up " : "Down ") + fmtSize(Math.abs(delta)) + " this " + rangeName;
+          }
+          $$(".chart-key li").forEach(function (li, i) {
+            if (i > 5 || !points.length) return;
+            var total = points.reduce(function (a, p) { return a + (p[i + 1] || 0); }, 0);
+            li.hidden = !total;
+          });
           draw();
           table();
         })
@@ -1508,10 +1674,12 @@
       node.appendChild(name);
       node.appendChild(el("span", "dir-size", fmtSize(item.bytes)));
       node.appendChild(item.path !== undefined ? icon("chevron", "row-chevron") : el("span"));
-      var bar = el("span", "dir-bar"), fill = el("i");
-      fill.style.width = (item.bytes / max * 100).toFixed(1) + "%";
-      bar.appendChild(fill);
-      node.appendChild(bar);
+      if (item.bytes / max >= 0.01) {
+        var bar = el("span", "dir-bar"), fill = el("i");
+        fill.style.width = (item.bytes / max * 100).toFixed(1) + "%";
+        bar.appendChild(fill);
+        node.appendChild(bar);
+      }
       li.appendChild(node);
       if (item.freeable !== null && item.freeable !== undefined && item.freeable < item.bytes * 0.98) {
         node.classList.add("shares");
@@ -1534,7 +1702,7 @@
           here.tabIndex = -1;
           crumbs.appendChild(here);
         } else {
-          var b = el("button", "", i ? part : "Home");
+          var b = el("button", "", i ? part : "Server");
           b.type = "button";
           b.addEventListener("click", function () { open(parts.slice(0, i).join("/")); });
           crumbs.appendChild(b);
@@ -1556,17 +1724,35 @@
             return;
           }
           renderCrumbs(listing.path);
-          var items = listing.directories.map(function (x) {
-            return { name: x.name, bytes: x.bytes, freeable: x.freeable, path: x.expandable ? x.path : undefined };
+          var all = listing.directories.map(function (x) {
+            return { name: x.name, bytes: x.bytes, freeable: x.freeable, path: x.expandable ? x.path : undefined, hidden: /^\./.test(x.name) };
           });
+          var visibleDirs = all.filter(function (x) { return !x.hidden; });
+          var hiddenDirs = all.filter(function (x) { return x.hidden; });
+          var items = visibleDirs.slice(0, 8);
+          var extraDirs = visibleDirs.slice(8);
           if (listing.loose > 0) items.push({ name: "Files directly in this folder", bytes: listing.loose, extra: true });
           if (listing.rest.count > 0) {
-            items.push({ name: plural(listing.rest.count, "smaller folder"), bytes: listing.rest.bytes, extra: true });
+            extraDirs.push({ name: plural(listing.rest.count, "smaller folder"), bytes: listing.rest.bytes, extra: true });
           }
-          if (!items.length) list.appendChild(el("li", "dirs-empty", "This folder is empty."));
-          var max = Math.max.apply(null, items.map(function (x) { return x.bytes; }).concat(1));
+          if (!items.length && !hiddenDirs.length) list.appendChild(el("li", "dirs-empty", "This folder is empty."));
+          var max = Math.max.apply(null, all.map(function (x) { return x.bytes; }).concat(1));
           hideTip();
           items.forEach(function (x) { list.appendChild(row(x, max)); });
+          function fold(label, rows) {
+            if (!rows.length) return;
+            var li = el("li");
+            var details = el("details", "disclose");
+            var summary = el("summary", "", label);
+            details.appendChild(summary);
+            var inner = el("ol", "dirs");
+            rows.forEach(function (x) { inner.appendChild(row(x, max)); });
+            details.appendChild(inner);
+            li.appendChild(details);
+            list.appendChild(li);
+          }
+          fold("Show " + extraDirs.length + " smaller folders", extraDirs);
+          fold("System and hidden folders", hiddenDirs);
           if (moveFocus) {
             var target = $(".here", crumbs) || $("button.dir", list);
             if (target) target.focus({ preventScroll: true });
@@ -1615,8 +1801,8 @@
         .then(function () { window.setTimeout(function () { location.reload(); }, 1500); })
         .catch(function (err) {
           button.disabled = false;
-          button.textContent = "Refresh now";
-          window.alert(err.message || "Could not refresh");
+          button.removeAttribute("aria-busy");
+          showToast(err.message || "Couldn’t refresh. Try again.");
         });
     });
   }
@@ -1630,9 +1816,15 @@
     function closeSheet() { if (sheet.open) sheet.close(); }
     $$("[data-replace-close]").forEach(function (btn) { btn.addEventListener("click", closeSheet); });
 
-    function paintReleases(data) {
+    function paintReleases(data, meta) {
       chosen = null;
       body.textContent = "";
+      meta = meta || {};
+      var heading = $("[data-replace-heading]");
+      if (heading) heading.textContent = meta.title ? "Replace " + meta.title : "Replace with smaller";
+      if (meta.bytes) {
+        body.appendChild(el("p", "card-sub", "Current: " + fmtSize(meta.bytes) + (meta.quality ? " · " + meta.quality : "")));
+      }
       if (data.plex_only) {
         body.appendChild(el("p", "", data.message || "Replace needs this title in Radarr or Sonarr."));
         if (data.can_add) {
@@ -1650,21 +1842,40 @@
       }
       var releases = data.releases || [];
       if (!releases.length) {
-        body.appendChild(el("p", "", "No smaller release turned up."));
+        body.appendChild(el("p", "", "No smaller version found"));
+        body.appendChild(el("p", "card-sub", "The current file hasn’t changed."));
+        var again = el("button", "btn", "Try again");
+        again.type = "button";
+        again.addEventListener("click", function () { search(meta); });
+        var done = el("button", "btn btn-primary", "Done");
+        done.type = "button";
+        done.addEventListener("click", closeSheet);
+        body.appendChild(again);
+        body.appendChild(done);
         return;
       }
-      body.appendChild(el("p", "card-sub", "The current file is removed only after the grab. The title stays monitored, and there is a gap until the new file arrives. This cannot be undone."));
+      body.appendChild(el("p", "card-sub", "The current file will be deleted once the new download starts. This title won’t be available in Plex until the new file has downloaded. This can’t be undone."));
       var list = el("ul", "group replace-list");
+      list.setAttribute("role", "radiogroup");
       releases.forEach(function (release, index) {
         var li = el("li");
         var button = el("button", "replace-pick");
         button.type = "button";
+        button.setAttribute("role", "radio");
+        button.setAttribute("aria-checked", index === 0 ? "true" : "false");
         button.appendChild(el("span", "row-title", (release.recommended ? "Recommended · " : "") + fmtSize(release.bytes)));
-        button.appendChild(el("span", "row-sub", [release.resolution, release.codec, release.seeders + " seeders", release.indexer, "saves " + fmtSize(release.saved_bytes)].filter(Boolean).join(" · ")));
+        button.appendChild(el("span", "row-sub", [release.resolution, release.codec, "Saves " + fmtSize(release.saved_bytes)].filter(Boolean).join(" · ")));
+        var details = el("details", "file-details");
+        details.appendChild(el("summary", "", "Download details"));
+        details.appendChild(el("p", "row-sub", [release.seeders + " seeders", release.indexer].filter(Boolean).join(" · ")));
         button.addEventListener("click", function () {
           chosen = release;
-          $$(".replace-pick", list).forEach(function (node) { node.classList.remove("is-on"); });
+          $$(".replace-pick", list).forEach(function (node) {
+            node.classList.remove("is-on");
+            node.setAttribute("aria-checked", "false");
+          });
           button.classList.add("is-on");
+          button.setAttribute("aria-checked", "true");
           confirmBtn.disabled = false;
         });
         if (index === 0) {
@@ -1672,83 +1883,166 @@
           button.classList.add("is-on");
         }
         li.appendChild(button);
+        li.appendChild(details);
         list.appendChild(li);
       });
       body.appendChild(list);
-      var confirmBtn = el("button", "btn btn-primary", "Grab this release");
+      var actions = el("div", "sheet-actions");
+      var cancel = el("button", "btn", "Cancel");
+      cancel.type = "button";
+      cancel.addEventListener("click", closeSheet);
+      var confirmBtn = el("button", "btn btn-primary", "Swap");
       confirmBtn.type = "button";
       confirmBtn.addEventListener("click", function () {
         if (!chosen) return;
         if (!canDelete()) {
-          body.appendChild(el("p", "footnote", document.body.getAttribute("data-delete-tip") || "Set a password first."));
+          body.appendChild(el("p", "footnote", document.body.getAttribute("data-delete-tip") || "Deletion is off until an admin password is set."));
           return;
         }
-        var ok = window.confirm("Grab this release and remove the current file? There will be a gap until the smaller file arrives. This cannot be undone.");
-        if (!ok) return;
         confirmBtn.disabled = true;
         postJson(sheet.getAttribute("data-grab"), { id: data.id, guid: chosen.guid, indexer_id: chosen.indexer_id })
           .then(function (result) {
             body.textContent = "";
-            body.appendChild(el("p", "", result.message || "Grabbed."));
+            body.appendChild(el("p", "", result.message || "Downloading smaller version."));
+            var mark = document.querySelector('[data-id="' + data.id + '"] [data-replace-pending]');
+            if (mark) { mark.hidden = false; mark.textContent = "Downloading smaller version"; }
           })
           .catch(function (err) {
             confirmBtn.disabled = false;
-            body.appendChild(el("p", "footnote", err.message || "Could not grab that release."));
+            body.appendChild(el("p", "footnote", err.message || "Couldn’t swap that file. Try again."));
           });
       });
-      body.appendChild(confirmBtn);
+      actions.appendChild(cancel);
+      actions.appendChild(confirmBtn);
+      body.appendChild(actions);
+    }
+
+    var searchMeta = null;
+    function search(meta) {
+      searchMeta = meta;
+      body.textContent = "";
+      body.appendChild(el("p", "card-sub", "Looking for smaller versions of " + (meta.title || "this title") + "…"));
+      var url = sheet.getAttribute("data-search") + "?id=" + encodeURIComponent(meta.id) +
+        (meta.efficient ? "&efficient=1" : "");
+      fetch(url, { credentials: "same-origin" }).then(function (resp) { return resp.json(); })
+        .then(function (data) { paintReleases(data, meta); })
+        .catch(function () {
+          body.textContent = "";
+          body.appendChild(el("p", "", "Couldn’t look for smaller versions. The current file hasn’t changed."));
+          var again = el("button", "btn btn-primary", "Try again");
+          again.type = "button";
+          again.addEventListener("click", function () { search(meta); });
+          body.appendChild(again);
+        });
     }
 
     document.addEventListener("click", function (ev) {
       var button = ev.target.closest("[data-replace]");
       if (!button) return;
-      body.textContent = "";
-      body.appendChild(el("p", "card-sub", "Searching…"));
       sheet.showModal();
-      var url = sheet.getAttribute("data-search") + "?id=" + encodeURIComponent(button.getAttribute("data-id")) +
-        (button.getAttribute("data-efficient") === "1" ? "&efficient=1" : "");
-      fetch(url, { credentials: "same-origin" }).then(function (resp) { return resp.json(); }).then(paintReleases)
-        .catch(function () { body.textContent = "Could not search for a smaller release."; });
+      search({
+        id: button.getAttribute("data-id"),
+        title: button.getAttribute("data-title") || "",
+        bytes: +button.getAttribute("data-bytes") || 0,
+        quality: button.getAttribute("data-quality") || "",
+        efficient: button.getAttribute("data-efficient") === "1"
+      });
     });
 
     var bulk = $("[data-swap-bulk]");
-    if (bulk) {
+    var swapDock = $("[data-swap-dock]");
+    var swapSheet = $("[data-swap-sheet]");
+    var bulkPlan = [];
+    function paintSwapDock() {
+      if (!swapDock) return;
+      var picked = $$("[data-swap]:checked");
+      swapDock.hidden = !picked.length;
+      var saving = picked.reduce(function (sum, input) { return sum + (+input.getAttribute("data-save") || 0); }, 0);
+      $("[data-swap-count]").textContent = picked.length + " selected";
+      $("[data-swap-bytes]").textContent = "Save about " + fmtSize(saving);
+    }
+    $$("[data-swap]").forEach(function (input) { input.addEventListener("change", paintSwapDock); });
+    var swapClear = $("[data-swap-clear]");
+    if (swapClear) swapClear.addEventListener("click", function () {
+      $$("[data-swap]").forEach(function (input) { input.checked = false; });
+      paintSwapDock();
+    });
+    $$("[data-swap-close]").forEach(function (btn) {
+      btn.addEventListener("click", function () { if (swapSheet) swapSheet.close(); });
+    });
+    if (bulk && swapSheet) {
       bulk.addEventListener("click", function () {
         var picked = $$("[data-swap]:checked");
-        if (!picked.length) {
-          $("[data-swap-status]").textContent = "Select at least one title.";
-          return;
-        }
-        var saving = picked.reduce(function (sum, input) { return sum + (+input.getAttribute("data-save") || 0); }, 0);
-        var ok = window.confirm("Swap " + picked.length + " H.264 file" + (picked.length === 1 ? "" : "s") +
-          " for smaller HEVC or AV1 copies? Estimated saving " + fmtSize(saving) +
-          ". Each current file is removed after its grab, so there is a gap until the new file arrives. This cannot be undone.");
-        if (!ok) return;
+        if (!picked.length) return;
         if (!canDelete()) {
-          $("[data-swap-status]").textContent = document.body.getAttribute("data-delete-tip") || "Set a password first.";
+          $("[data-swap-status]").textContent = document.body.getAttribute("data-delete-tip") || "Deletion is off until an admin password is set.";
           return;
         }
         bulk.disabled = true;
+        $("[data-swap-progress]").textContent = "Searching…";
+        var list = $("[data-swap-list]");
+        list.textContent = "";
+        swapSheet.showModal();
+        Promise.all(picked.map(function (input) {
+          return fetch(sheet.getAttribute("data-search") + "?id=" + encodeURIComponent(input.value) + "&efficient=1", { credentials: "same-origin" })
+            .then(function (resp) { return resp.json(); })
+            .then(function (data) {
+              var best = (data.releases || [])[0] || null;
+              return { id: input.value, title: input.getAttribute("data-title") || input.value,
+                       bytes: +input.getAttribute("data-bytes") || 0, release: best };
+            })
+            .catch(function () {
+              return { id: input.value, title: input.getAttribute("data-title") || input.value,
+                       bytes: +input.getAttribute("data-bytes") || 0, release: null, error: true };
+            });
+        })).then(function (rows) {
+          bulk.disabled = false;
+          bulkPlan = rows;
+          $("[data-swap-progress]").textContent = "";
+          rows.forEach(function (row) {
+            var li = el("li");
+            if (row.release) {
+              var check = el("input");
+              check.type = "checkbox";
+              check.checked = true;
+              check.setAttribute("data-swap-pick", row.id);
+              li.appendChild(check);
+            }
+            var name = el("span", "name", row.title);
+            name.appendChild(el("span", "tag", row.release
+              ? fmtSize(row.bytes) + " → " + fmtSize(row.release.bytes) + " · " + (row.release.resolution || "") + " · " + (row.release.codec || "") + " · Saves " + fmtSize(row.release.saved_bytes)
+              : "No smaller version found — current file kept"));
+            li.appendChild(name);
+            list.appendChild(li);
+          });
+          var ready = rows.filter(function (row) { return row.release; }).length;
+          $("[data-swap-confirm]").textContent = "Swap " + plural(ready, "file");
+          $("[data-swap-confirm]").disabled = !ready;
+        });
+      });
+      $("[data-swap-confirm]").addEventListener("click", function () {
+        var chosenRows = bulkPlan.filter(function (row) {
+          var box = document.querySelector('[data-swap-pick="' + row.id + '"]');
+          return row.release && box && box.checked;
+        });
+        var confirmBtn = $("[data-swap-confirm]");
+        confirmBtn.disabled = true;
+        var started = 0, skipped = bulkPlan.length - chosenRows.length, failed = 0;
         var chain = Promise.resolve();
-        picked.forEach(function (input) {
+        chosenRows.forEach(function (row, index) {
           chain = chain.then(function () {
-            var id = input.value;
-            $("[data-swap-status]").textContent = "Searching…";
-            return fetch(sheet.getAttribute("data-search") + "?id=" + encodeURIComponent(id) + "&efficient=1", { credentials: "same-origin" })
-              .then(function (resp) { return resp.json(); })
-              .then(function (data) {
-                var best = (data.releases || [])[0];
-                if (!best) throw new Error("No smaller HEVC or AV1 release for one title.");
-                return postJson(sheet.getAttribute("data-grab"), { id: id, guid: best.guid, indexer_id: best.indexer_id });
-              });
+            $("[data-swap-progress]").textContent = "Replacing " + (index + 1) + " of " + chosenRows.length + "…";
+            return postJson(sheet.getAttribute("data-grab"), { id: row.id, guid: row.release.guid, indexer_id: row.release.indexer_id })
+              .then(function () { started++; })
+              .catch(function () { failed++; });
           });
         });
         chain.then(function () {
-          $("[data-swap-status]").textContent = "Grabbed. There is a gap until the smaller files arrive.";
-          bulk.disabled = false;
-        }).catch(function (err) {
-          bulk.disabled = false;
-          $("[data-swap-status]").textContent = err.message || "Could not finish the swap.";
+          confirmBtn.disabled = false;
+          $("[data-swap-progress]").textContent = started + " replacements started. " +
+            (skipped ? skipped + " title" + (skipped === 1 ? "" : "s") + " skipped. " : "") +
+            (failed ? failed + " couldn’t be replaced." : "");
+          $("[data-swap-status]").textContent = $("[data-swap-progress]").textContent;
         });
       });
     }

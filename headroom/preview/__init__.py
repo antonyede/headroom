@@ -642,6 +642,16 @@ def size_filter(value):
     return model.format_size(value)
 
 
+@bp.app_template_filter("count")
+def count_filter(value):
+    return model.format_count(value)
+
+
+@bp.app_template_filter("showname")
+def showname_filter(value):
+    return model.display_name(value)
+
+
 @bp.app_template_filter("ago")
 def ago_filter(value):
     return model.format_ago(value)

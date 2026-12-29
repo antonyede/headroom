@@ -134,19 +134,44 @@ def home_path(path: str) -> str:
     return "~/" + path[len(prefix):] if path.startswith(prefix) else path
 
 
+def tidy_quality(label: str) -> str:
+    text = str(label or "").strip()
+    if not text:
+        return ""
+    text = text.replace("WEB-DL", "Web").replace("WEBRip", "Web").replace("Bluray", "Blu-ray").replace("HDTV", "HD TV")
+    if text in ("2160p", "UHD"):
+        return "4K"
+    parts = text.split()
+    if len(parts) >= 2 and (parts[-1].endswith("p") or parts[-1] == "4K"):
+        res = "4K" if parts[-1] in ("2160p", "UHD") else parts[-1]
+        kind = " ".join(parts[:-1])
+        if kind and "·" not in text:
+            return "%s · %s" % (res, kind)
+    return text.replace("2160p", "4K")
+
+
 def quality_label(quality: Dict, resolution: str) -> str:
     name = str(quality.get("name") or "")
     source = str(quality.get("source") or "").lower()
     modifier = str(quality.get("modifier") or "").lower()
     res = quality.get("resolution")
     label = ("%sp" % res) if res else resolution
+    if label in ("2160p", "UHD"):
+        label = "4K"
+    kind = ""
     if modifier == "remux" or "remux" in name.lower():
-        return "Remux %s" % label
-    if source in ("webdl", "webrip", "web") or "web" in name.lower():
-        return "WEB-DL %s" % label
-    if source == "bluray" or "bluray" in name.lower():
-        return "Bluray %s" % label
-    return name.replace("-", " ") if name else "WEB-DL %s" % resolution
+        kind = "Remux"
+    elif source in ("webdl", "webrip", "web") or "web" in name.lower():
+        kind = "Web"
+    elif source == "bluray" or "bluray" in name.lower() or "blu-ray" in name.lower():
+        kind = "Blu-ray"
+    elif "hdtv" in source or "hdtv" in name.lower() or "hd tv" in name.lower():
+        kind = "HD TV"
+    elif name:
+        kind = name.replace("-", " ").replace("Bluray", "Blu-ray").replace("WEB-DL", "Web")
+    if kind and label:
+        return "%s · %s" % (label, kind)
+    return kind or label or "Web"
 
 
 def resolution_label(value: Any) -> str:
@@ -719,7 +744,7 @@ def build_library() -> Dict:
                                 ["Partly watched in Plex."] if plex_partial and not plays else []),
             "watchers": watchers,
             "manager": "Radarr", "monitored": bool(movie.get("monitored")),
-            "quality": quality_label(quality, res),
+            "quality": tidy_quality(quality_label(quality, res)),
             "codec": str(media_info.get("videoCodec") or media.get("video_codec") or "").upper(),
             "path": home_path(movie.get("path") or ""), "episodes": None,
             "poster_key": None if item_id in no_poster else item_id,
@@ -794,7 +819,7 @@ def build_library() -> Dict:
                 "new": _in_grace(added, s_last), "note": "",
                 "last_watched_ts": s_last, "added_ts": added,
                 "torrent": season_id in torrents,
-                "quality": qinfo.get("quality") or ("WEB-DL %s" % res),
+                "quality": tidy_quality(qinfo.get("quality") or ("Web %s" % res)),
                 "codec": qinfo.get("codec") or "",
                 "_airing": airing, "_plays": s_count, "_resolution": res,
                 "_runtime_min": runtime * files,
@@ -1870,25 +1895,68 @@ def art_spec(entry_id: str) -> Optional[Dict]:
 
 
 def format_size(value: Optional[int]) -> str:
+    """1024-based sizes. GB keeps one decimal below 100 GB; TB keeps two."""
     if value is None:
         return "–"
     n = abs(int(value))
     sign = "-" if int(value) < 0 else ""
-    units = ["B", "KB", "MB", "GB", "TB", "PB"]
-    idx, amount = 0, float(n)
-    while amount >= 1024 and idx < len(units) - 1:
+    if n == 0:
+        return "0\u00a0B"
+    if n < 1024:
+        return "%s< 0.1\u00a0MB" % sign
+    if n < 1024 ** 2:
+        return "%s%d\u00a0KB" % (sign, max(1, int(round(n / 1024.0))))
+    units = ["MB", "GB", "TB", "PB"]
+    idx, amount = 0, n / float(1024 ** 2)
+    while idx < len(units) - 1 and amount >= 1024:
         amount /= 1024.0
         idx += 1
     unit = units[idx]
-    if unit in ("TB", "PB"):
-        text = ("%.2f" % amount).rstrip("0").rstrip(".")
-    elif unit == "B" or amount >= 100:
+    if unit == "MB":
         text = "%.0f" % amount
+        if float(text) >= 1000 and idx < len(units) - 1:
+            amount /= 1024.0
+            idx += 1
+            unit = units[idx]
+            text = "%.1f" % amount
+    elif unit == "GB":
+        if amount < 100:
+            text = "%.1f" % amount
+            if float(text) >= 100:
+                text = "%.0f" % amount
+        else:
+            text = "%.0f" % amount
+        if float(text) >= 1024 and idx < len(units) - 1:
+            amount /= 1024.0
+            idx += 1
+            unit = units[idx]
+            text = "%.2f" % amount
     else:
-        text = "%.1f" % amount
-        if text.endswith(".0"):
-            text = text[:-2]
-    return "%s%s %s" % (sign, text, unit)
+        text = "%.2f" % amount
+        if float(text) >= 1000 and idx < len(units) - 1:
+            amount /= 1024.0
+            unit = units[idx + 1]
+            text = "%.2f" % amount
+    return "%s%s\u00a0%s" % (sign, text, unit)
+
+
+def format_count(value: Optional[int]) -> str:
+    if value is None:
+        return "–"
+    return "{:,}".format(int(value))
+
+
+def plural(count: int, one: str, many: Optional[str] = None) -> str:
+    n = int(count)
+    word = one if n == 1 else (many or one + "s")
+    return "%s %s" % (format_count(n), word)
+
+
+def display_name(name: Optional[str]) -> str:
+    text = str(name or "")
+    if "@" in text:
+        return text.split("@", 1)[0]
+    return text
 
 
 def format_ago(ts: Optional[int], now: Optional[int] = None) -> str:

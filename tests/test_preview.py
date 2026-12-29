@@ -645,10 +645,18 @@ def test_tree_and_empty_state():
 
 def test_filters():
     assert model.format_size(None) == "–"
-    assert model.format_size(980 * 1024 ** 2) == "980 MB"
-    assert model.format_size(int(24.3 * 1024 ** 3)) == "24.3 GB"
-    assert model.format_size(612 * 1024 ** 3) == "612 GB"
-    assert model.format_size(int(1.74 * 1024 ** 4)) == "1.74 TB"
+    assert model.format_size(0) == "0\u00a0B"
+    assert model.format_size(19) == "< 0.1\u00a0MB"
+    assert model.format_size(980 * 1024 ** 2) == "980\u00a0MB"
+    assert model.format_size(7 * 1024 ** 3) == "7.0\u00a0GB"
+    assert model.format_size(int(24.3 * 1024 ** 3)) == "24.3\u00a0GB"
+    assert model.format_size(612 * 1024 ** 3) == "612\u00a0GB"
+    assert model.format_size(int(1.74 * 1024 ** 4)) == "1.74\u00a0TB"
+    assert model.format_size(1025 * 1024 ** 3) == "1.00\u00a0TB"
+    assert model.format_count(11510) == "11,510"
+    assert model.plural(1, "file") == "1 file"
+    assert model.plural(2, "file") == "2 files"
+    assert model.display_name("soomarshall@hotmail.com") == "soomarshall"
     assert model.format_ago(None) == "never"
     assert model.format_ago(model.NOW) == "today"
     assert model.format_ago(model.NOW - 86400) == "yesterday"
@@ -801,6 +809,38 @@ def test_latest_over_time_matches_where_it_goes(env):
     assert last[5] == cats.get("downloads", 0)
     assert last[6] == cats["junk"]
     assert sum(last[1:7]) == model.build_quota()["used"]
+
+
+def test_design_review_pages_keep_labels_and_add_structure(env):
+    client = _client(env)
+    overview = client.get("/headroom/").data.decode("utf-8")
+    assert "free" in overview
+    assert "Where it goes" in overview
+    assert "Also worth a look" in overview
+    assert "Next to go" in overview
+    reclaim = client.get("/headroom/reclaim").data.decode("utf-8")
+    assert "Reclaim" in reclaim
+    assert "Deletability" in reclaim
+    assert "Search titles" in reclaim
+    assert "Movies" in reclaim and "TV Shows" in reclaim
+    assert "Review deletion" in reclaim
+    assert "Kept by you" in reclaim
+    look = client.get("/headroom/look/incomplete").data.decode("utf-8")
+    assert "Incomplete downloads" in look
+    assert "‹ Overview" in look
+    assert "Review deletion…" in look
+    h264 = client.get("/headroom/look/h264").data.decode("utf-8")
+    assert "data-swap-sheet" in h264
+    assert "Swap" in h264
+
+
+def test_bulk_replace_search_is_independent(env):
+    client = _client(env)
+    first = client.get("/headroom/api/replace/search?id=movie-101&efficient=1").get_json()
+    second = client.get("/headroom/api/replace/search?id=movie-101&efficient=1").get_json()
+    assert first["releases"]
+    assert second["releases"]
+    assert first["releases"][0]["guid"] == second["releases"][0]["guid"]
 
 
 def test_notes_do_not_restate_the_index():
