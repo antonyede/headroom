@@ -103,7 +103,8 @@ switch_to() {
   fi
 }
 
-# Exit 0 once /healthz answers, or fail after about 30 seconds.
+# Exit 0 once /healthz answers, or fail after about 5 minutes.
+# A loaded seedbox can take well over 30 seconds to start.
 wait_healthy() {
   "$VENV_PY" - "$CONF" <<'PY'
 import sys, time, urllib.request
@@ -111,8 +112,9 @@ from headroom.config import load_config
 cfg = load_config(sys.argv[1])
 host = "127.0.0.1" if cfg.host in ("0.0.0.0", "", "::") else cfg.host
 url = "http://%s:%d%s/healthz" % (host, cfg.port, cfg.base_url)
-for _ in range(30):
-    time.sleep(1)
+deadline = time.time() + 300
+while time.time() < deadline:
+    time.sleep(2)
     try:
         with urllib.request.urlopen(url, timeout=3) as r:
             if r.status == 200:
