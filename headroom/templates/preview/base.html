@@ -7,8 +7,14 @@
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Headroom">
   <title>{% block title %}{% endblock %} · Headroom</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%230071e3'/%3E%3Crect x='3' y='9' width='10' height='4' rx='1' fill='white'/%3E%3Crect x='3' y='3' width='10' height='4' rx='1' fill='white' opacity='.35'/%3E%3C/svg%3E">
+  <link rel="manifest" href="{{ url_for('manifest') }}" crossorigin="use-credentials">
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='preview/icons/apple-touch-icon.png') }}">
+  <link rel="icon" href="{{ url_for('static', filename='preview/icons/icon-192.png') }}" type="image/png">
   <link rel="stylesheet" href="{{ url_for('static', filename='preview/preview.css') }}?v={{ version }}">
   <script>
     try {
@@ -20,11 +26,15 @@
 </head>
 <body data-page="{{ active }}" data-state="{{ state }}"
       data-source="{{ source }}" data-can-delete="{{ '1' if can_delete else '0' }}"
-      data-csrf="{{ csrf_token }}" data-delete-tip="{{ delete_tip }}">
+      data-csrf="{{ csrf_token }}" data-delete-tip="{{ delete_tip }}"
+      data-sw="{{ url_for('service_worker') }}" data-sw-scope="{{ request.script_root }}/">
   <a class="skip" href="#main">Skip to content</a>
   {% include "preview/_icons.html" %}
 
-  <div class="topbar" data-topbar aria-hidden="true"></div>
+  <div class="topbar" data-topbar>
+    <span class="topbar-title" data-topbar-title></span>
+    {{ phone_more(sync, active) }}
+  </div>
 
   <div class="app">
     <nav class="nav" aria-label="Sections">
@@ -47,8 +57,6 @@
         {% if fixture_mode %}{{ preview_menu(active, state) }}{% endif %}
       </div>
     </nav>
-
-    {{ phone_more(sync, active) }}
 
     <main id="main" class="main" tabindex="-1">
       {% block content %}{% endblock %}

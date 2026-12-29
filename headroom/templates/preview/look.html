@@ -68,7 +68,8 @@
       {% endif %}
       <span class="row-text">
         <span class="row-title">{{ item.title or item.name }}{% if item.subtitle %} <span class="item-subtitle">{{ item.subtitle }}</span>{% endif %}</span>
-        <span class="row-sub">{% if item.files %}{{ item.files|count }} files{% elif item.quality %}{{ item.quality }}{% endif %}{% if look_kind == 'h264' and item.saving_bytes %} · Save about {{ item.saving_bytes|size }}{% endif %}</span>
+        <span class="row-sub">{% if item.files %}{{ item.files|count }} files{% elif item.quality %}{{ item.quality }}{% endif %}</span>
+        {% if look_kind == 'h264' and item.saving_bytes %}<span class="row-sub save-about">Save about {{ item.saving_bytes|size }}</span>{% endif %}
       </span>
       <span class="row-value">{{ item.bytes|size }}</span>
       {% if look_kind == 'h264' %}

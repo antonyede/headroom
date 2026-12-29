@@ -298,12 +298,18 @@
 
   function initShell() {
     initTips();
-    var title = $(".page-head h1"), bar = $("[data-topbar]");
-    if (title && bar && "IntersectionObserver" in window) {
-      bar.textContent = title.textContent;
+    var title = $(".page-head h1"), bar = $("[data-topbar]"), barTitle = $("[data-topbar-title]");
+    if (title && bar && barTitle && "IntersectionObserver" in window) {
+      barTitle.textContent = title.textContent;
+      var barOffset = Math.round(bar.getBoundingClientRect().height) || 48;
       new IntersectionObserver(function (entries) {
-        bar.classList.toggle("is-on", !entries[0].isIntersecting && entries[0].boundingClientRect.top < 48);
-      }, { rootMargin: "-48px 0px 0px 0px" }).observe(title);
+        bar.classList.toggle("is-on", !entries[0].isIntersecting && entries[0].boundingClientRect.top < barOffset);
+      }, { rootMargin: "-" + barOffset + "px 0px 0px 0px" }).observe(title);
+    }
+    if ("serviceWorker" in navigator) {
+      var sw = document.body.getAttribute("data-sw");
+      var scope = document.body.getAttribute("data-sw-scope") || "/";
+      if (sw) navigator.serviceWorker.register(sw, { scope: scope }).catch(function () {});
     }
 
     // Broken art falls back to the icon underneath.
@@ -584,14 +590,18 @@
           '<span class="watch-line">' + escapeHtml(watch) + "</span>" +
           '<span class="watch-line added-line">Added ' + escapeHtml(agoLabel(e.added_ts)) + "</span></span>" +
         "</button>" +
-        '<button type="button" class="tip-btn item-size" data-score data-tip="' + tip + '">' +
-          '<span data-size>' + escapeHtml(size) + '</span><small data-size-note>' + escapeHtml(note) + "</small></button>" +
-        '<button type="button" class="keep tip-btn" data-keep data-tip="Keep" aria-pressed="' + (e.kept ? "true" : "false") +
-          '" aria-label="Keep ' + escapeHtml(e.title) + '"><span class="keep-off">' + iconUse("shield") +
-          '</span><span class="keep-on">' + iconUse("shield-on") + "</span></button>" +
-        '<details class="menu row-menu" data-menu><summary class="icon-btn" aria-label="More for ' + escapeHtml(e.title) + '">' +
-          iconUse("more") + '</summary><div class="menu-panel"><button type="button" class="menu-item" data-file-sheet>File details</button>' +
-          links + "</div></details>" +
+        '<span class="item-trail">' +
+          '<button type="button" class="tip-btn item-size" data-score data-tip="' + tip + '">' +
+            '<span data-size>' + escapeHtml(size) + '</span><small data-size-note>' + escapeHtml(note) + "</small></button>" +
+          '<span class="item-actions">' +
+            '<button type="button" class="keep tip-btn" data-keep data-tip="Keep" aria-pressed="' + (e.kept ? "true" : "false") +
+              '" aria-label="Keep ' + escapeHtml(e.title) + '"><span class="keep-off">' + iconUse("shield") +
+              '</span><span class="keep-on">' + iconUse("shield-on") + "</span></button>" +
+            '<details class="menu row-menu" data-menu><summary class="icon-btn" aria-label="More for ' + escapeHtml(e.title) + '">' +
+              iconUse("more") + '</summary><div class="menu-panel"><button type="button" class="menu-item" data-file-sheet>File details</button>' +
+              links + "</div></details>" +
+          "</span>" +
+        "</span>" +
       "</div>" +
       '<div class="item-detail" id="detail-' + escapeHtml(e.id) + '" hidden data-detail-url="' +
         escapeHtml(detailBase) + "?id=" + encodeURIComponent(e.id) + '"></div>';
