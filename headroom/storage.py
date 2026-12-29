@@ -11,6 +11,11 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS app_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS readings (
     ts    INTEGER NOT NULL,
     used  INTEGER NOT NULL,
@@ -797,6 +802,26 @@ class Store:
             "loose": max(node[0] - child_bytes, 0),
             "rest": {"count": count - len(rows), "bytes": child_bytes - shown},
         }
+
+
+    def setting(self, key: str, default=None):
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT value FROM app_settings WHERE key = ?", (str(key),)
+            ).fetchone()
+        if not row:
+            return default
+        try:
+            return json.loads(row[0])
+        except ValueError:
+            return default
+
+    def save_setting(self, key: str, value) -> None:
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)",
+                (str(key), json.dumps(value)),
+            )
 
 
 def _history_id(row: Dict) -> str:

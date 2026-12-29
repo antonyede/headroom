@@ -406,6 +406,7 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
         section_col = _pick(cols, "library_section_id", "librarySectionID", "librarySectionId")
         index_col = _pick(cols, "index", "media_index", "mediaIndex")
         duration_col = _pick(cols, "duration")
+        deleted_col = _pick(cols, "deleted_at", "deletedAt")
         select = ["%s AS id" % _ident(id_col)]
         if type_col:
             select.append("%s AS metadata_type" % _ident(type_col))
@@ -425,6 +426,8 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
             select.append("%s AS item_index" % _ident(index_col))
         if duration_col:
             select.append("%s AS duration" % _ident(duration_col))
+        if deleted_col:
+            select.append("%s AS deleted_at" % _ident(deleted_col))
         items = {}
         for raw in conn.execute("SELECT %s FROM metadata_items" % ", ".join(select)):
             item = dict(raw)
@@ -440,6 +443,7 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
                 "library_section_id": item.get("library_section_id"),
                 "index": item.get("item_index"),
                 "duration": item.get("duration"),
+                "deleted_at": item.get("deleted_at"),
                 "files": [],
                 "size": 0,
                 "guids": [],
@@ -466,19 +470,28 @@ def _attach_files(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
     part_media = _pick(part_cols, "media_item_id", "mediaItemId")
     file_col = _pick(part_cols, "file")
     size_col = _pick(part_cols, "size")
+    media_deleted = _pick(media_cols, "deleted_at", "deletedAt")
+    part_deleted = _pick(part_cols, "deleted_at", "deletedAt")
     if not (media_id and meta_id and part_media and file_col):
         return
     size_sql = (", p.%s AS size" % _ident(size_col)) if size_col else ", 0 AS size"
+    media_deleted_sql = (", m.%s AS media_deleted" % _ident(media_deleted)) if media_deleted else ", NULL AS media_deleted"
+    part_deleted_sql = (", p.%s AS part_deleted" % _ident(part_deleted)) if part_deleted else ", NULL AS part_deleted"
     sql = (
-        "SELECT m.%s AS rating_key, p.%s AS file%s "
+        "SELECT m.%s AS rating_key, p.%s AS file%s%s%s "
         "FROM media_items m JOIN media_parts p ON p.%s = m.%s"
-        % (_ident(meta_id), _ident(file_col), size_sql, _ident(part_media), _ident(media_id))
+        % (_ident(meta_id), _ident(file_col), size_sql, media_deleted_sql, part_deleted_sql,
+           _ident(part_media), _ident(media_id))
     )
     for raw in conn.execute(sql):
         item = items.get(str(raw["rating_key"]))
-        if not item:
+        if not item or _plex_deleted(item.get("deleted_at")) or _plex_deleted(raw["media_deleted"]):
+            continue
+        if _plex_deleted(raw["part_deleted"]):
             continue
         path = str(raw["file"] or "")
+        if path and not _plex_file_present(path):
+            continue
         # The same file can be attached through more than one media row.
         # Count that path once so a season is not larger than its files.
         if path and path in item["files"]:
@@ -489,6 +502,26 @@ def _attach_files(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
             item["size"] += int(raw["size"] or 0)
         except (TypeError, ValueError):
             pass
+
+
+def _plex_deleted(value: Any) -> bool:
+    if value in (None, "", 0, "0"):
+        return False
+    return True
+
+
+def _plex_file_present(path: str) -> bool:
+    """False when the folder is here and the file is gone.
+
+    A path whose folder is not on this machine may be a mapped library path,
+    so that file is kept.
+    """
+    if not path or not os.path.isabs(path):
+        return True
+    folder = os.path.dirname(path)
+    if folder and os.path.isdir(folder) and not os.path.exists(path):
+        return False
+    return True
 
 
 def _remember_guid(item: Dict[str, Any], value: Any) -> None:
@@ -556,6 +589,22 @@ def _as_int(value: Any) -> Optional[int]:
         return None
 
 
+def _account_names(conn: sqlite3.Connection) -> Dict[str, str]:
+    if not _has_table(conn, "accounts"):
+        return {}
+    cols = _columns(conn, "accounts")
+    id_col = _pick(cols, "id")
+    name_col = _pick(cols, "name", "title")
+    if not id_col or not name_col:
+        return {}
+    names = {}
+    for raw in conn.execute("SELECT %s AS id, %s AS name FROM accounts" % (_ident(id_col), _ident(name_col))):
+        if raw["id"] in (None, "") or not raw["name"]:
+            continue
+        names[str(raw["id"])] = str(raw["name"])
+    return names
+
+
 def _empty_watch() -> Dict[str, Any]:
     return {"view_count": 0, "view_rows": 0, "last_viewed_at": None, "partial": False}
 
@@ -616,6 +665,8 @@ def _attach_watch(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
         seen_col = _pick(cols, "last_viewed_at", "lastViewedAt")
         guid_col = _pick(cols, "guid")
         meta_col = _pick(cols, "metadata_item_id", "metadataItemId")
+        account_col = _pick(cols, "account_id", "accountId")
+        account_names = _account_names(conn)
         if count_col or seen_col:
             selected = []
             if guid_col:
@@ -626,6 +677,10 @@ def _attach_watch(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
                 selected.append("%s AS metadata_item_id" % _ident(meta_col))
             else:
                 selected.append("NULL AS metadata_item_id")
+            if account_col:
+                selected.append("%s AS account_id" % _ident(account_col))
+            else:
+                selected.append("NULL AS account_id")
             selected.append("%s AS view_count" % (_ident(count_col) if count_col else "0"))
             selected.append("%s AS last_viewed_at" % (_ident(seen_col) if seen_col else "NULL"))
             for raw in conn.execute("SELECT %s FROM metadata_item_settings" % ", ".join(selected)):
@@ -634,10 +689,17 @@ def _attach_watch(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
                     keys.append(str(raw["metadata_item_id"]))
                 keys.extend(keys_for_guid(raw["guid"]))
                 seen_keys = set()
+                account = account_names.get(str(raw["account_id"])) if raw["account_id"] not in (None, "") else ""
                 for key in keys:
                     if key in items and key not in seen_keys:
                         seen_keys.add(key)
                         remember(key, raw["view_count"] or 0, 0, _as_int(raw["last_viewed_at"]))
+                        if account and (raw["view_count"] or raw["last_viewed_at"]):
+                            bucket(key).setdefault("accounts", []).append({
+                                "name": account,
+                                "view_count": int(raw["view_count"] or 0),
+                                "last_viewed_at": _as_int(raw["last_viewed_at"]),
+                            })
     if _has_table(conn, "metadata_item_views"):
         cols = _columns(conn, "metadata_item_views")
         guid_col = _pick(cols, "guid")
@@ -660,7 +722,10 @@ def _attach_watch(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
                         remember(key, 0, 1, _as_int(raw["viewed_at"]))
     for key, row in counts.items():
         if key in items:
-            items[key]["watch"] = _watch_from(row["view_count"], row["view_rows"], row["last_viewed_at"])
+            watch = _watch_from(row["view_count"], row["view_rows"], row["last_viewed_at"])
+            if row.get("accounts"):
+                watch["accounts"] = row["accounts"]
+            items[key]["watch"] = watch
 
 
 def _roll_watch(items: Dict[str, Dict[str, Any]]) -> None:

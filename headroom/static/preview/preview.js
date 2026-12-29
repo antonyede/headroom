@@ -368,6 +368,18 @@
         else form.elements.target.dispatchEvent(new Event("input", { bubbles: true }));
         return;
       }
+      var fileBtn = ev.target.closest("[data-file-sheet]");
+      if (fileBtn) {
+        var menu = fileBtn.closest("[data-menu]");
+        if (menu) menu.open = false;
+        openFileSheet(fileBtn);
+        return;
+      }
+      if (ev.target.closest("[data-file-close]")) {
+        var fileDialog = $("[data-file-dialog]");
+        if (fileDialog && fileDialog.close) fileDialog.close();
+        return;
+      }
       var copy = ev.target.closest("[data-copy]");
       if (copy) {
         var path = copy.getAttribute("data-copy") || "";
@@ -431,7 +443,11 @@
       if (!data) throw new Error("history");
       var watchers = data.watchers || [];
       if (!watchers.length) {
-        box.innerHTML = '<p class="card-sub">No one in the household has played this.</p>';
+        var item = box.closest(".item");
+        var watched = item && item.getAttribute("data-last");
+        box.innerHTML = watched
+          ? '<p class="card-sub">Unknown user · Played · last ' + escapeHtml(agoLabel(watched)) + " (before history was recorded)</p>"
+          : '<p class="card-sub">No one in the household has played this.</p>';
         box.dataset.pending = "0";
         return;
       }
@@ -439,9 +455,15 @@
       watchers.forEach(function (w) {
         var rows = w.history || [];
         var episode = rows.some(function (h) { return h.episode; });
+        var line = escapeHtml(w.name);
+        if (w.before_history || !(rows.length)) {
+          line = escapeHtml(w.name) + " · " + escapeHtml(w.progress || "Played") +
+            (w.last_watched_ts ? " · last " + escapeHtml(agoLabel(w.last_watched_ts)) : "") +
+            (w.before_history ? " (before history was recorded)" : "");
+        }
         html += "<li><details class=\"watcher\"><summary><span class=\"watcher-name\">" +
-          escapeHtml(w.name) + "</span> <span class=\"watcher-far\">" +
-          escapeHtml(w.progress || "") + "</span></summary><div class=\"history\"><table><thead><tr>" +
+          line + "</span> <span class=\"watcher-far\">" +
+          escapeHtml(rows.length && !w.before_history ? (w.progress || "") : "") + "</span></summary><div class=\"history\"><table><thead><tr>" +
           "<th scope=\"col\">Date</th>" + (episode ? "<th scope=\"col\">Episode</th>" : "") +
           "<th scope=\"col\">Watched</th></tr></thead><tbody>";
         rows.forEach(function (h) {
@@ -455,6 +477,22 @@
       box.innerHTML = html;
       box.dataset.pending = "0";
     }).catch(function () { box.dataset.loaded = "0"; });
+  }
+
+  function agoLabel(ts) {
+    if (!ts) return "";
+    var days = Math.max(0, Math.floor((Date.now() / 1000 - Number(ts)) / 86400));
+    if (days <= 0) return "today";
+    if (days === 1) return "yesterday";
+    if (days < 7) return days + " days ago";
+    if (days < 60) {
+      var weeks = Math.max(1, Math.floor(days / 7));
+      return weeks === 1 ? "1 week ago" : weeks + " weeks ago";
+    }
+    var months = Math.max(1, Math.round(days / 30.44));
+    if (months < 24) return months === 1 ? "1 month ago" : months + " months ago";
+    var years = Math.floor(months / 12);
+    return years === 1 ? "1 year ago" : years + " years ago";
   }
 
   function dayLabel(ts) {
@@ -501,6 +539,110 @@
   }
 
   /* ---------- reclaim ---------- */
+
+  function iconUse(name) {
+    return '<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-' + name + '"/></svg>';
+  }
+
+  function buildReclaimRow(e, detailBase) {
+    var li = document.createElement("li");
+    li.className = "item";
+    li.setAttribute("data-id", e.id);
+    li.setAttribute("data-quality", e.quality || "");
+    li.setAttribute("data-codec", e.codec || "");
+    li.setAttribute("data-added", e.added_ts ? dayLabel(e.added_ts) : "");
+    li.setAttribute("data-manager", e.manager || "");
+    li.setAttribute("data-path", e.path || "");
+    li.setAttribute("data-year", e.year || "");
+    if (e.last_watched_ts) li.setAttribute("data-last", e.last_watched_ts);
+    var kind = e.kind === "movie" ? "Movie" : "TV Show";
+    var meta = '<span class="type-icon" title="' + kind + '">' + iconUse(e.kind === "movie" ? "movie" : "season") +
+      '<span class="sr-only">' + kind + "</span></span>" +
+      (e.kind !== "movie" && e.reclaim_label ? " " + escapeHtml(e.reclaim_label) : "");
+    var watch = e.never ? "Never watched" : (e.last_watched_ts ? "Last watched · " + agoLabel(e.last_watched_ts) : "Watched");
+    var tip = escapeHtml(e.status_tip || "");
+    if (e.notes && e.notes.length) tip += "&#10;" + e.notes.map(escapeHtml).join("&#10;");
+    var links = (e.links || []).map(function (link) {
+      return '<a href="' + escapeHtml(link.url) + '" target="_blank" rel="noopener noreferrer" data-ext>' +
+        escapeHtml(link.label) + iconUse("open") + "</a>";
+    }).join("");
+    var poster = '<span class="poster poster-' + (e.kind === "movie" ? "movie" : "show") + '" aria-hidden="true">' +
+      iconUse(e.kind === "movie" ? "movie" : "season") +
+      (e.poster_url ? '<img src="' + escapeHtml(e.poster_url) + '" alt="" loading="lazy" width="40" height="60">' : "") +
+      "</span>";
+    var size = e.size_label && !(e.reclaim_bytes || e.bytes) ? e.size_label : fmtSize(e.reclaim_bytes || e.bytes);
+    var note = e.status === "ranked" ? "Deletability " + Number(e.index || 0).toLocaleString()
+      : (e.status === "new" ? "protected" : "not ranked");
+    li.innerHTML =
+      '<div class="item-row">' +
+        '<label class="check"><input type="checkbox" data-select><span class="sr-only">Select ' + escapeHtml(e.title) + "</span></label>" +
+        '<button type="button" class="item-main" aria-expanded="false" aria-controls="detail-' + escapeHtml(e.id) + '">' +
+          '<span class="row-chevron-wrap">' + iconUse("chevron").replace('class="icon"', 'class="icon row-chevron"') + "</span>" +
+          '<span class="art">' + poster + "</span>" +
+          '<span class="item-text"><span class="item-title">' + escapeHtml(e.title) + "</span>" +
+          '<span class="item-meta">' + meta + "</span>" +
+          '<span class="watch-line">' + escapeHtml(watch) + "</span>" +
+          '<span class="watch-line added-line">Added ' + escapeHtml(agoLabel(e.added_ts)) + "</span></span>" +
+        "</button>" +
+        '<button type="button" class="tip-btn item-size" data-score data-tip="' + tip + '">' +
+          '<span data-size>' + escapeHtml(size) + '</span><small data-size-note>' + escapeHtml(note) + "</small></button>" +
+        '<button type="button" class="keep tip-btn" data-keep data-tip="Keep" aria-pressed="' + (e.kept ? "true" : "false") +
+          '" aria-label="Keep ' + escapeHtml(e.title) + '"><span class="keep-off">' + iconUse("shield") +
+          '</span><span class="keep-on">' + iconUse("shield-on") + "</span></button>" +
+        '<details class="menu row-menu" data-menu><summary class="icon-btn" aria-label="More for ' + escapeHtml(e.title) + '">' +
+          iconUse("more") + '</summary><div class="menu-panel"><button type="button" class="menu-item" data-file-sheet>File details</button>' +
+          links + "</div></details>" +
+      "</div>" +
+      '<div class="item-detail" id="detail-' + escapeHtml(e.id) + '" hidden data-detail-url="' +
+        escapeHtml(detailBase) + "?id=" + encodeURIComponent(e.id) + '"></div>';
+    return li;
+  }
+
+  function initSelectAll() {
+    var partialAll = $("[data-select-all-partials]");
+    if (partialAll) partialAll.addEventListener("change", function () {
+      $$("[data-partial]").forEach(function (input) {
+        input.checked = partialAll.checked;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    });
+    var swapAll = $("[data-select-all-swaps]");
+    if (swapAll) swapAll.addEventListener("change", function () {
+      $$("[data-swap]").forEach(function (input) {
+        input.checked = swapAll.checked;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    });
+  }
+
+  function openFileSheet(source) {
+    var dialog = $("[data-file-dialog]");
+    if (!dialog) return;
+    var host = source.closest(".item, .look-item, .big-item") || source;
+    var text = source.getAttribute("data-file-text") || "";
+    var body = $("[data-file-body]", dialog);
+    if (text) {
+      body.innerHTML = "<p>" + escapeHtml(text) + "</p>";
+    } else {
+      var rows = [
+        ["Year", host.getAttribute("data-year")],
+        ["Quality", host.getAttribute("data-quality")],
+        ["Format", host.getAttribute("data-codec")],
+        ["Added", host.getAttribute("data-added")],
+        ["Managed by", host.getAttribute("data-manager")],
+        ["Location", host.getAttribute("data-path")]
+      ].filter(function (row) { return row[1]; });
+      body.innerHTML = '<dl class="file-sheet-list">' + rows.map(function (row) {
+        return "<div><dt>" + escapeHtml(row[0]) + "</dt><dd>" + escapeHtml(row[1]) + "</dd></div>";
+      }).join("") + "</dl>";
+      if (host.getAttribute("data-path")) {
+        body.innerHTML += '<button type="button" class="btn btn-small" data-copy="' +
+          escapeHtml(host.getAttribute("data-path")) + '">Copy path</button>';
+      }
+    }
+    if (dialog.showModal) dialog.showModal();
+    else dialog.setAttribute("open", "");
+  }
 
   function initReclaim() {
     var list = $("[data-items]");
@@ -691,7 +833,10 @@
 
     function pickForTarget(gb) {
       targetResult.textContent = "Picking…";
-      fetchJson(planUrl(list.getAttribute("data-plan"), gb, entries))
+      var ready = entriesUrl && entries.length < (+list.getAttribute("data-entry-total") || 0)
+        ? fetchJson(entriesUrl).then(function (data) { ingest(data.entries || []); })
+        : Promise.resolve();
+      ready.then(function () { return fetchJson(planUrl(list.getAttribute("data-plan"), gb, entries)); })
         .then(function (plan) {
           plan.picked.forEach(function (id) { if (byId[id]) selected[id] = true; });
           limit = PAGE_SIZE;
@@ -1072,6 +1217,41 @@
       });
     });
 
+    var sortMenu = $(".sort-menu");
+    if (sortMenu) sortMenu.addEventListener("click", function (ev) {
+      var button = ev.target.closest("[data-sort]");
+      if (!button) return;
+      filters.elements.sort.value = button.getAttribute("data-sort");
+      $("summary", sortMenu).textContent = button.textContent;
+      sortMenu.open = false;
+      filters.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    var entriesUrl = list.getAttribute("data-entries-url");
+    var detailBase = list.getAttribute("data-detail-base") || "";
+    function ingest(incoming) {
+      entries = incoming;
+      incoming.forEach(function (e, order) {
+        if (byId[e.id]) {
+          byId[e.id].e = e;
+          return;
+        }
+        var li = buildReclaimRow(e, detailBase);
+        list.appendChild(li);
+        var score = $("[data-score]", li);
+        var row = { e: e, id: e.id, li: li, order: order, check: $("[data-select]", li), keep: $("[data-keep]", li),
+          score: score, tip: score.getAttribute("data-tip") };
+        rows.push(row);
+        byId[e.id] = row;
+      });
+    }
+    if (entriesUrl) {
+      fetchJson(entriesUrl).then(function (data) {
+        ingest(data.entries || []);
+        render();
+      }).catch(function () { /* the first rows are already on the page */ });
+    }
+
     render();
     var wanted = parseInt(params.get("target"), 10);
     if (wanted > 0) {
@@ -1130,7 +1310,9 @@
       if (on) position++;
     });
 
-    var wrap = $(".next-target"), form = $("[data-target-form]", wrap), out = $("[data-target-result]", wrap), timer, latest = 0;
+    var wrap = $(".next-target");
+    if (!wrap) return;
+    var form = $("[data-target-form]", wrap), out = $("[data-target-result]", wrap), timer, latest = 0;
     function preview() {
       var gb = parseFloat(form.elements.target.value), ticket = ++latest;
       if (!(gb > 0 && gb <= 2000)) { out.textContent = ""; return; }
@@ -2077,6 +2259,7 @@
   initShell();
   initRefresh();
   initReplace();
+  initSelectAll();
   if (page === "overview") {
     initOverview();
     initLook();

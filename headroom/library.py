@@ -1000,6 +1000,8 @@ def _incomplete_files(cfg, torrent_rows=None) -> List[Dict]:
                     size = os.path.getsize(full)
                 except OSError:
                     continue
+                if size < 10 * 1024 * 1024:
+                    continue
                 found.append({
                     "id": "partial-%d" % (len(found) + 1),
                     "name": name,
@@ -1127,6 +1129,7 @@ def _plex_watch_payload(plex_items) -> Dict[str, Any]:
                 "view_rows": int(watch.get("view_rows") or 0),
                 "last_viewed_at": watch.get("last_viewed_at"),
                 "partial": bool(watch.get("partial")),
+                "accounts": list(watch.get("accounts") or []),
                 "title": item.get("title") or "",
                 "year": item.get("year"),
                 "guids": list(item.get("guids") or []),
@@ -1258,12 +1261,15 @@ def _untracked_movies(movies, plex_items, plex_for_movie, plex_sections, mapping
         if movie_sections and section and section not in movie_sections:
             continue
         files = list(item.get("files") or [])
+        size = int(item.get("size") or 0)
+        if not files or size <= 0 or item.get("deleted_at"):
+            continue
         rows.append({
             "id": "plex-%s" % key,
             "rating_key": key,
             "title": item.get("title") or "Untitled",
             "year": _movie_year(item.get("title"), item.get("year")),
-            "bytes": int(item.get("size") or 0),
+            "bytes": size,
             "added_at": item.get("added_at"),
             "path": os.path.dirname(files[0]) if files else "",
             "files": files,
@@ -2126,12 +2132,55 @@ def _plex_id_from_tautulli_files(cfg: Config) -> str:
     return ""
 
 
+_GUARD_CACHE = {"key": None, "guard": None}  # type: Dict[str, Any]
+_CLEAN_CACHE = {"key": None, "report": None}  # type: Dict[str, Any]
+
+
+def reset_leftover_cache() -> None:
+    """Drop the in-memory leftover filter. Tests use this between cases."""
+    _GUARD_CACHE["key"] = None
+    _GUARD_CACHE["guard"] = None
+    _CLEAN_CACHE["key"] = None
+    _CLEAN_CACHE["report"] = None
+
+
+def _filter_stamp(cfg: Optional[Config], store) -> Tuple:
+    """Scan id and library sync stamp. A new scan or sync rebuilds the filter."""
+    scan = store.scan_info() if store is not None else None
+    meta = store.library_meta() if store is not None else None
+    plex = ""
+    plex_mtime = 0
+    if cfg is not None:
+        plex = str(getattr(cfg, "plex_db_path", "") or "")
+        detected = localdb.detect_plex(plex)
+        if detected:
+            plex = detected
+            try:
+                plex_mtime = int(os.path.getmtime(detected))
+            except OSError:
+                plex_mtime = 0
+    store_key = str(getattr(store, "path", "") or "")
+    return (
+        store_key,
+        (scan or {}).get("ts"),
+        (scan or {}).get("version"),
+        (meta or {}).get("library_at"),
+        (meta or {}).get("synced_at"),
+        plex,
+        plex_mtime,
+    )
+
+
 def library_guard(cfg: Optional[Config], store) -> Dict[str, Any]:
     """Paths, titles and inodes that leftovers must not list.
 
     Sonarr and Radarr paths are not enough. Plex library roots, and every
     file Plex knows about, are library content even when no *arr manages them.
     """
+    stamp = _filter_stamp(cfg, store)
+    cached = _GUARD_CACHE.get("guard")
+    if cached is not None and _GUARD_CACHE.get("key") == stamp:
+        return cached
     state = store.library_state() if store is not None else None
     movies = list((state or {}).get("movies") or [])
     series = list((state or {}).get("series") or [])
@@ -2177,7 +2226,10 @@ def library_guard(cfg: Optional[Config], store) -> Dict[str, Any]:
         if path and path not in seen:
             seen.add(path)
             unique.append(path)
-    return {"paths": unique, "titles": titles, "inodes": inodes}
+    guard = {"paths": unique, "titles": titles, "inodes": inodes}
+    _GUARD_CACHE["key"] = stamp
+    _GUARD_CACHE["guard"] = guard
+    return guard
 
 
 def _plex_library_paths(cfg: Optional[Config]) -> Tuple[List[str], List[str]]:
@@ -2210,6 +2262,9 @@ def clean_leftover_report(report: Optional[Dict], cfg: Config, store) -> Optiona
     """
     if not report:
         return report
+    stamp = _filter_stamp(cfg, store)
+    if store is not None and _CLEAN_CACHE.get("key") == stamp and _CLEAN_CACHE.get("report") is not None:
+        return _CLEAN_CACHE["report"]
     leftovers = dict(report.get("leftovers") or {})
     items = list(leftovers.get("items") or [])
     root = str(report.get("root") or "")
@@ -2223,6 +2278,9 @@ def clean_leftover_report(report: Optional[Dict], cfg: Config, store) -> Optiona
     leftovers["items"] = transmission.without_library(items, guard, root=root)
     cleaned = dict(report)
     cleaned["leftovers"] = leftovers
+    if store is not None:
+        _CLEAN_CACHE["key"] = stamp
+        _CLEAN_CACHE["report"] = cleaned
     return cleaned
 
 

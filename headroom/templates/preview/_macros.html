@@ -108,9 +108,23 @@
 </ul>
 {% elif item.history_pending %}
 <p class="card-sub">Loading watch history…</p>
+{% elif item.last_watched_ts %}
+<p class="card-sub">Unknown user · Played{% if item.play_count %} {{ item.play_count }} time{% if item.play_count != 1 %}s{% endif %}{% endif %} · last {{ item.last_watched_ts|ago }} (before history was recorded)</p>
 {% else %}
-<p class="card-sub">{% if item.never %}No one has watched this.{% elif item.last_watched_ts or item.partial %}Plex shows this as partly watched. No viewing history is available.{% else %}No viewing history is available.{% endif %}</p>
+<p class="card-sub">{% if item.never %}No one has watched this.{% elif item.partial %}Plex shows this as partly watched. No viewing history is available.{% else %}No viewing history is available.{% endif %}</p>
 {% endif %}
+{% endmacro %}
+
+{% macro row_menu(name, links, detail=None) %}
+<details class="menu row-menu" data-menu>
+  <summary class="icon-btn" aria-label="More for {{ name }}">{{ icon('more') }}</summary>
+  <div class="menu-panel">
+    <button type="button" class="menu-item" data-file-sheet{% if detail %} data-file-text="{{ detail }}"{% endif %}>File details</button>
+    {% for link in links or [] %}
+    <a href="{{ link.url }}" target="_blank" rel="noopener noreferrer" data-ext>{{ link.label }}{{ icon('open') }}</a>
+    {% endfor %}
+  </div>
+</details>
 {% endmacro %}
 
 {% macro open_in(links, name) %}
@@ -135,7 +149,7 @@
 {%- endmacro %}
 
 {% macro entry_row(e) %}
-<li class="item" data-id="{{ e.id }}">
+<li class="item" data-id="{{ e.id }}" data-quality="{{ e.quality or '' }}" data-codec="{{ e.codec or '' }}" data-added="{{ e.added_ts|day }}" data-manager="{{ e.manager or '' }}" data-path="{{ e.path or '' }}" data-year="{{ e.year or '' }}"{% if e.last_watched_ts %} data-last="{{ e.last_watched_ts }}"{% endif %}>
   <div class="item-row">
     <label class="check">
       <input type="checkbox" data-select>
@@ -146,7 +160,7 @@
       <span class="art">{{ poster(e.kind, e.poster_url) }}</span>
       <span class="item-text">
         <span class="item-title">{{ e.title }}</span>
-        <span class="item-meta">{% if e.kind == 'movie' %}Movie{% if e.year %} · {{ e.year }}{% endif %}{% else %}TV Show{% if e.reclaim_label %} · {{ e.reclaim_label }}{% endif %}{% endif %}</span>
+        <span class="item-meta"><span class="type-icon" title="{{ 'Movie' if e.kind == 'movie' else 'TV Show' }}">{{ icon('movie' if e.kind == 'movie' else 'season') }}<span class="sr-only">{{ 'Movie' if e.kind == 'movie' else 'TV Show' }}</span></span>{% if e.kind != 'movie' and e.reclaim_label %} {{ e.reclaim_label }}{% endif %}</span>
         {{ watch_lines(e) }}
         <span class="watch-line added-line" data-tip="{% if e.added_note %}{{ e.added_note }} · {% endif %}{{ e.added_ts|day }}">Added {{ e.added_ts|ago }}</span>
       </span>
@@ -155,10 +169,10 @@
       <span data-size>{% if e.size_label and not (e.reclaim_bytes or e.bytes) %}{{ e.size_label }}{% else %}{{ (e.reclaim_bytes or e.bytes)|size }}{% endif %}</span>
       <small data-size-note>{% if e.status == 'ranked' %}Deletability {{ '{:,}'.format(e.index) }}{% elif e.status == 'new' %}protected{% else %}not ranked{% endif %}</small>
     </button>
-    <button type="button" class="keep" data-keep aria-pressed="{{ 'true' if e.kept else 'false' }}" aria-label="Keep {{ e.title }}">
+    <button type="button" class="keep tip-btn" data-keep data-tip="Keep" aria-pressed="{{ 'true' if e.kept else 'false' }}" aria-label="Keep {{ e.title }}">
       <span class="keep-off">{{ icon('shield') }}</span><span class="keep-on">{{ icon('shield-on') }}</span>
-      <span class="keep-label">Keep</span>
     </button>
+    {{ row_menu(e.title, e.links) }}
   </div>
   <div class="item-detail" id="detail-{{ e.id }}" hidden
        data-detail-url="{{ url_for('preview.api_item_detail', id=e.id) }}"></div>
@@ -166,7 +180,7 @@
 {% endmacro %}
 
 {% macro entry_detail(e) %}
-    {% if e.notes %}<p class="index-note">{{ e.notes|join(' ') }}</p>{% endif %}
+    {% if e.year %}<p class="card-sub">{{ e.year }}</p>{% endif %}
 
     {% if e.kind == 'show' %}
     <div class="show-actions">
@@ -213,31 +227,19 @@
     </div>
 
     <div class="detail-foot">
-      {{ open_in(e.links, e.title) }}
-      <button type="button" class="btn btn-small keep keep-detail" data-keep aria-pressed="{{ 'true' if e.kept else 'false' }}">Keep</button>
-      <details class="file-details">
-        <summary>File details</summary>
-        <dl>
-          <div><dt>Quality</dt><dd>{{ e.quality }}</dd></div>
-          {% if e.codec %}<div><dt>Format</dt><dd>{{ e.codec }}</dd></div>{% endif %}
-          <div><dt>Added</dt><dd>{{ e.added_ts|day }}</dd></div>
-          <div><dt>Managed by</dt><dd>{{ e.manager }}</dd></div>
-          <div><dt>Location</dt><dd>{{ e.path }}</dd></div>
-        </dl>
-        <button type="button" class="btn btn-small" data-copy="{{ e.path }}">Copy path</button>
-      </details>
+      <button type="button" class="btn btn-small keep keep-detail tip-btn" data-keep data-tip="Keep" aria-pressed="{{ 'true' if e.kept else 'false' }}" aria-label="Keep {{ e.title }}">{{ icon('shield') }}</button>
     </div>
 {% endmacro %}
 
 {% macro target_form(action, submit, value=300) %}
 <form class="target-form" data-target-form method="get" action="{{ action }}">
   <label class="target-field">
-    <span>Free</span>
+    <span>Free up</span>
     <input type="number" name="target" inputmode="numeric" min="1" max="2000" step="1" value="{{ value }}" required aria-label="Space to free, in GB">
     <small>GB</small>
   </label>
   <span class="presets">
-    {% for n in [100, 300, 500] %}<button type="button" class="btn btn-small" data-preset="{{ n }}">{{ n }} GB</button>{% endfor %}
+    {% for n in [100, 300, 500] %}<button type="button" class="preset-chip" data-preset="{{ n }}" aria-pressed="false">{{ n }} GB</button>{% endfor %}
   </span>
   <button type="submit" class="btn btn-primary">{{ submit }}</button>
 </form>

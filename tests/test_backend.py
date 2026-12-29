@@ -366,7 +366,8 @@ def test_live_library_matches_and_ranks(live_env, monkeypatch):
     assert "Harbour Notes" in body
     assert not any("get_metadata" in call["url"] for call in fake.calls)
     assert "Synced" in body
-    assert "Refresh now" in body
+    assert "Refresh library" in body
+    assert "Refresh now" not in body
     assert TAUTULLI_KEY not in body
     assert SONARR_KEY not in body
     assert RADARR_KEY not in body

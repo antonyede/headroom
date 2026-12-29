@@ -199,36 +199,37 @@ def without_library(items: List[Dict], guard: Optional[Dict] = None,
         path = _absolute(item.get("path") or "", root)
         if any(path == lib or path.startswith(lib + os.sep) for lib in paths if lib):
             continue
-        if _shares_inode(path, inodes):
+        if _library_share(path, inodes) >= 0.95:
             continue
         kept.append(item)
     return kept
 
 
-def _shares_inode(path: str, inodes: set) -> bool:
-    """True when this file, or every file in this folder, is a library inode."""
+def _library_share(path: str, inodes: set) -> float:
+    """Share of this file or folder whose bytes are library hardlinks."""
     if not inodes or not path or not os.path.exists(path):
-        return False
+        return 0.0
+    total = 0
+    shared = 0
     if os.path.isdir(path):
         targets = []
         for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
             for name in filenames:
                 targets.append(os.path.join(dirpath, name))
-        if not targets:
-            return False
-        for target in targets:
-            try:
-                info = os.stat(target, follow_symlinks=False)
-            except OSError:
-                return False
-            if (info.st_dev, info.st_ino) not in inodes:
-                return False
-        return True
-    try:
-        info = os.stat(path, follow_symlinks=False)
-    except OSError:
-        return True
-    return (info.st_dev, info.st_ino) in inodes
+    else:
+        targets = [path]
+    for target in targets:
+        try:
+            info = os.stat(target, follow_symlinks=False)
+        except OSError:
+            continue
+        size = int(info.st_size or 0)
+        total += size
+        if (info.st_dev, info.st_ino) in inodes:
+            shared += size
+    if total <= 0:
+        return 0.0
+    return shared / float(total)
 
 
 def find_leftovers(entries: Dict[str, List], snap: Snapshot,

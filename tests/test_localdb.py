@@ -394,6 +394,7 @@ def test_tag_ids_link_a_show_whose_title_does_not_match(live_env, tmp_path, monk
     show_file = str(show_dir / "e1.mkv")
     open(movie_file, "wb").write(b"movie")
     open(show_file, "wb").write(b"show")
+    open(str(movie_dir / "copper.mkv"), "wb").write(b"copper")
     plex = str(tmp_path / "plex.db")
     tautulli = str(tmp_path / "tautulli.db")
     _watched_mismatch_dbs(plex, tautulli, movie_file, show_file)

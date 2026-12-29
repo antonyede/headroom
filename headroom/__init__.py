@@ -8,7 +8,7 @@ __version__ = "1.2.2"
 # Bump when leftover filtering or the directory scan changes. The cached scan
 # is keyed on this value and the git commit, so a deploy rescans even when
 # the displayed app version stays the same.
-SCAN_VERSION = 3
+SCAN_VERSION = 4
 
 _GIT_COMMIT = None
 

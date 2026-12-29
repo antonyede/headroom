@@ -34,14 +34,18 @@
       <label><input type="radio" name="type" value="show"><span>TV Shows</span></label>
     </fieldset>
     <label class="search-field">{{ icon('search') }}<span class="sr-only">Search titles</span><input type="search" name="q" placeholder="Search titles" autocomplete="off"></label>
-    <label class="sort-field"><span>Sort</span>
-      <select name="sort">
-        <option value="recommended">Recommended</option>
-        <option value="largest">Largest first</option>
-        <option value="watched">Least recently watched</option>
-        <option value="title">Title</option>
-      </select>
-    </label>
+    <div class="sort-field">
+      <input type="hidden" name="sort" value="recommended">
+      <details class="menu sort-menu" data-menu>
+        <summary class="sort-btn" aria-label="Sort">Recommended</summary>
+        <div class="menu-panel">
+          <button type="button" class="menu-item" data-sort="recommended">Recommended</button>
+          <button type="button" class="menu-item" data-sort="largest">Largest first</button>
+          <button type="button" class="menu-item" data-sort="watched">Least recently watched</button>
+          <button type="button" class="menu-item" data-sort="title">Title</button>
+        </div>
+      </details>
+    </div>
     <label class="toggle"><input type="checkbox" name="never"><span>Never watched</span></label>
   </form>
 
@@ -54,12 +58,16 @@
 
   <h2 class="sr-only">Ranked list</h2>
   <ol class="group items" data-items data-used="{{ quota.used }}" data-total="{{ quota.total }}" data-now="{{ now }}"
-      data-plan="{{ url_for('preview.api_plan') }}" data-history-url="{{ url_for('preview.api_item_history') }}">
+      data-plan="{{ url_for('preview.api_plan') }}" data-history-url="{{ url_for('preview.api_item_history') }}"
+      data-entries-url="{{ url_for('preview.api_reclaim_entries') }}"
+      data-detail-base="{{ url_for('preview.api_item_detail') }}"
+      data-entry-total="{{ entry_total }}">
     {% for e in entries %}{{ entry_row(e) }}{% endfor %}
   </ol>
 
   <button type="button" class="btn show-more" data-more hidden>Show more</button>
   <p class="footnote" data-hidden-selected hidden></p>
+  <script type="application/json" id="entries-data">{{ page_entries|tojson }}</script>
 
   <div class="card filter-empty" data-filter-empty hidden>
     {{ state_panel('empty', 'No matches', 'Nothing fits these filters.', glyph='check') }}
@@ -77,7 +85,6 @@
     <ol class="group items" data-kept-list></ol>
   </details>
 
-  <script type="application/json" id="entries-data">{{ entries|tojson }}</script>
 {% endif %}
 {% endblock %}
 
@@ -89,6 +96,16 @@
   <button type="button" class="btn btn-primary" data-review{% if not can_delete %} disabled{% endif %}>Review…</button>
   {% if not can_delete %}<p class="dock-reason">{{ delete_tip }}</p>{% endif %}
 </div>
+
+<dialog class="sheet file-sheet" data-file-dialog aria-labelledby="file-sheet-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <h2 id="file-sheet-title">File details</h2>
+      <button type="button" class="icon-btn" data-file-close aria-label="Close">{{ icon('close') }}</button>
+    </header>
+    <div class="sheet-scroll" data-file-body></div>
+  </div>
+</dialog>
 
 <dialog class="sheet" data-sheet aria-labelledby="sheet-title">
   <div class="sheet-inner" data-step="review" data-label="sheet-title">
