@@ -26,7 +26,9 @@ INACTIVE_DAYS = 182
 ABANDON_DAYS = 90
 PLAN_CAP_GB = 2000
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-WATCH_VERSION = 10
+WATCH_VERSION = 11
+FAVOURITE_MAX_AGE = 3 * 365 * DAY
+INCOMPLETE_MIN_BYTES = 10 * 1024 * 1024
 DEFAULT_TV_MIN = 45
 DEFAULT_FILM_MIN = 110
 H264_MIN_BYTES = 2 * GiB
@@ -398,11 +400,21 @@ def _merged_watch(keys: List[str], table: Dict[str, Dict]) -> Dict[str, Any]:
             last = seen
         partial = partial or bool(row.get("partial"))
     views = view_count + view_rows
+    accounts = []
+    seen = set()
+    for key in keys:
+        for row in (table.get(str(key)) or {}).get("accounts") or []:
+            name = str(row.get("name") or "").strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            accounts.append(row)
     return {
         "view_count": view_count,
         "view_rows": view_rows,
         "last_viewed_at": last,
         "partial": bool(last and views <= 0) or (partial and views <= 0),
+        "accounts": accounts,
     }
 
 
@@ -554,9 +566,79 @@ def months_idle(basis_ts: int) -> float:
     return round(max(0.0, (clock() - int(basis_ts)) / (MONTH_DAYS * DAY)), 1)
 
 
-def reclaim_index(reclaim_bytes: int, months: float, favourite: bool) -> int:
-    factor = 0.5 if favourite else 1.0
+def reclaim_index(reclaim_bytes: int, months: float, favourite: bool, key_user: bool = False) -> int:
+    factor = 1.0
+    if favourite:
+        factor *= 0.5
+    if key_user:
+        factor *= 0.5
     return int(round((int(reclaim_bytes) / float(GiB)) * float(months) * factor))
+
+
+def history_start() -> Optional[int]:
+    dates = [parse_ts(row.get("date")) for row in _rows("get_history.json")]
+    dates = [stamp for stamp in dates if stamp]
+    return min(dates) if dates else None
+
+
+def favourite_cutoff() -> int:
+    """Plays before Tautulli history, or older than three years, do not make a favourite."""
+    cutoff = clock() - FAVOURITE_MAX_AGE
+    start = history_start()
+    if start and start > cutoff:
+        return start
+    return cutoff
+
+
+def _recent_plays(plays: List[Dict]) -> List[Dict]:
+    cutoff = favourite_cutoff()
+    return [row for row in plays if (parse_ts(row.get("date")) or 0) >= cutoff]
+
+
+def _plex_only_watchers(last: Optional[int], play_count: int, watch: Dict[str, Any],
+                        inactive: set) -> List[Dict]:
+    """Name a Plex play when an account is known; otherwise Unknown user."""
+    if last is None and not play_count:
+        return []
+    start = history_start()
+    before = bool(last is not None and ((start and last < start) or last < clock() - FAVOURITE_MAX_AGE))
+    accounts = []
+    seen = set()
+    for row in watch.get("accounts") or []:
+        name = str(row.get("name") or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        accounts.append(row)
+    rows = accounts or [{"name": "Unknown user", "view_count": play_count, "last_viewed_at": last}]
+    watchers = []
+    for row in rows:
+        name = str(row.get("name") or "Unknown user")
+        count = int(row.get("view_count") or play_count or 0)
+        when = parse_ts(row.get("last_viewed_at")) or last
+        played = "Played once" if count == 1 else "Played %d times" % max(count, 1)
+        label = played
+        if before:
+            label += " · before history was recorded"
+        watchers.append({
+            "name": name,
+            "initial": "?" if name == "Unknown user" else name[:1].upper(),
+            "hue": user_hue(name),
+            "inactive": name in inactive,
+            "last_watched_ts": when,
+            "progress": played,
+            "count": count,
+            "before_history": before,
+            "history": [{
+                "ts": when,
+                "episode": None,
+                "percent": 100,
+                "complete": True,
+                "label": label,
+            }],
+        })
+    watchers.sort(key=lambda watcher: (-(watcher["last_watched_ts"] or 0), watcher["name"]))
+    return watchers
 
 
 def _play_stats(plays: List[Dict]) -> Tuple[Optional[int], int, List[str]]:
@@ -675,7 +757,7 @@ def _notes(grace: bool, favourite: bool, inactive_only: bool, was_favourite: boo
         notes.append("Nothing sits before the current season.")
     if kept:
         notes.append("On the keep list.")
-    return notes[:3]
+    return notes
 
 
 def build_library() -> Dict:
@@ -816,6 +898,8 @@ def build_library() -> Dict:
             _watch_keys(plex_key, aliases, guid_map, _movie_guids(movie), item_watch), item_watch)
         last, play_count, plex_watched, plex_partial = _apply_plex_watch(last, play_count, plex_seen)
         watchers = _watchers(plays, inactive, "movie")
+        if not watchers and (last is not None or play_count):
+            watchers = _plex_only_watchers(last, play_count, plex_seen, inactive)
         added = (parse_ts(file_info.get("dateAdded")) or parse_ts(media.get("added_at"))
                  or parse_ts(movie.get("added")) or clock())
         size = int(file_info.get("size") or movie.get("sizeOnDisk") or 0)
@@ -823,8 +907,12 @@ def build_library() -> Dict:
             "movie", movie.get("runtime"),
             media.get("duration") or media.get("runtime"))
         never = last is None and not plex_watched and not watchers
+        recent = _recent_plays(plays)
+        recent_watchers = _watchers(recent, inactive, "movie")
         inactive_only = bool(watchers) and all(w["inactive"] for w in watchers)
-        was_favourite = _favourite_raw(play_count, len(watchers))
+        was_favourite = _favourite_raw(len(recent), len(recent_watchers))
+        if not recent and last is not None and last >= favourite_cutoff() and play_count >= 2:
+            was_favourite = True
         favourite = was_favourite and not inactive_only
         grace = _in_grace(added, last)
         is_kept = item_id in kept
@@ -883,11 +971,14 @@ def build_library() -> Dict:
         plex_seen = _merged_watch(
             _watch_keys(plex_key, aliases, guid_map, _show_guids(series), item_watch), item_watch)
         last, play_count, plex_watched, plex_partial = _apply_plex_watch(last, play_count, plex_seen)
+        if not watchers and (last is not None or play_count):
+            watchers = _plex_only_watchers(last, play_count, plex_seen, inactive)
         added_show = (parse_ts(media_show.get("file_added")) or parse_ts(media_show.get("added_at"))
                       or parse_ts(series.get("added")) or clock())
         never = last is None and not plex_watched and not watchers
         inactive_only = bool(watchers) and all(w["inactive"] for w in watchers)
-        was_favourite = _show_favourite(plays, len(watchers))
+        recent = _recent_plays(plays)
+        was_favourite = _show_favourite(recent, len(_watchers(recent, inactive, "show")))
         favourite = was_favourite and not inactive_only
         active_viewers = _active_viewers(plays, inactive)
         seasons = []
@@ -1126,6 +1217,8 @@ def build_library() -> Dict:
             item_watch)
         last, play_count, plex_watched, _plex_partial = _apply_plex_watch(last, play_count, plex_seen)
         watchers = _watchers(plays, inactive, "movie")
+        if not watchers and (last is not None or play_count):
+            watchers = _plex_only_watchers(last, play_count, plex_seen, inactive)
         added = parse_ts(movie.get("added_at")) or clock()
         size = int(movie.get("bytes") or 0)
         files = [path for path in (movie.get("files") or []) if path]
@@ -1317,6 +1410,8 @@ def status_tip(entry: Dict) -> str:
         )
         if entry.get("favourite"):
             text += ", halved for a favourite"
+        if entry.get("key_user"):
+            text += ", halved because a key user watched it"
         return "%s = Deletability %s" % (text, "{:,}".format(int(entry.get("index") or 0)))
     if entry.get("status") == "new":
         note = next((item for item in entry.get("notes") or [] if "90 days" in item), "")
@@ -1324,6 +1419,110 @@ def status_tip(entry: Dict) -> str:
     if entry.get("bytes") == 0 and entry.get("kind") == "show":
         return "Not ranked: size is unknown"
     return "Not ranked: nothing before the current season"
+
+
+def known_users() -> List[str]:
+    names = []
+    for row in _rows("get_users_table.json"):
+        name = row.get("friendly_name") or row.get("username") or ""
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def rank_entries(entries: List[Dict]) -> List[Dict]:
+    ranked = [entry for entry in entries if entry.get("status") == "ranked"]
+    ranked.sort(key=lambda entry: (-(entry.get("index") or 0), entry.get("id") or ""))
+    for number, entry in enumerate(ranked, 1):
+        entry["rank"] = number
+    others = [entry for entry in entries if entry.get("status") != "ranked"]
+    others.sort(key=lambda entry: (-int(entry.get("bytes") or 0), entry.get("id") or ""))
+    entries[:] = ranked + others
+    return entries
+
+
+def apply_key_users(entries: List[Dict], names: Optional[List[str]]) -> List[Dict]:
+    """Key-user watches lower Deletability. A watch in the last 90 days stays protected."""
+    wanted = set(names or [])
+    cutoff = clock() - GRACE_DAYS * DAY
+    for entry in entries:
+        if "_base_status" not in entry:
+            entry["_base_status"] = entry.get("status")
+            entry["_base_reclaim"] = entry.get("reclaim_bytes")
+            entry["_base_index"] = entry.get("index")
+            entry["_base_notes"] = list(entry.get("notes") or [])
+        entry["status"] = entry["_base_status"]
+        entry["reclaim_bytes"] = entry["_base_reclaim"]
+        entry["index"] = entry["_base_index"]
+        notes = list(entry["_base_notes"])
+        hits = [watcher for watcher in entry.get("watchers") or []
+                if (watcher.get("name") or "") in wanted]
+        entry["key_user"] = bool(hits)
+        recent = any(int(watcher.get("last_watched_ts") or 0) >= cutoff for watcher in hits)
+        if recent and entry.get("status") == "ranked":
+            entry["status"] = "new"
+            entry["reclaim_bytes"] = 0
+            entry["index"] = None
+            entry["rank"] = None
+            notes.insert(0, "Watched by a key user in the last 90 days.")
+        elif hits and entry.get("status") == "ranked":
+            entry["index"] = reclaim_index(
+                int(entry.get("reclaim_bytes") or 0),
+                float(entry.get("months_idle") or 0),
+                bool(entry.get("favourite")),
+                True,
+            )
+            notes.insert(0, "Watched by a key user, so its Deletability is halved.")
+        entry["notes"] = notes
+    return rank_entries(entries)
+
+
+def slim_reclaim_entry(entry: Dict) -> Dict:
+    """Fields the Reclaim list needs to filter, sort and draw a row."""
+    seasons = []
+    for season in entry.get("seasons") or []:
+        seasons.append({
+            "id": season.get("id"),
+            "number": season.get("number"),
+            "bytes": season.get("bytes"),
+            "role": season.get("role"),
+            "default": season.get("default"),
+            "new": season.get("new"),
+            "last_watched_ts": season.get("last_watched_ts"),
+            "added_ts": season.get("added_ts"),
+            "torrent": season.get("torrent"),
+        })
+    return {
+        "id": entry.get("id"),
+        "kind": entry.get("kind"),
+        "title": entry.get("title"),
+        "year": entry.get("year"),
+        "status": entry.get("status"),
+        "kept": entry.get("kept"),
+        "never": entry.get("never"),
+        "bytes": entry.get("bytes"),
+        "reclaim_bytes": entry.get("reclaim_bytes"),
+        "index": entry.get("index"),
+        "last_watched_ts": entry.get("last_watched_ts"),
+        "added_ts": entry.get("added_ts"),
+        "added_note": entry.get("added_note"),
+        "torrent": entry.get("torrent"),
+        "status_tip": entry.get("status_tip"),
+        "notes": entry.get("notes") or [],
+        "poster_url": entry.get("poster_url"),
+        "size_label": entry.get("size_label"),
+        "reclaim_label": entry.get("reclaim_label"),
+        "partial": entry.get("partial"),
+        "watchers": [{"name": watcher.get("name"), "progress": watcher.get("progress")}
+                     for watcher in (entry.get("watchers") or [])[:2]],
+        "seasons": seasons,
+        "links": entry.get("links") or [],
+        "quality": entry.get("quality") or "",
+        "codec": entry.get("codec") or "",
+        "manager": entry.get("manager") or "",
+        "path": entry.get("path") or "",
+        "monitored": entry.get("monitored"),
+    }
 
 
 def public_entry(entry: Dict) -> Dict:
@@ -1702,7 +1901,8 @@ def build_look(entries: Optional[List[Dict]] = None) -> Dict[str, Any]:
     if entries is None:
         entries = build_library()["entries"]
     stored = _optional_payload("look.json", {}) or {}
-    incomplete = list(stored.get("incomplete") or [])
+    incomplete = [row for row in (stored.get("incomplete") or [])
+                  if int(row.get("bytes") or 0) >= INCOMPLETE_MIN_BYTES]
     music = stored.get("music") or {}
     h264 = []
     uhd = []
@@ -2153,6 +2353,27 @@ def format_size(value: Optional[int]) -> str:
             unit = units[idx + 1]
             text = "%.2f" % amount
     return "%s%s\u00a0%s" % (sign, text, unit)
+
+
+def format_size_compact(value: Optional[int]) -> str:
+    """Whole units for short labels: 33.6 GB becomes 34 GB."""
+    if value is None:
+        return "–"
+    n = abs(int(value))
+    sign = "-" if int(value) < 0 else ""
+    if n < 1024 ** 3:
+        return format_size(value).replace("\u00a0", " ")
+    amount = n / float(1024 ** 3)
+    unit = "GB"
+    if amount >= 1024:
+        amount /= 1024.0
+        unit = "TB"
+        text = "%.1f" % amount
+        if text.endswith(".0"):
+            text = text[:-2]
+    else:
+        text = "%d" % int(round(amount))
+    return "%s%s %s" % (sign, text, unit)
 
 
 def format_count(value: Optional[int]) -> str:

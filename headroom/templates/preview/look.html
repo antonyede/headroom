@@ -1,5 +1,5 @@
 {% extends "preview/base.html" %}
-{% from "preview/_macros.html" import icon, page_head, state_panel %}
+{% from "preview/_macros.html" import icon, page_head, state_panel, row_menu %}
 {% block title %}{{ look_title }}{% endblock %}
 
 {% block content %}
@@ -22,18 +22,21 @@
   {{ state_panel('empty', 'Nothing here', 'This list is empty.', glyph='check') }}
 </section>
 {% elif look_kind == 'incomplete' %}
+<div class="list-head">
+  <label class="check">
+    <input type="checkbox" data-select-all-partials>
+    <span>Select all</span>
+  </label>
+</div>
 <ul class="group" data-partials>
   {% for item in block['items'] %}
-  <li>
+  <li class="look-item" data-path="{{ item.path }}" data-quality="" data-codec="" data-added="" data-manager="" data-year="">
     <label class="row partial-row">
       <input type="checkbox" value="{{ item.id }}" data-partial>
       <span class="row-text"><span class="row-title">{{ item.name }}</span><span class="row-sub">Incomplete download</span></span>
       <span class="row-value">{{ item.bytes|size }}</span>
     </label>
-    <details class="file-details">
-      <summary>File details</summary>
-      <p class="row-sub">{{ item.path }}</p>
-    </details>
+    {{ row_menu(item.name, [], item.path) }}
   </li>
   {% endfor %}
 </ul>
@@ -48,9 +51,17 @@
 </div>
 <p class="footnote" data-partial-status></p>
 {% else %}
+{% if look_kind == 'h264' %}
+<div class="list-head">
+  <label class="check">
+    <input type="checkbox" data-select-all-swaps>
+    <span>Select all</span>
+  </label>
+</div>
+{% endif %}
 <ul class="group">
   {% for item in block['items'] %}
-  <li class="look-item" data-id="{{ item.id }}">
+  <li class="look-item" data-id="{{ item.id }}" data-quality="{{ item.quality or '' }}" data-path="">
     <div class="row look-row">
       {% if look_kind == 'h264' %}
       <label class="check"><input type="checkbox" data-swap value="{{ item.id }}" data-save="{{ item.saving_bytes }}" data-title="{{ item.title }}" data-bytes="{{ item.bytes }}"><span class="sr-only">Select {{ item.title }}</span></label>
@@ -64,16 +75,7 @@
       <button type="button" class="btn btn-small" data-replace data-id="{{ item.id }}" data-efficient="1" data-title="{{ item.title }}" data-bytes="{{ item.bytes }}" data-quality="{{ item.quality or '' }}">Swap</button>
       {% endif %}
     </div>
-    {% if item.links %}
-    <details class="file-details">
-      <summary>Open in…</summary>
-      {% for link in item.links %}
-        {% if link.app in ('radarr', 'sonarr') %}
-        <a class="more" href="{{ link.url }}" rel="noopener noreferrer">{{ link.label }}</a>
-        {% endif %}
-      {% endfor %}
-    </details>
-    {% endif %}
+    {{ row_menu(item.title or item.name, item.links) }}
     <span class="item-meta" data-replace-pending hidden>Downloading smaller version</span>
   </li>
   {% endfor %}
@@ -90,6 +92,16 @@
 {% endblock %}
 
 {% block overlays %}
+<dialog class="sheet file-sheet" data-file-dialog aria-labelledby="file-sheet-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <h2 id="file-sheet-title">File details</h2>
+      <button type="button" class="icon-btn" data-file-close aria-label="Close">{{ icon('close') }}</button>
+    </header>
+    <div class="sheet-scroll" data-file-body></div>
+  </div>
+</dialog>
+
 <dialog class="sheet" data-replace-sheet aria-labelledby="replace-title"
         data-search="{{ url_for('preview.api_replace_search') }}"
         data-grab="{{ url_for('preview.api_replace_grab') }}"

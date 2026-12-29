@@ -63,6 +63,8 @@ def _check_csrf() -> bool:
     sent = request.headers.get("X-CSRF-Token") or ""
     if not sent and request.is_json:
         sent = str((request.get_json(silent=True) or {}).get("csrf") or "")
+    if not sent:
+        sent = str(request.form.get("csrf") or "")
     expected = session.get("csrf") or ""
     return bool(expected) and hmac.compare_digest(sent, expected)
 
@@ -184,6 +186,16 @@ def _live_storage(data):
     return data
 
 
+def _key_users():
+    store = _store()
+    if store is None:
+        return []
+    names = store.setting("key_users", [])
+    if not isinstance(names, list):
+        return []
+    return [str(name) for name in names if str(name).strip()]
+
+
 def _context(active):
     mode, error = _prepare()
     state = _state()
@@ -233,6 +245,7 @@ def _context(active):
         data["chart"] = model.build_tree(data["entries"])
         data["tree"] = model.chart_slice(data["chart"], 2)
     links = model.link_settings(_cfg())
+    model.apply_key_users(data["entries"], _key_users())
     entries, oversized = model.decorate(
         data["entries"], data["oversized"], links, _poster_url)
     _apply_keeps(entries)
@@ -271,7 +284,38 @@ def overview():
 
 @bp.route("/reclaim")
 def reclaim():
-    return render_template(PAGES["reclaim"], **_context("reclaim"))
+    context = _context("reclaim")
+    context["entry_total"] = len(context["entries"])
+    if context["state"] == "ready":
+        context["entries"] = context["entries"][:20]
+    context["page_entries"] = [model.slim_reclaim_entry(row) for row in context["entries"]]
+    return render_template(PAGES["reclaim"], **context)
+
+
+@bp.route("/api/reclaim/entries")
+def api_reclaim_entries():
+    context = _context("reclaim")
+    return jsonify({"entries": [model.slim_reclaim_entry(row) for row in context["entries"]]})
+
+
+@bp.route("/settings", methods=["GET", "POST"])
+def settings():
+    context = _context("settings")
+    users = model.known_users()
+    chosen = set(_key_users())
+    if request.method == "POST":
+        if not _check_csrf():
+            abort(400)
+        picked = [name for name in request.form.getlist("key_user") if name in users]
+        store = _store()
+        if store is not None:
+            store.save_setting("key_users", picked)
+        chosen = set(picked)
+        context["saved"] = True
+    context["users"] = users
+    context["key_users"] = chosen
+    context["active"] = "settings"
+    return render_template("preview/settings.html", **context)
 
 
 @bp.route("/oversized")
@@ -497,6 +541,7 @@ def api_plan():
     if err:
         return jsonify({"error": err}), 400
     entries = model.library_entries()
+    model.apply_key_users(entries, _key_users())
     _apply_keeps(entries)
     return jsonify(model.plan(target, exclude, entries=entries, keep_ids=keep_ids))
 
@@ -642,6 +687,11 @@ def art(entry_id):
 @bp.app_template_filter("size")
 def size_filter(value):
     return model.format_size(value)
+
+
+@bp.app_template_filter("compact")
+def compact_filter(value):
+    return model.format_size_compact(value)
 
 
 @bp.app_template_filter("count")

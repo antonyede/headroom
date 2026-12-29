@@ -589,6 +589,22 @@ def _as_int(value: Any) -> Optional[int]:
         return None
 
 
+def _account_names(conn: sqlite3.Connection) -> Dict[str, str]:
+    if not _has_table(conn, "accounts"):
+        return {}
+    cols = _columns(conn, "accounts")
+    id_col = _pick(cols, "id")
+    name_col = _pick(cols, "name", "title")
+    if not id_col or not name_col:
+        return {}
+    names = {}
+    for raw in conn.execute("SELECT %s AS id, %s AS name FROM accounts" % (_ident(id_col), _ident(name_col))):
+        if raw["id"] in (None, "") or not raw["name"]:
+            continue
+        names[str(raw["id"])] = str(raw["name"])
+    return names
+
+
 def _empty_watch() -> Dict[str, Any]:
     return {"view_count": 0, "view_rows": 0, "last_viewed_at": None, "partial": False}
 
@@ -649,6 +665,8 @@ def _attach_watch(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
         seen_col = _pick(cols, "last_viewed_at", "lastViewedAt")
         guid_col = _pick(cols, "guid")
         meta_col = _pick(cols, "metadata_item_id", "metadataItemId")
+        account_col = _pick(cols, "account_id", "accountId")
+        account_names = _account_names(conn)
         if count_col or seen_col:
             selected = []
             if guid_col:
@@ -659,6 +677,10 @@ def _attach_watch(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
                 selected.append("%s AS metadata_item_id" % _ident(meta_col))
             else:
                 selected.append("NULL AS metadata_item_id")
+            if account_col:
+                selected.append("%s AS account_id" % _ident(account_col))
+            else:
+                selected.append("NULL AS account_id")
             selected.append("%s AS view_count" % (_ident(count_col) if count_col else "0"))
             selected.append("%s AS last_viewed_at" % (_ident(seen_col) if seen_col else "NULL"))
             for raw in conn.execute("SELECT %s FROM metadata_item_settings" % ", ".join(selected)):
@@ -667,10 +689,17 @@ def _attach_watch(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
                     keys.append(str(raw["metadata_item_id"]))
                 keys.extend(keys_for_guid(raw["guid"]))
                 seen_keys = set()
+                account = account_names.get(str(raw["account_id"])) if raw["account_id"] not in (None, "") else ""
                 for key in keys:
                     if key in items and key not in seen_keys:
                         seen_keys.add(key)
                         remember(key, raw["view_count"] or 0, 0, _as_int(raw["last_viewed_at"]))
+                        if account and (raw["view_count"] or raw["last_viewed_at"]):
+                            bucket(key).setdefault("accounts", []).append({
+                                "name": account,
+                                "view_count": int(raw["view_count"] or 0),
+                                "last_viewed_at": _as_int(raw["last_viewed_at"]),
+                            })
     if _has_table(conn, "metadata_item_views"):
         cols = _columns(conn, "metadata_item_views")
         guid_col = _pick(cols, "guid")
@@ -693,7 +722,10 @@ def _attach_watch(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
                         remember(key, 0, 1, _as_int(raw["viewed_at"]))
     for key, row in counts.items():
         if key in items:
-            items[key]["watch"] = _watch_from(row["view_count"], row["view_rows"], row["last_viewed_at"])
+            watch = _watch_from(row["view_count"], row["view_rows"], row["last_viewed_at"])
+            if row.get("accounts"):
+                watch["accounts"] = row["accounts"]
+            items[key]["watch"] = watch
 
 
 def _roll_watch(items: Dict[str, Dict[str, Any]]) -> None:

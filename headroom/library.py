@@ -1000,6 +1000,8 @@ def _incomplete_files(cfg, torrent_rows=None) -> List[Dict]:
                     size = os.path.getsize(full)
                 except OSError:
                     continue
+                if size < 10 * 1024 * 1024:
+                    continue
                 found.append({
                     "id": "partial-%d" % (len(found) + 1),
                     "name": name,
@@ -1127,6 +1129,7 @@ def _plex_watch_payload(plex_items) -> Dict[str, Any]:
                 "view_rows": int(watch.get("view_rows") or 0),
                 "last_viewed_at": watch.get("last_viewed_at"),
                 "partial": bool(watch.get("partial")),
+                "accounts": list(watch.get("accounts") or []),
                 "title": item.get("title") or "",
                 "year": item.get("year"),
                 "guids": list(item.get("guids") or []),

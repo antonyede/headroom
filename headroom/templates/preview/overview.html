@@ -1,5 +1,5 @@
 {% extends "preview/base.html" %}
-{% from "preview/_macros.html" import icon, info, page_head, state_panel, skeleton_rows, target_form, poster, watch_lines, index_sentence %}
+{% from "preview/_macros.html" import icon, info, page_head, state_panel, skeleton_rows, poster, watch_lines, index_sentence %}
 {% block title %}Overview{% endblock %}
 
 {% block content %}
@@ -126,9 +126,6 @@
       </li>
       {% endfor %}
     </ol>
-    <div class="next-target" data-plan="{{ url_for('preview.api_plan') }}">
-      {{ target_form(url_for('preview.reclaim'), 'Review') }}
-    </div>
   {% endif %}
 </section>
 {% if state == 'ready' %}
@@ -140,7 +137,7 @@
       <a class="row" href="{{ url_for('preview.reclaim', view='never') }}">
         <span class="tile tile-plain">{{ icon('never') }}</span>
         <span class="row-text"><span class="row-title">Never watched</span><span class="row-sub">{{ look.never.count }} titles</span></span>
-        <span class="row-value">{{ look.never.bytes|size }} total</span>
+        <span class="row-value">{{ look.never.bytes|compact }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
@@ -150,7 +147,7 @@
       <a class="row" href="{{ url_for('preview.look', kind='incomplete') }}">
         <span class="tile tile-plain">{{ icon('other') }}</span>
         <span class="row-text"><span class="row-title">Incomplete downloads</span><span class="row-sub">{{ look.incomplete.count }} files</span></span>
-        <span class="row-value">{{ look.incomplete.bytes|size }} total</span>
+        <span class="row-value">{{ look.incomplete.bytes|compact }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
@@ -160,7 +157,7 @@
       <a class="row" href="{{ url_for('preview.look', kind='h264') }}">
         <span class="tile tile-plain">{{ icon('movie') }}</span>
         <span class="row-text"><span class="row-title">Older format (H.264)</span><span class="row-sub">{{ look.h264.count }} titles · estimate</span></span>
-        <span class="row-value">Save about {{ look.h264.saving_bytes|size }}</span>
+        <span class="row-value">Save {{ look.h264.saving_bytes|compact }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
@@ -170,7 +167,7 @@
       <a class="row" href="{{ url_for('preview.look', kind='music') }}">
         <span class="tile tile-plain">{{ icon('music') }}</span>
         <span class="row-text"><span class="row-title">Music</span><span class="row-sub">{{ look.music.count }} files</span></span>
-        <span class="row-value">{{ look.music.bytes|size }} total</span>
+        <span class="row-value">{{ look.music.bytes|compact }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
@@ -180,7 +177,7 @@
       <a class="row" href="{{ url_for('preview.look', kind='uhd') }}">
         <span class="tile tile-plain">{{ icon('oversized') }}</span>
         <span class="row-text"><span class="row-title">4K</span><span class="row-sub">{{ look.uhd.count }} titles</span></span>
-        <span class="row-value">{{ look.uhd.bytes|size }} total</span>
+        <span class="row-value">{{ look.uhd.bytes|compact }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
@@ -190,7 +187,7 @@
       <a class="row" href="{{ url_for('preview.oversized') }}">
         <span class="tile tile-plain">{{ icon('oversized') }}</span>
         <span class="row-text"><span class="row-title">Unusually large versions</span></span>
-        <span class="row-value">Save about {{ summary.oversized_bytes|size }}</span>
+        <span class="row-value">Save {{ summary.oversized_bytes|compact }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
     </li>
