@@ -405,6 +405,7 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
         parent_col = _pick(cols, "parent_id", "parentId")
         section_col = _pick(cols, "library_section_id", "librarySectionID", "librarySectionId")
         index_col = _pick(cols, "index", "media_index", "mediaIndex")
+        duration_col = _pick(cols, "duration")
         select = ["%s AS id" % _ident(id_col)]
         if type_col:
             select.append("%s AS metadata_type" % _ident(type_col))
@@ -422,6 +423,8 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
             select.append("%s AS library_section_id" % _ident(section_col))
         if index_col:
             select.append("%s AS item_index" % _ident(index_col))
+        if duration_col:
+            select.append("%s AS duration" % _ident(duration_col))
         items = {}
         for raw in conn.execute("SELECT %s FROM metadata_items" % ", ".join(select)):
             item = dict(raw)
@@ -436,6 +439,7 @@ def read_plex_items(path: str) -> Dict[str, Dict[str, Any]]:
                 "parent_id": item.get("parent_id"),
                 "library_section_id": item.get("library_section_id"),
                 "index": item.get("item_index"),
+                "duration": item.get("duration"),
                 "files": [],
                 "size": 0,
                 "guids": [],
@@ -717,10 +721,21 @@ def _roll_show_files(items: Dict[str, Dict[str, Any]]) -> None:
             seen.add(child["rating_key"])
             item["files"].extend(child.get("files") or [])
             item["size"] += int(child.get("size") or 0)
+            if child.get("metadata_type") in (4, "4", "episode"):
+                child_duration = item_duration(child.get("duration"))
+                if child_duration:
+                    item["duration"] = item_duration(item.get("duration")) + child_duration
             child_added = _as_int(child.get("added_at"))
             if child_added and (not item.get("file_added") or child_added < int(item["file_added"])):
                 item["file_added"] = child_added
             stack.extend(by_parent.get(child["rating_key"], []))
+
+
+def item_duration(value: Any) -> int:
+    try:
+        return max(int(value or 0), 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _guid_tokens(value: str) -> List[str]:
@@ -788,4 +803,6 @@ def enrich_media_row(row: Dict[str, Any], plex_items: Dict[str, Dict[str, Any]])
         out["file_added"] = item["file_added"]
     if item.get("guids"):
         out["guids"] = list(item["guids"])
+    if item.get("duration") and not out.get("duration"):
+        out["duration"] = item.get("duration")
     return out

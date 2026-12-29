@@ -691,7 +691,7 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
         "sonarr_series.json": series,
         "get_library_media_info_movies.json": _wrap(aligned_movies),
         "get_library_media_info_shows.json": _wrap(aligned_shows),
-        "get_library_media_info_seasons.json": _wrap([]),
+        "get_library_media_info_seasons.json": _wrap(_season_media_rows(plex_items, plex_for_show, series)),
         "get_history.json": _wrap(aligned_history),
         "get_users_table.json": _wrap(users),
         "get_libraries.json": {"response": {"result": "success", "data": libraries}},
@@ -1059,6 +1059,47 @@ def _years_close(left, right) -> bool:
         return str(left) == str(right)
 
 
+def _season_media_rows(plex_items, plex_for_show, series) -> List[Dict[str, Any]]:
+    """Season size and duration from Plex, for shows Sonarr has no files for."""
+    if not plex_items:
+        return []
+    show_key = {}
+    for show in series or []:
+        plex = (plex_for_show or {}).get(int(show["id"])) or {}
+        key = str(plex.get("rating_key") or show.get("_plex_key") or "")
+        if key:
+            show_key[key] = show
+    episodes = {}
+    for item in plex_items.values():
+        if item.get("metadata_type") not in (4, "4", "episode"):
+            continue
+        parent = str(item.get("parent_id") or "")
+        episodes.setdefault(parent, []).append(item)
+    rows = []
+    for item in plex_items.values():
+        if item.get("metadata_type") not in (3, "3", "season"):
+            continue
+        parent = str(item.get("parent_id") or "")
+        kids = episodes.get(str(item.get("rating_key") or ""), [])
+        size = int(item.get("size") or 0) or sum(int(kid.get("size") or 0) for kid in kids)
+        duration = localdb.item_duration(item.get("duration")) or sum(
+            localdb.item_duration(kid.get("duration")) for kid in kids)
+        if size <= 0 and duration <= 0:
+            continue
+        rows.append({
+            "rating_key": str(item.get("rating_key") or ""),
+            "parent_rating_key": parent,
+            "title": item.get("title") or "",
+            "media_index": item.get("index") or "",
+            "file_size": size,
+            "episode_count": len(kids),
+            "duration": duration,
+            "video_resolution": "",
+            "video_codec": "",
+        })
+    return rows
+
+
 def _plex_watch_payload(plex_items) -> Dict[str, Any]:
     """Compact Plex watch counts, guids and duplicate rating keys for the view model."""
     items = {}
@@ -1077,6 +1118,9 @@ def _plex_watch_payload(plex_items) -> Dict[str, Any]:
                 "view_rows": int(watch.get("view_rows") or 0),
                 "last_viewed_at": watch.get("last_viewed_at"),
                 "partial": bool(watch.get("partial")),
+                "title": item.get("title") or "",
+                "year": item.get("year"),
+                "guids": list(item.get("guids") or []),
             }
         for number, season in (item.get("season_watch") or {}).items():
             if season.get("view_count") or season.get("view_rows") or season.get("last_viewed_at"):
@@ -2082,12 +2126,20 @@ def library_guard(cfg: Config, store) -> Dict[str, Any]:
     titles = set()
     for movie in movies:
         if movie.get("path"):
-            paths.append(match.norm_path(movie.get("path")))
+            path = match.norm_path(movie.get("path"))
+            paths.append(path)
+            parent = os.path.dirname(path)
+            if parent and parent not in paths:
+                paths.append(parent)
         if movie.get("title"):
             titles.add(match.norm_title(movie.get("title")))
     for show in series:
         if show.get("path"):
-            paths.append(match.norm_path(show.get("path")))
+            path = match.norm_path(show.get("path"))
+            paths.append(path)
+            parent = os.path.dirname(path)
+            if parent and parent not in paths:
+                paths.append(parent)
         if show.get("title"):
             titles.add(match.norm_title(show.get("title")))
     inodes = set()
@@ -2102,6 +2154,27 @@ def library_guard(cfg: Config, store) -> Dict[str, Any]:
                     continue
                 inodes.add((info.st_dev, info.st_ino))
     return {"paths": paths, "titles": titles, "inodes": inodes}
+
+
+def clean_leftover_report(report: Optional[Dict], cfg: Config, store) -> Optional[Dict]:
+    """Re-apply library exclusion to a cached leftover list.
+
+    The stored scan may predate the current filter, and its paths are relative
+    to the scan root.
+    """
+    if not report:
+        return report
+    leftovers = dict(report.get("leftovers") or {})
+    items = list(leftovers.get("items") or [])
+    root = str(report.get("root") or "")
+    if not root and store is not None:
+        info = store.scan_info() or {}
+        root = str(info.get("root") or "")
+    guard = library_guard(cfg, store)
+    leftovers["items"] = transmission.without_library(items, guard, root=root)
+    cleaned = dict(report)
+    cleaned["leftovers"] = leftovers
+    return cleaned
 
 
 def apply_keeps(entries: List[Dict], kept: Optional[List[str]]) -> None:

@@ -163,7 +163,8 @@ def _align_disk_totals(data):
                 node["bytes"] = split[node["key"]]
             children.append(node)
         chart["children"] = children
-        data["chart"] = chart
+        data["chart"] = model.balance_chart(chart)
+        data["tree"] = model.chart_slice(data["chart"], 2)
     return data
 
 
@@ -176,6 +177,7 @@ def _live_storage(data):
     if info:
         data["scan"] = {"ts": int(info["ts"]), "total": int(info["total"])}
     if report:
+        report = library.clean_leftover_report(report, _cfg(), store)
         data["report"] = report
         junk = sum(int(item.get("bytes") or 0) for item in report.get("junk") or [])
         data["summary"]["junk_bytes"] = junk
