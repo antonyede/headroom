@@ -472,8 +472,14 @@
 
   /* ---------- what an entry can delete ---------- */
 
-  function seasonsLeft(e) { return e.seasons.filter(function (s) { return !store.removed[s.id]; }); }
-  function gone(e) { return e.kind === "movie" ? !!store.removed[e.id] : !seasonsLeft(e).length; }
+  function seasonsLeft(e) { return (e.seasons || []).filter(function (s) { return !store.removed[s.id]; }); }
+  function gone(e) {
+    if (store.removed[e.id]) return true;
+    if (e.kind === "movie") return false;
+    // A protected show with no Sonarr files is still on the page.
+    if (!(e.seasons || []).length) return false;
+    return !seasonsLeft(e).length;
+  }
   function defaultSeasons(e) { return seasonsLeft(e).filter(function (s) { return s["default"]; }); }
   function isRanked(e) {
     return e.status === "ranked" && !gone(e) && (e.kind === "movie" || !!defaultSeasons(e).length);
@@ -635,6 +641,7 @@
         var fold = $('[data-fold="' + name + '"]');
         fold.hidden = !counts[name];
         $("[data-fold-count]", fold).textContent = counts[name];
+        if (query && counts[name]) fold.open = true;
       });
       list.hidden = !matched;
       more.hidden = !extra;

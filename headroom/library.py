@@ -2126,20 +2126,12 @@ def library_guard(cfg: Config, store) -> Dict[str, Any]:
     titles = set()
     for movie in movies:
         if movie.get("path"):
-            path = match.norm_path(movie.get("path"))
-            paths.append(path)
-            parent = os.path.dirname(path)
-            if parent and parent not in paths:
-                paths.append(parent)
+            paths.append(match.norm_path(movie.get("path")))
         if movie.get("title"):
             titles.add(match.norm_title(movie.get("title")))
     for show in series:
         if show.get("path"):
-            path = match.norm_path(show.get("path"))
-            paths.append(path)
-            parent = os.path.dirname(path)
-            if parent and parent not in paths:
-                paths.append(parent)
+            paths.append(match.norm_path(show.get("path")))
         if show.get("title"):
             titles.add(match.norm_title(show.get("title")))
     inodes = set()

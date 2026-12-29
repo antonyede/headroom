@@ -690,6 +690,7 @@ button.dir:hover .dir-name { color: var(--accent); }
   .presets { order: 3; width: 100%; }
   .presets .btn { flex: 1; }
   .toolbar { flex-direction: column; align-items: stretch; }
+  .search-field, .sort-field { width: 100%; flex: none; }
 
   .item-row > .check { width: 44px; }
   .group.items > li::before { left: 44px; }
@@ -757,7 +758,30 @@ button.dir:hover .dir-name { color: var(--accent); }
 .dock { background: color-mix(in srgb, var(--surface) 94%, transparent); }
 .topbar { background: color-mix(in srgb, var(--bg) 92%, transparent); }
 .sheet-sub { margin: var(--space-3) 0 var(--space-2); font-size: 0.9375rem; }
-.search-field input, .sort-field select { min-height: 44px; font-size: 16px; }
+.search-field, .sort-field {
+  display: flex; align-items: center; gap: 8px; min-height: 44px;
+  padding: 0 12px; border-radius: 12px; background: var(--fill); color: var(--text-2);
+}
+.search-field { flex: 1 1 auto; min-width: 180px; }
+.search-field input { border: 0; outline: none; box-shadow: none; background: transparent; }
+.search-field:focus-within, .sort-field:focus-within { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-fill) 45%, transparent); }
+.search-field .icon { width: 18px; height: 18px; flex: none; }
+.search-field input, .sort-field select {
+  appearance: none; -webkit-appearance: none;
+  min-height: 44px; font-size: 16px; font-family: inherit; color: var(--text);
+  border: 0; background: transparent; width: 100%; padding: 0;
+}
+.search-field input::-webkit-search-decoration,
+.search-field input::-webkit-search-cancel-button { -webkit-appearance: none; }
+.sort-field { position: relative; padding-right: 28px; }
+.sort-field span { font-size: 0.8125rem; font-weight: 600; color: var(--text-2); }
+.sort-field select { width: auto; min-width: 9.5rem; font-weight: 600; }
+.sort-field::after {
+  content: ""; position: absolute; right: 12px; top: 50%;
+  width: 7px; height: 7px; margin-top: -5px;
+  border-right: 1.5px solid var(--text-2); border-bottom: 1.5px solid var(--text-2);
+  transform: rotate(45deg); pointer-events: none;
+}
 .toolbar { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 .season-when { display: block; color: var(--text-2); font-size: 0.8125rem; padding: 0 var(--space-4) var(--space-2) 44px; }
 @media (prefers-color-scheme: dark) {

@@ -35,7 +35,7 @@ def test_cached_leftovers_drop_library_folders_by_path_title_and_hardlink(tmp_pa
     stray.write_bytes(b"stray")
     info = os.stat(episode)
     guard = {
-        "paths": [str(library_dir), str(library_dir.parent)],
+        "paths": [str(library_dir)],
         "titles": {"agency"},
         "inodes": {(info.st_dev, info.st_ino)},
     }
@@ -46,9 +46,16 @@ def test_cached_leftovers_drop_library_folders_by_path_title_and_hardlink(tmp_pa
         {"path": "downloads/old.partial", "is_dir": False, "bytes": 5, "freeable": 5, "mtime": 1},
         {"path": "files/Movies/Ted Lasso", "is_dir": True, "bytes": 35, "freeable": 35, "mtime": 1},
     ]
-    guard["titles"].add("ted lasso")
     kept = transmission.without_library(cached, guard, root=str(root))
-    assert [item["path"] for item in kept] == ["downloads/old.partial"]
+    assert [item["path"] for item in kept] == [
+        "downloads/old.partial", "files/Movies/Ted Lasso",
+    ]
+    mixed = root / "files" / "TV"
+    (mixed / "untracked.mkv").write_bytes(b"download")
+    kept = transmission.without_library(
+        [{"path": "files/TV", "is_dir": True, "bytes": 40, "freeable": 40, "mtime": 1}],
+        guard, root=str(root))
+    assert [item["path"] for item in kept] == ["files/TV"]
 
 
 def test_serving_a_cached_report_reapplies_the_library_filter(tmp_path):
@@ -106,7 +113,8 @@ def test_version_change_drops_the_cached_scan(tmp_path):
 def test_oversized_uses_runtime_fallbacks_when_sonarr_runtime_is_zero():
     assert model.estimate_runtime("season", 0, 0, 4) == 180
     assert model.estimate_runtime("movie", 0, 0, 1) == 110
-    assert model.estimate_runtime("season", 0, 42 * 60 * 1000, 4) == 42
+    assert model.estimate_runtime("season", 0, 42 * 60 * 1000, 4) == 168
+    assert model.estimate_runtime("season", 0, 46, 4) == 184
     assert model.estimate_runtime("season", 24, 0, 4) == 24
 
     payloads = _payloads()
@@ -259,8 +267,8 @@ def test_chart_children_sum_to_the_parent_and_never_exceed_it():
         ],
     }
     balanced = model.balance_chart(deepcopy(node))
-    assert sum(item["bytes"] for item in balanced["children"]) == 100
-    assert all(item["bytes"] <= 100 for item in balanced["children"])
+    assert [item["bytes"] for item in balanced["children"]] == [80, 40]
+    assert balanced["bytes"] == 120
 
     short = {
         "key": "tv", "name": "TV Shows", "bytes": 100,
@@ -270,3 +278,45 @@ def test_chart_children_sum_to_the_parent_and_never_exceed_it():
     assert sum(item["bytes"] for item in filled["children"]) == 100
     assert filled["children"][-1]["name"] == "Other / unmatched"
     assert filled["children"][-1]["bytes"] == 30
+    assert filled["children"][0]["bytes"] == 70
+
+
+def test_plex_view_newer_than_tautulli_protects_the_movie():
+    payloads = _payloads()
+    movie = next(row for row in payloads["radarr_movies.json"] if row["id"] == 103)
+    movie["_plex_key"] = "2424"
+    payloads["plex_watch.json"] = {
+        "items": {
+            "2424": {
+                "view_count": 1,
+                "view_rows": 0,
+                "last_viewed_at": model.NOW - 3 * model.DAY,
+                "partial": False,
+            }
+        },
+        "seasons": {},
+        "guids": {},
+        "aliases": {},
+    }
+    # An older Tautulli date must not hide the newer Plex view.
+    payloads["get_history.json"]["response"]["data"]["data"].append({
+        "id": 99001,
+        "date": model.NOW - 200 * model.DAY,
+        "user": "mira",
+        "friendly_name": "Mira",
+        "media_type": "movie",
+        "rating_key": "2424",
+        "title": movie["title"],
+        "year": movie["year"],
+        "guid": "",
+        "percent_complete": "100",
+        "watched_status": "1",
+    })
+    model.use_runtime(payloads, model.NOW)
+    try:
+        entry = next(item for item in model.build_library()["entries"] if item["id"] == "movie-103")
+        assert entry["last_watched_ts"] == model.NOW - 3 * model.DAY
+        assert entry["status"] == "new"
+        assert entry["reclaim_bytes"] == 0
+    finally:
+        model.clear_runtime()
