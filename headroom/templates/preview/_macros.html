@@ -217,6 +217,41 @@
 </li>
 {% endmacro %}
 
+{% macro season_row(e) %}
+<li class="item season-item" data-id="{{ e.id }}" data-show="{{ e.show_id }}" data-quality="{{ e.quality or '' }}" data-codec="{{ e.codec or '' }}" data-added="{{ e.added_ts|day }}" data-manager="{{ e.manager or '' }}" data-path="{{ e.path or '' }}" data-year="{{ e.year or '' }}"{% if e.last_watched_ts %} data-last="{{ e.last_watched_ts }}"{% endif %}>
+  <div class="item-row">
+    <label class="check">
+      <input type="checkbox" data-select>
+      <span class="sr-only">Select {{ e.title }}</span>
+    </label>
+    <button type="button" class="item-main" aria-expanded="false" aria-controls="detail-{{ e.id }}">
+      <span class="row-chevron-wrap">{{ icon('chevron', 'row-chevron') }}</span>
+      <span class="art">{{ poster('show', e.poster_url) }}</span>
+      <span class="item-text">
+        <span class="item-title">{{ e.title }}</span>
+        <span class="item-meta"><span class="type-icon" title="TV Show">{{ icon('season') }}<span class="sr-only">TV Show</span></span>{% if e.show_status %}<span class="show-status tip-btn" data-tip="{{ 'Continuing' if e.show_status == 'continuing' else 'Ended' }}" aria-label="{{ 'Continuing' if e.show_status == 'continuing' else 'Ended' }}">{{ icon('continuing' if e.show_status == 'continuing' else 'ended') }}</span>{% endif %}{% if e.air_label %} {{ e.air_label }}{% endif %}</span>
+        <span class="watch-line">{% if e.last_watched_ts %}Last watched · {{ e.last_watched_ts|ago }}{% else %}Never watched{% endif %}</span>
+        <span class="watch-line added-line"{% if e.added_ts %} data-tip="{{ e.added_ts|day }}"{% endif %}>Added {{ e.added_ts|ago }}</span>
+      </span>
+    </button>
+    <span class="item-trail">
+      <button type="button" class="tip-btn item-size" data-score data-tip="{{ e.status_tip or '' }}">
+        <span data-size>{{ e.bytes|size }}</span>
+        <small data-size-note>{% if e.status == 'ranked' %}Deletability {{ '{:,}'.format(e.index) }}{% else %}protected{% endif %}</small>
+      </button>
+      <span class="item-actions">
+        <button type="button" class="keep tip-btn" data-keep data-keep-id="{{ e.show_id }}" data-tip="Keep" aria-pressed="false" aria-label="Keep {{ e.title }}">
+          <span class="keep-off">{{ icon('shield') }}</span><span class="keep-on">{{ icon('shield-on') }}</span>
+        </button>
+        {{ row_menu(e.title, e.links) }}
+      </span>
+    </span>
+  </div>
+  <div class="item-detail" id="detail-{{ e.id }}" hidden
+       data-detail-url="{{ url_for('preview.api_item_detail', id=e.id) }}"></div>
+</li>
+{% endmacro %}
+
 {% macro entry_detail(e) %}
     {% if e.kind == 'show' %}
     <div class="show-actions">

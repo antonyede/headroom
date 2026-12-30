@@ -9,7 +9,10 @@ from test_watched import _entry, _history, _movie, _payloads
 def test_reclaim_page_renders_only_the_first_rows(env):
     client = _client(env)
     body = client.get("/headroom/reclaim").data.decode("utf-8")
-    assert body.count('class="item"') <= 20
+    ranked_rows = body.count('class="item"') + body.count('class="item season-item"')
+    # First paint is the ranked page plus the kept and unranked show folds.
+    assert ranked_rows <= 32
+    assert body.count('class="item season-item"') <= 20
     assert 'id="entries-data"' in body
     assert "Free up" in body
     assert ">Free<" not in body

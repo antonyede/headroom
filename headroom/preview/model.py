@@ -1831,27 +1831,50 @@ def season_list(entries: List[Dict]) -> List[Dict]:
         for season in entry.get("seasons") or []:
             if season.get("role") != "past" or not season.get("bytes"):
                 continue
+            ranked = season.get("index") is not None
+            basis_ts = season.get("last_watched_ts") or season.get("added_ts")
             rows.append({
                 "id": season["id"],
                 "kind": "season",
                 "show_id": entry["id"],
                 "title": "%s · %s" % (entry.get("title"), season_label(season.get("number"))),
                 "year": entry.get("year"),
-                "status": "ranked" if season.get("index") is not None else "new",
+                "status": "ranked" if ranked else "new",
                 "kept": False,
                 "never": season.get("last_watched_ts") is None,
                 "bytes": season.get("bytes"),
-                "reclaim_bytes": season.get("bytes") if season.get("index") is not None else 0,
+                "reclaim_bytes": season.get("bytes") if ranked else 0,
                 "index": season.get("index"),
+                "months_idle": season.get("months_idle") or 0,
+                "basis": "watched" if season.get("last_watched_ts") else "added",
+                "basis_ts": basis_ts,
+                "favourite": bool(entry.get("favourite")),
                 "last_watched_ts": season.get("last_watched_ts"),
                 "added_ts": season.get("added_ts"),
+                "added_note": "Oldest episode file",
                 "torrent": season.get("torrent"),
                 "poster_url": entry.get("poster_url"),
                 "air_label": season.get("air_label") or "",
+                "tag": season.get("tag") or "",
+                "show_status": entry.get("show_status") or "",
                 "seasons": [],
                 "links": entry.get("links") or [],
-                "status_tip": season.get("note") or "",
+                "status_tip": status_tip({
+                    "status": "ranked" if ranked else "new",
+                    "index": season.get("index"),
+                    "kind": "season",
+                    "reclaim_bytes": season.get("bytes"),
+                    "months_idle": season.get("months_idle") or 0,
+                    "basis": "watched" if season.get("last_watched_ts") else "added",
+                    "favourite": bool(entry.get("favourite")),
+                    "notes": [season.get("note")] if season.get("note") else [],
+                }) if ranked or season.get("note") else (season.get("note") or ""),
                 "notes": [season.get("air_label")] if season.get("air_label") else [],
+                "quality": season.get("quality") or "",
+                "codec": season.get("codec") or "",
+                "manager": entry.get("manager") or "",
+                "path": entry.get("path") or "",
+                "monitored": entry.get("monitored"),
             })
     rows.sort(key=lambda row: (-(row.get("index") or 0), row.get("title") or ""))
     return rows

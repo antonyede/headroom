@@ -347,19 +347,37 @@ def _context(active):
 
 @bp.route("/")
 def overview():
-    return render_template(PAGES["overview"], **_context("overview"))
+    context = _context("overview")
+    seasons = model.season_list(context["entries"])
+    ranked = [row for row in context["entries"] if row.get("kind") == "movie" and row.get("status") == "ranked" and not row.get("kept")]
+    ranked.extend(row for row in seasons if row.get("status") == "ranked")
+    ranked.sort(key=lambda row: (-(row.get("index") or 0), row.get("title") or ""))
+    context["next_entries"] = ranked
+    return render_template(PAGES["overview"], **context)
 
 
 def _reclaim_page(sub="ranked"):
     context = _context("reclaim")
     context["reclaim_sub"] = sub
-    context["entry_total"] = len(context["entries"])
     season_entries = model.season_list(context["entries"])
+    ranked = [row for row in context["entries"] if row.get("kind") == "movie" and row.get("status") == "ranked"]
+    ranked.extend(row for row in season_entries if row.get("status") == "ranked")
+    ranked.sort(key=lambda row: (-(row.get("index") or 0), row.get("title") or ""))
+    # Show rows stay off the ranked list. A show is kept or left unranked as a whole.
+    folds = [row for row in context["entries"]
+             if row.get("kind") == "show" and (row.get("kept") or row.get("status") != "ranked")]
+    context["entry_total"] = len(ranked) + len(folds) + len(season_entries)
     if context["state"] == "ready":
-        context["entries"] = context["entries"][:20]
-    context["season_entries"] = season_entries
-    context["page_entries"] = [model.slim_reclaim_entry(row) for row in context["entries"]]
-    context["page_entries"].extend(season_entries)
+        context["entries"] = ranked[:20]
+    else:
+        context["entries"] = ranked
+    context["fold_entries"] = folds
+    context["season_entries"] = [row for row in season_entries if row.get("status") != "ranked"]
+    context["page_entries"] = [model.slim_reclaim_entry(row) if row.get("kind") != "season" else row
+                               for row in context["entries"]]
+    context["page_entries"].extend(
+        model.slim_reclaim_entry(row) if row.get("kind") != "season" else row for row in folds)
+    context["page_entries"].extend(context["season_entries"])
     if sub == "never" or request.args.get("view") == "never":
         context["start_never"] = True
         context["reclaim_sub"] = "never"
@@ -715,9 +733,16 @@ def api_item_detail():
     item_id = str(request.args.get("id") or "")
     context = _context("reclaim")
     entry = next((row for row in context["entries"] if row["id"] == item_id), None)
+    season = None
+    if entry is None and item_id.startswith("season-"):
+        for row in context["entries"]:
+            season = next((item for item in row.get("seasons") or [] if item.get("id") == item_id), None)
+            if season is not None:
+                entry = row
+                break
     if entry is None:
         abort(404)
-    return render_template("preview/_detail.html", e=entry)
+    return render_template("preview/_detail.html", e=entry, season=season)
 
 
 @bp.route("/api/library/item-history")

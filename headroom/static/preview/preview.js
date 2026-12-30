@@ -153,7 +153,13 @@
   function save() {
     try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (e) { /* not persisted */ }
   }
-  function isKept(e) { return e.id in store.kept ? store.kept[e.id] : e.kept; }
+  function keepId(e) { return e.show_id || e.id; }
+  function isKept(e) {
+    var id = keepId(e);
+    if (id in store.kept) return store.kept[id];
+    if (e.id in store.kept) return store.kept[e.id];
+    return !!e.kept;
+  }
   function removedBytes(kind) {
     return Object.keys(store.removed).reduce(function (a, id) {
       var it = store.removed[id];
@@ -508,6 +514,7 @@
         var plays = Number(w.count || 0);
         var when = plays ? (plays + (plays === 1 ? " play" : " plays")) : escapeHtml(w.progress || "Watched");
         if (w.last_watched_ts) when += " · last " + escapeHtml(dayLabel(w.last_watched_ts));
+        var singleDated = rows.length === 1 && !!w.last_watched_ts;
         var note = w.before_history
           ? " <button type=\"button\" class=\"tip-btn history-note\" data-tip=\"" + escapeHtml(w.history_note || "From Plex: the last time this person watched it, before detailed history began") + "\" aria-label=\"About this watch\">" +
             "<svg class=\"icon\" aria-hidden=\"true\" focusable=\"false\"><use href=\"#i-info\"/></svg></button>"
@@ -521,7 +528,7 @@
           "</span><span class=\"watcher-when\">" + when +
           "</span></summary><div class=\"history\"><ul class=\"history-plays\">";
         rows.forEach(function (h) {
-          html += "<li><span>" + escapeHtml(dayLabel(h.ts)) + "</span>" +
+          html += "<li>" + (singleDated ? "" : "<span>" + escapeHtml(dayLabel(h.ts)) + "</span>") +
             (episode ? "<span>" + escapeHtml(h.episode || "") + "</span>" : "") +
             "<span>" + escapeHtml(h.label || (h.complete ? "Watched" : (h.percent ? "Stopped at " + h.percent + "%" : "Started"))) + "</span></li>";
         });
@@ -610,14 +617,15 @@
     li.setAttribute("data-year", e.year || "");
     if (e.last_watched_ts) li.setAttribute("data-last", e.last_watched_ts);
     var kind = e.kind === "movie" ? "Movie" : "TV Show";
-    var status = e.kind === "show"
+    var status = (e.kind === "show" || e.kind === "season") && e.show_status
       ? '<span class="show-status tip-btn" data-tip="' + (e.show_status === "continuing" ? "Continuing" : "Ended") +
         '" aria-label="' + (e.show_status === "continuing" ? "Continuing" : "Ended") + '">' +
         iconUse(e.show_status === "continuing" ? "continuing" : "ended") + "</span>"
       : "";
     var meta = '<span class="type-icon" title="' + kind + '">' + iconUse(e.kind === "movie" ? "movie" : "season") +
       '<span class="sr-only">' + kind + "</span></span>" + status +
-      (e.kind !== "movie" && e.reclaim_label ? " " + escapeHtml(e.reclaim_label) : "");
+          (e.kind === "season" && e.air_label ? " " + escapeHtml(e.air_label) : "") +
+          (e.kind === "show" && e.reclaim_label ? " " + escapeHtml(e.reclaim_label) : "");
     var watch = e.never ? "Never watched" : (e.last_watched_ts ? "Last watched · " + agoLabel(e.last_watched_ts) : "Watched");
     var tip = escapeHtml(e.status_tip || "");
     if (e.notes && e.notes.length) tip += "&#10;" + e.notes.map(escapeHtml).join("&#10;");
@@ -647,7 +655,7 @@
           '<button type="button" class="tip-btn item-size" data-score data-tip="' + tip + '">' +
             '<span data-size>' + escapeHtml(size) + '</span><small data-size-note>' + escapeHtml(note) + "</small></button>" +
           '<span class="item-actions">' +
-            '<button type="button" class="keep tip-btn" data-keep data-tip="Keep" aria-pressed="' + (e.kept ? "true" : "false") +
+            '<button type="button" class="keep tip-btn" data-keep data-keep-id="' + escapeHtml(keepId(e)) + '" data-tip="Keep" aria-pressed="' + (e.kept ? "true" : "false") +
               '" aria-label="Keep ' + escapeHtml(e.title) + '"><span class="keep-off">' + iconUse("shield") +
               '</span><span class="keep-on">' + iconUse("shield-on") + "</span></button>" +
             '<details class="menu row-menu" data-menu><summary class="icon-btn" aria-label="More for ' + escapeHtml(e.title) + '">' +
@@ -724,6 +732,10 @@
 
     var rows = entries.map(function (e, order) {
       var li = $('.item[data-id="' + e.id + '"]');
+      if (!li) {
+        li = buildReclaimRow(e, list.getAttribute("data-detail-base") || "");
+        list.appendChild(li);
+      }
       $$("[data-season]", li).forEach(function (s) { if (store.removed[s.getAttribute("data-season")]) s.remove(); });
       var score = $("[data-score]", li);
       return { e: e, id: e.id, li: li, order: order, check: $("[data-select]", li), keep: $("[data-keep]", li),
@@ -827,6 +839,7 @@
       if (sort === "largest") ordered.sort(function (a, b) { return bytesOf(b.e) - bytesOf(a.e); });
       else if (sort === "watched") ordered.sort(function (a, b) { return (a.e.last_watched_ts || 0) - (b.e.last_watched_ts || 0); });
       else if (sort === "title") ordered.sort(function (a, b) { return a.e.title.localeCompare(b.e.title); });
+      else ordered.sort(function (a, b) { return (b.e.index || 0) - (a.e.index || 0) || a.e.title.localeCompare(b.e.title); });
       ordered.forEach(function (r) {
         var e = r.e;
         if (gone(e)) { r.li.remove(); delete selected[r.id]; return; }
@@ -834,7 +847,11 @@
         lists[group].appendChild(r.li);
         if (!group) position++;
         paintRow(r);
-        var show = (type === "all" ? e.kind !== "season" : e.kind === type) && (!neverOnly || e.never) &&
+        var rankedShow = e.kind === "show" && isRanked(e) && !isKept(e);
+        var typeOk = type === "movie" ? e.kind === "movie"
+          : type === "show" ? (e.kind === "season" || (e.kind === "show" && !rankedShow))
+          : (e.kind !== "show" || !rankedShow);
+        var show = !rankedShow && typeOk && (!neverOnly || e.never) &&
           (!query || e.title.toLowerCase().indexOf(query) >= 0);
         if (show && !group) {
           matched++;
@@ -989,14 +1006,14 @@
       var r = byId[button.closest(".item").getAttribute("data-id")];
       var value = !isKept(r.e);
       var index = visible.indexOf(r);
-      store.kept[r.id] = value;
+      store.kept[keepId(r.e)] = value;
       save();
       hideTip();
       render();
-      postJson(list.getAttribute("data-keep-url") || "api/keep", { id: r.id, kept: value }).then(function () {
+      postJson(list.getAttribute("data-keep-url") || "api/keep", { id: keepId(r.e), kept: value }).then(function () {
         showKeepToast(r, value);
       }).catch(function () {
-        if (value) delete store.kept[r.id]; else store.kept[r.id] = true;
+        if (value) delete store.kept[keepId(r.e)]; else store.kept[keepId(r.e)] = true;
         save();
         render();
         showToast("Couldn’t save this change. Try again.");
@@ -1375,6 +1392,7 @@
     var position = 0;
     $$("li", box).forEach(function (li) {
       var e = byId[li.getAttribute("data-id")];
+      if (!e) return;
       var on = isRanked(e) && !isKept(e);
       if (on) position++;
       li.hidden = !on || position > 5;

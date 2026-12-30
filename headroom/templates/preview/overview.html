@@ -97,7 +97,7 @@
 </div>
 
 <aside class="overview-side">
-{% set ranked = entries|selectattr('status', 'equalto', 'ranked')|list %}
+{% set ranked = next_entries %}
 <section class="card next" aria-labelledby="next-title">
   <div class="card-head">
     <h2 id="next-title" class="card-title">Next to go {{ info('One list, biggest and stalest first.\nDeletability = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.', 'How the list is ranked') }}</h2>
@@ -117,7 +117,7 @@
       {% for e in ranked %}
       <li data-id="{{ e.id }}"{% if e.kept or loop.index > 5 %} hidden{% endif %}{% if e.kept %} data-kept{% endif %}>
         <a class="top-row" href="{{ url_for('preview.reclaim', open=e.id) }}" data-tip="{{ index_sentence(e) }}">
-          <span class="art">{{ poster(e.kind, e.poster_url) }}</span>
+          <span class="art">{{ poster('movie' if e.kind == 'movie' else 'show', e.poster_url) }}</span>
           <span class="item-text">
             <span class="item-title">{{ e.title }}</span>
             {{ watch_lines(e, 1) }}
@@ -218,5 +218,5 @@
   {% endif %}
 </section>
 {% endif %}
-<script type="application/json" id="entries-data">{{ entries|tojson }}</script>
+<script type="application/json" id="entries-data">{{ (entries + next_entries)|tojson }}</script>
 {% endblock %}

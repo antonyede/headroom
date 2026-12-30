@@ -37,7 +37,7 @@ def _csrf(client):
 
 
 def test_keep_click_is_not_swallowed_by_the_tooltip():
-    source = Path("/workspace/headroom/static/preview/preview.js").read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parents[1] / "headroom" / "static" / "preview" / "preview.js").read_text(encoding="utf-8")
     assert 'button[data-keep]' in source
     assert "function hasOwnAction" in source
     assert 'node.matches("a, button[data-keep], button[data-refresh]")' in source
@@ -81,6 +81,26 @@ def test_season_and_movie_of_similar_size_score_alike():
     ranked = [s["index"] for s in show["seasons"] if s.get("index") is not None]
     assert show["index"] == sum(ranked)
     assert show["index"] > max(ranked)
+
+
+def test_reclaim_ranks_each_past_season_beside_movies(tmp_path):
+    client, _cfg = _client(tmp_path)
+    page = client.get("/headroom/reclaim").data.decode("utf-8")
+    assert "Each past season is ranked on its own" in page
+    entries = model.build_library()["entries"]
+    seasons = model.season_list(entries)
+    ranked_seasons = [row for row in seasons if row.get("status") == "ranked"]
+    assert ranked_seasons
+    top = ranked_seasons[0]
+    assert top["title"] in page
+    assert 'data-id="%s"' % top["id"] in page
+    # A multi-season show is not one ranked row. Its seasons are.
+    show = next(row for row in entries if row["kind"] == "show" and row.get("status") == "ranked"
+                and len([s for s in row["seasons"] if s.get("index") is not None]) > 1)
+    assert show["index"] > max(s["index"] for s in show["seasons"] if s.get("index") is not None)
+    detail = client.get("/headroom/api/library/item-detail?id=" + top["id"])
+    assert detail.status_code == 200
+    assert "Watch history" in detail.data.decode("utf-8")
 
 
 def test_fix_ids_stay_unique_when_two_tabs_share_a_path(tmp_path):
