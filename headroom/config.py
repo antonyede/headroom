@@ -58,6 +58,8 @@ class Config:
     # [auth]
     username: str = ""
     password_hash: str = ""
+    rp_id: str = ""
+    origin: str = ""
     # [tautulli] [sonarr] [radarr] read-only library sources, also used to delete.
     tautulli_url: str = ""
     tautulli_api_key: str = ""
@@ -219,6 +221,8 @@ def load_config(path: Optional[str] = None) -> Config:
         data_dir=_expand(get("storage", "data_dir", d.data_dir)),
         username=get("auth", "username", d.username),
         password_hash=get("auth", "password_hash", d.password_hash),
+        rp_id=get("auth", "rp_id", d.rp_id).strip().lower(),
+        origin=get("auth", "origin", d.origin).strip().rstrip("/"),
         tautulli_url=(get("tautulli", "url", "") or get("links", "tautulli_url", "")).rstrip("/"),
         tautulli_api_key=get("tautulli", "api_key", d.tautulli_api_key),
         tautulli_db_path=_expand(get("tautulli", "db_path", "")) if get("tautulli", "db_path", "") else "",

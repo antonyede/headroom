@@ -36,12 +36,17 @@
 {% endif %}
 {% endmacro %}
 
-{% macro nav_controls(sync, fixture_mode, active) %}
+{% macro nav_controls(sync, fixture_mode, active, auth_enabled=False) %}
 <a class="nav-control" href="{{ url_for('preview.settings') }}"{% if active == 'settings' %} aria-current="page"{% endif %}>
   {{ icon('settings') }}<span>Settings</span>
 </a>
 {{ refresh_control(sync) }}
 {{ theme_choices() }}
+{% if auth_enabled %}
+<button type="button" class="nav-control" data-sign-out data-logout-url="{{ url_for('api_auth_logout') }}">
+  {{ icon('logout') }}<span>Sign out</span>
+</button>
+{% endif %}
 {% endmacro %}
 
 {% macro preview_menu(active, state) %}

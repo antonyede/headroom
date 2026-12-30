@@ -7,11 +7,11 @@ import logging
 import hmac
 import secrets
 
-from flask import (Blueprint, abort, current_app, jsonify, redirect, render_template,
+from flask import (Blueprint, abort, current_app, g, jsonify, redirect, render_template,
                    request, session, url_for)
 from markupsafe import Markup, escape
 
-from .. import __version__, alerts, fixes, library, push, removal, replace, snapshots
+from .. import __version__, alerts, auth as auth_mod, fixes, library, push, removal, replace, snapshots
 from ..servarr import ServiceError
 from . import model
 
@@ -365,6 +365,7 @@ def _context(active):
         "service_error": error,
         "can_delete": cfg.delete_allowed,
         "csrf_token": csrf_token(),
+        "auth_enabled": _cfg().auth_enabled,
         "delete_tip": "" if cfg.delete_allowed else
         "Set a password in config.ini before anything can be deleted.",
         "sync": library.sync_status(cfg, _store()),
@@ -486,6 +487,12 @@ def settings():
     context["active"] = "settings"
     context["notify"] = alerts.prefs_for(_cfg(), store) if store is not None else alerts.prefs_for(_cfg(), _EmptyStore())
     context["notify_devices"] = push.public_devices(store) if store is not None else []
+    current_device = getattr(g, "device", None)
+    current_device_id = current_device["id"] if current_device else None
+    context["auth_passkeys"] = auth_mod.public_passkeys(store) if store is not None else []
+    context["auth_devices"] = auth_mod.public_devices(store, current_device_id) if store is not None else []
+    context["current_device_id"] = current_device_id
+    context["default_passkey_name"] = auth_mod.passkey_default_name(request.headers.get("User-Agent") or "")
     return render_template("preview/settings.html", **context)
 
 
@@ -943,7 +950,7 @@ def api_keep():
     entries = model.library_entries()
     _apply_keeps(entries)
     auth = request.authorization
-    username = auth.username if auth is not None and auth.username else None
+    username = getattr(g, "auth_user", None) or (auth.username if auth is not None and auth.username else None)
     kept = library.set_keep(_cfg(), item_id, bool(body.get("kept")), username, _store())
     return jsonify({"ok": True, "kept": kept})
 

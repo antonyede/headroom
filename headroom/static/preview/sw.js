@@ -1,8 +1,9 @@
-/* App shell only. Pages stay network-first and library data is never cached. */
-var CACHE = "headroom-shell-v10";
+/* App shell only. Pages, login and library data stay network-only and are never cached. */
+var CACHE = "headroom-shell-v11";
 var SHELL = [
   "static/preview/preview.css",
   "static/preview/preview.js",
+  "static/preview/auth.js",
   "static/preview/icons/icon-180.png",
   "static/preview/icons/icon-192.png",
   "static/preview/icons/icon-512.png",
@@ -33,6 +34,10 @@ function isApi(url) {
   return url.pathname.indexOf("/api/") !== -1 || url.pathname.indexOf("/art/") !== -1;
 }
 
+function isLogin(url) {
+  return url.pathname === "/login" || url.pathname.slice(-6) === "/login";
+}
+
 function isShell(url) {
   return SHELL.some(function (path) {
     return url.pathname.indexOf("/" + path) !== -1 || url.pathname.slice(-path.length) === path;
@@ -46,14 +51,15 @@ self.addEventListener("fetch", function (event) {
   if (url.origin !== self.location.origin) return;
   if (isApi(url)) return;
 
-  var page = request.mode === "navigate" || (request.headers.get("accept") || "").indexOf("text/html") !== -1;
+  var page = request.mode === "navigate" || isLogin(url) || (request.headers.get("accept") || "").indexOf("text/html") !== -1;
   if (page) {
     event.respondWith(fetch(request));
     return;
   }
   if (!isShell(url)) return;
   event.respondWith(fetch(request).then(function (response) {
-    if (response && response.ok) {
+    var contentType = (response && response.headers && response.headers.get("content-type")) || "";
+    if (response && response.ok && !response.redirected && contentType.indexOf("text/html") === -1) {
       var copy = response.clone();
       caches.open(CACHE).then(function (cache) { cache.put(request, copy); });
     }

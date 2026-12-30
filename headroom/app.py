@@ -11,10 +11,9 @@ from typing import Optional
 import os
 import secrets
 
-from flask import Flask, Response, jsonify, request, send_from_directory
-from werkzeug.security import check_password_hash
+from flask import Flask, Response, g, jsonify, request, send_from_directory
 
-from . import __version__, library
+from . import __version__, auth as auth_mod, library
 from .config import Config
 from .monitor import Monitor
 from .redact import install as install_redaction
@@ -60,7 +59,12 @@ def level_for(percent: Optional[float], cfg: Config) -> str:
 def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
     app = Flask(__name__)
     app.config["JSON_SORT_KEYS"] = False
+    app.config["SESSION_COOKIE_HTTPONLY"] = True
+    app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+    app.config["SESSION_COOKIE_PATH"] = cfg.base_url or "/"
     app.secret_key = _secret_key(cfg)
+    rate_limiter = auth_mod.LoginRateLimiter()
+    app.config["HEADROOM_RATE_LIMITER"] = rate_limiter
     from .push import ensure_vapid
     vapid = ensure_vapid(cfg.data_dir)
     install_redaction(list(cfg.secrets()) + [vapid["private_pem"]])
@@ -69,25 +73,20 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
 
     @app.before_request
     def require_auth():
-        if not cfg.auth_enabled or request.endpoint in ("healthz", "hook_sonarr", "hook_radarr", "hook_tautulli"):
+        if not cfg.auth_enabled or auth_mod.is_public_request(request):
             return None
-        # iOS and Android fetch the home-screen icon and manifest without credentials,
-        # so a 401 here makes the installed app fall back to a letter icon.
-        if request.endpoint == "manifest" or (
-                request.endpoint == "static"
-                and str((request.view_args or {}).get("filename", "")).startswith("preview/icons/")):
+        if auth_mod.authenticate_request(request, cfg, store) is not None:
             return None
-        auth = request.authorization
-        if (auth and auth.username is not None and auth.password is not None
-                and hmac.compare_digest(auth.username, cfg.username)
-                and check_password_hash(cfg.password_hash, auth.password)):
-            return None
-        return Response("Authentication required", 401,
-                        {"WWW-Authenticate": 'Basic realm="Headroom"'})
+        return auth_mod.unauthenticated_response(request, cfg)
 
     @app.after_request
     def no_cache(resp):
-        if request.path.startswith("/api/"):
+        refresh_token = getattr(g, "refresh_device_cookie", None)
+        if refresh_token:
+            auth_mod.set_device_cookie(resp, refresh_token, request, cfg)
+        elif getattr(g, "clear_device_cookie", False) and not request.path.startswith("/api/auth/login") and not request.path.startswith("/api/auth/passkey/login"):
+            auth_mod.clear_device_cookie(resp, request, cfg)
+        if request.path.startswith("/api/") or request.path == "/login":
             resp.headers["Cache-Control"] = "no-store"
         elif request.path.startswith("/static/"):
             resp.headers["Cache-Control"] = "public, max-age=86400"
@@ -260,6 +259,7 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
     def hook_tautulli():
         return _hook("tautulli")
 
+    auth_mod.register_auth_routes(app, cfg, store, rate_limiter)
     from .preview import bp as preview_bp, register_redirects
     app.register_blueprint(preview_bp)
     register_redirects(app)

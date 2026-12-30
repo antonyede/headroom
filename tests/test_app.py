@@ -256,4 +256,7 @@ def test_home_screen_icon_and_manifest_are_public(env):
     assert client.get("/static/preview/icons/apple-touch-icon.png").status_code == 200
     assert client.get("/manifest.webmanifest").status_code == 200
     assert client.get("/static/preview/preview.js").status_code == 401
-    assert client.get("/").status_code == 401
+    root = client.get("/")
+    assert root.status_code == 302
+    assert root.headers["Location"].endswith("/login")
+    assert "WWW-Authenticate" not in root.headers

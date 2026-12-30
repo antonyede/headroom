@@ -122,7 +122,9 @@ def test_preview_auth_applies(env):
     cfg, store, mon, _conf = env
     cfg.username, cfg.password_hash = "me", generate_password_hash("pw")
     client = create_app(cfg, store, mon).test_client()
-    assert client.get("/").status_code == 401
+    root = client.get("/")
+    assert root.status_code == 302
+    assert root.headers["Location"].endswith("/login")
     assert client.get("/api/library/history").status_code == 401
     assert client.get("/api/plan?target_gb=300").status_code == 401
     assert client.get("/art/movie-101").status_code == 401

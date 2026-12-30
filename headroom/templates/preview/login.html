@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Headroom">
+  <title>Sign in · Headroom</title>
+  <link rel="manifest" href="{{ url_for('manifest') }}" crossorigin="use-credentials">
+  <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='preview/icons/apple-touch-icon.png') }}">
+  <link rel="icon" href="{{ url_for('static', filename='preview/icons/icon-192.png') }}" type="image/png">
+  <link rel="stylesheet" href="{{ url_for('static', filename='preview/preview.css') }}?v={{ version }}">
+  <script>
+    try {
+      var savedTheme = localStorage.getItem("headroom.theme");
+      if (savedTheme === "light" || savedTheme === "dark") document.documentElement.setAttribute("data-theme", savedTheme);
+      else document.documentElement.removeAttribute("data-theme");
+    } catch (err) {}
+  </script>
+</head>
+<body class="login-body"
+      data-login-url="{{ url_for('api_auth_login') }}"
+      data-passkey-options-url="{{ url_for('api_auth_passkey_login_options') }}"
+      data-passkey-verify-url="{{ url_for('api_auth_passkey_login_verify') }}"
+      data-register-options-url="{{ url_for('api_auth_passkey_register_options') }}"
+      data-register-verify-url="{{ url_for('api_auth_passkey_register_verify') }}"
+      data-next="{{ next_url }}"
+      data-has-passkeys="{{ '1' if has_passkeys else '0' }}"
+      data-default-passkey-name="{{ default_passkey_name }}">
+  <main class="login-shell">
+    <section class="card login-card" data-login-step="signin">
+      <div class="login-head">
+        <img class="login-icon" src="{{ url_for('static', filename='preview/icons/icon-192.png') }}" alt="Headroom" width="60" height="60">
+        <h1>Sign in to Headroom</h1>
+        <p class="login-sub">Stay signed in on this device.</p>
+      </div>
+
+      <p class="login-error" data-login-error role="alert" hidden></p>
+
+      <div class="login-passkey-wrap" data-passkey-wrap>
+        <button type="button" class="btn btn-primary login-btn" data-passkey-btn>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <circle cx="8.5" cy="12" r="4.2"/>
+            <path d="M12.7 12H21M18 12v3M21 12v2.4"/>
+          </svg>
+          <span>Sign in with passkey</span>
+        </button>
+        <div class="login-divider" aria-hidden="true"><span>or use your password</span></div>
+      </div>
+
+      <form class="login-form" data-login-form autocomplete="on" novalidate>
+        <label class="field">
+          <span class="field-label">Username</span>
+          <input type="text" name="username" autocomplete="username webauthn" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+        </label>
+        <label class="field">
+          <span class="field-label">Password</span>
+          <input type="password" name="password" autocomplete="current-password" required>
+        </label>
+        <button type="submit" class="btn login-btn" data-password-btn>Sign in</button>
+      </form>
+    </section>
+
+    <section class="card login-card" data-login-step="offer" hidden>
+      <div class="login-head">
+        <img class="login-icon" src="{{ url_for('static', filename='preview/icons/icon-192.png') }}" alt="Headroom" width="60" height="60">
+        <h1>Add a passkey for this device</h1>
+        <p class="login-sub">Sign in next time with Face ID, Touch ID, or your device passcode instead of typing your password.</p>
+      </div>
+
+      <p class="login-error" data-offer-error role="alert" hidden></p>
+
+      <label class="field">
+        <span class="field-label">Passkey name</span>
+        <input type="text" data-offer-name value="{{ default_passkey_name }}" maxlength="60" autocomplete="off">
+      </label>
+
+      <div class="login-offer-actions">
+        <button type="button" class="btn btn-primary login-btn" data-offer-add>Add passkey</button>
+        <button type="button" class="btn btn-quiet login-btn" data-offer-skip>Not now</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="{{ url_for('static', filename='preview/auth.js') }}?v={{ version }}" defer></script>
+</body>
+</html>

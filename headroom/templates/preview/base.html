@@ -94,7 +94,7 @@
         </li>
       </ul>
       <div class="nav-foot">
-        <div class="nav-controls">{{ nav_controls(sync, fixture_mode, active) }}</div>
+        <div class="nav-controls">{{ nav_controls(sync, fixture_mode, active, auth_enabled) }}</div>
         {% if fixture_mode %}{{ preview_menu(active, state) }}{% endif %}
       </div>
     </nav>

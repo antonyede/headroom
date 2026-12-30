@@ -550,7 +550,9 @@ def test_healthz_stays_open(live_env):
     cfg, store, mon, _fake, _conf = live_env
     client = create_app(cfg, store, mon).test_client()
     assert client.get("/healthz").status_code == 200
-    assert client.get("/headroom/").status_code == 401
+    root = client.get("/headroom/")
+    assert root.status_code == 302
+    assert root.headers["Location"].endswith("/headroom/login")
 
 
 class LargeLibrary(FakeServices):
