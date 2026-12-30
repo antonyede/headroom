@@ -206,6 +206,16 @@ class Store:
                     if name not in cols:
                         db.execute("ALTER TABLE %s ADD COLUMN %s INTEGER NOT NULL DEFAULT 0" % (table, name))
             self._migrate_library_blobs(db)
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS push_subscriptions ("
+                "id INTEGER PRIMARY KEY, "
+                "endpoint TEXT NOT NULL UNIQUE, "
+                "p256dh TEXT NOT NULL, "
+                "auth TEXT NOT NULL, "
+                "label TEXT, "
+                "created_at INTEGER NOT NULL, "
+                "updated_at INTEGER NOT NULL)"
+            )
 
     @contextmanager
     def _connect(self):
@@ -822,6 +832,43 @@ class Store:
                 "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)",
                 (str(key), json.dumps(value)),
             )
+
+    def list_push_subscriptions(self) -> List[Dict]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT id, endpoint, p256dh, auth, label, created_at, updated_at "
+                "FROM push_subscriptions ORDER BY id"
+            ).fetchall()
+        return [
+            {"id": int(row[0]), "endpoint": row[1], "p256dh": row[2], "auth": row[3],
+             "label": row[4] or "", "created_at": int(row[5]), "updated_at": int(row[6])}
+            for row in rows
+        ]
+
+    def save_push_subscription(self, endpoint: str, p256dh: str, auth: str, label: str = "") -> None:
+        now = int(time.time())
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT INTO push_subscriptions (endpoint, p256dh, auth, label, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, "
+                "label = excluded.label, updated_at = excluded.updated_at",
+                (endpoint, p256dh, auth, label, now, now),
+            )
+
+    def delete_push_subscription(self, endpoint: str) -> None:
+        with self._lock, self._connect() as db:
+            db.execute("DELETE FROM push_subscriptions WHERE endpoint = ?", (endpoint,))
+
+    def delete_push_subscription_id(self, sub_id: int) -> Optional[str]:
+        with self._lock, self._connect() as db:
+            row = db.execute(
+                "SELECT endpoint FROM push_subscriptions WHERE id = ?", (int(sub_id),)
+            ).fetchone()
+            if not row:
+                return None
+            db.execute("DELETE FROM push_subscriptions WHERE id = ?", (int(sub_id),))
+            return row[0]
 
 
 def _history_id(row: Dict) -> str:

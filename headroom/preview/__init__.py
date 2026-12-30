@@ -10,7 +10,7 @@ from flask import (Blueprint, abort, current_app, jsonify, redirect, render_temp
                    request, session, url_for)
 from markupsafe import Markup, escape
 
-from .. import __version__, library, removal, replace, snapshots
+from .. import __version__, alerts, library, push, removal, replace, snapshots
 from ..servarr import ServiceError
 from . import model
 
@@ -313,19 +313,122 @@ def settings():
     context = _context("settings")
     users = library.settings_users(_cfg(), _store())
     chosen = set(_key_users())
+    store = _store()
     if request.method == "POST":
         if not _check_csrf():
             abort(400)
-        picked = [name for name in request.form.getlist("key_user") if name in users]
-        store = _store()
-        if store is not None:
-            store.save_setting("key_users", picked)
-        chosen = set(picked)
-        context["saved"] = True
+        if request.form.get("notify_prefs"):
+            if store is not None:
+                alerts.save_prefs(_cfg(), store, {
+                    "getting_full": request.form.get("getting_full") == "on",
+                    "nearly_full": request.form.get("nearly_full") == "on",
+                    "sync": request.form.get("sync") == "on",
+                    "stuck": request.form.get("stuck") == "on",
+                    "getting_full_percent": request.form.get("getting_full_percent"),
+                    "nearly_full_percent": request.form.get("nearly_full_percent"),
+                })
+            context["notify_saved"] = True
+        else:
+            picked = [name for name in request.form.getlist("key_user") if name in users]
+            if store is not None:
+                store.save_setting("key_users", picked)
+            chosen = set(picked)
+            context["saved"] = True
     context["users"] = users
     context["key_users"] = chosen
     context["active"] = "settings"
+    context["notify"] = alerts.prefs_for(_cfg(), store) if store is not None else alerts.prefs_for(_cfg(), _EmptyStore())
+    context["notify_devices"] = push.public_devices(store) if store is not None else []
     return render_template("preview/settings.html", **context)
+
+
+class _EmptyStore:
+    def setting(self, key, default=None):
+        return default
+
+
+@bp.route("/api/push")
+def api_push():
+    store = _store()
+    cfg = _cfg()
+    endpoint = (request.args.get("endpoint") or "").strip()
+    return jsonify({
+        "public_key": push.public_key(cfg.data_dir),
+        "prefs": alerts.prefs_for(cfg, store) if store is not None else {},
+        "devices": push.public_devices(store, endpoint) if store is not None else [],
+    })
+
+
+@bp.route("/api/push/subscribe", methods=["POST"])
+def api_push_subscribe():
+    if not _check_csrf():
+        abort(400)
+    store = _store()
+    if store is None:
+        abort(400)
+    body = request.get_json(silent=True) or {}
+    endpoint = str(body.get("endpoint") or "").strip()
+    keys = body.get("keys") or {}
+    p256dh = str(keys.get("p256dh") or "").strip()
+    auth = str(keys.get("auth") or "").strip()
+    if not endpoint.startswith("https://") or not p256dh or not auth:
+        return jsonify({"ok": False, "error": "That notification subscription is incomplete."}), 400
+    label = str(body.get("label") or "").strip() or push.device_label(request.headers.get("User-Agent") or "")
+    store.save_push_subscription(endpoint, p256dh, auth, label[:40])
+    return jsonify({"ok": True, "devices": push.public_devices(store, endpoint)})
+
+
+@bp.route("/api/push/unsubscribe", methods=["POST"])
+def api_push_unsubscribe():
+    if not _check_csrf():
+        abort(400)
+    store = _store()
+    if store is None:
+        abort(400)
+    body = request.get_json(silent=True) or {}
+    endpoint = str(body.get("endpoint") or "").strip()
+    if body.get("id") is not None:
+        store.delete_push_subscription_id(int(body.get("id")))
+    elif endpoint:
+        store.delete_push_subscription(endpoint)
+    else:
+        return jsonify({"ok": False, "error": "Choose a device to remove."}), 400
+    return jsonify({"ok": True, "devices": push.public_devices(store, endpoint)})
+
+
+@bp.route("/api/push/test", methods=["POST"])
+def api_push_test():
+    if not _check_csrf():
+        abort(400)
+    store = _store()
+    cfg = _cfg()
+    if store is None:
+        abort(400)
+    if not store.list_push_subscriptions():
+        return jsonify({"ok": False, "error": "Turn on notifications for this device first."}), 400
+    root = (cfg.base_url or "").rstrip("/")
+    payload = {
+        "title": "Headroom notifications are on",
+        "body": "This device will get free-space, sync, and stuck-download alerts.",
+        "url": (root + "/") if root else "/",
+        "icon": (root + "/static/preview/icons/icon-192.png") if root else "/static/preview/icons/icon-192.png",
+        "kind": "test",
+    }
+    sent = push.deliver(cfg, store, payload)
+    if not sent:
+        return jsonify({"ok": False, "error": "The test notification could not be sent."}), 502
+    return jsonify({"ok": True, "sent": sent})
+
+
+@bp.route("/api/push/prefs", methods=["POST"])
+def api_push_prefs():
+    if not _check_csrf():
+        abort(400)
+    store = _store()
+    if store is None:
+        abort(400)
+    prefs = alerts.save_prefs(_cfg(), store, request.get_json(silent=True) or {})
+    return jsonify({"ok": True, "prefs": prefs})
 
 
 @bp.route("/oversized")

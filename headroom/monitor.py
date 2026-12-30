@@ -66,6 +66,11 @@ class Monitor:
                 log.info("Quota storage recovered")
             self.storage_error = None
             self._maybe_snapshot()
+            try:
+                from . import alerts
+                alerts.evaluate_space(self.cfg, self.store, reading)
+            except Exception:
+                log.exception("Free-space alert check failed")
 
     def _maybe_snapshot(self) -> None:
         """Snapshots are written by the hourly library job."""
@@ -180,6 +185,7 @@ class Monitor:
         # First hourly job shortly after start so the snapshot has a row.
         if self._stop.wait(2):
             return
+        last_incomplete = 0.0
         while not self._stop.is_set():
             try:
                 if library.daily_due(self.cfg, self.store):
@@ -188,6 +194,14 @@ class Monitor:
                     library.hourly(self.cfg, self.store)
             except Exception as exc:
                 log.warning("Library job failed: %s", exc)
+            try:
+                from . import alerts
+                if time.time() - last_incomplete >= 3600:
+                    alerts.refresh_incomplete(self.cfg, self.store)
+                    last_incomplete = time.time()
+                alerts.evaluate_library(self.cfg, self.store)
+            except Exception:
+                log.exception("Library alert check failed")
             self._stop.wait(15)
 
     def rescan(self) -> bool:

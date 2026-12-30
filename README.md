@@ -24,8 +24,11 @@ changed over time, and which directories use the most space.
   matching Transmission torrent. Deletion needs a password in the config.
 - Reports leftover downloads, cache folders, large files and likely duplicates
   on the Files page. That page only reports.
-- Runs without root or Docker. It needs only Flask and Waitress, and keeps all
+- Runs without root or Docker. It needs Flask, Waitress, and pywebpush, and keeps all
   its files in your home directory.
+- Can send Web Push alerts when free space crosses Getting full or Nearly full,
+  when a library refresh has failed for about 6 hours, and when a large download
+  has not grown for 3 days. Turn them on in Settings.
 - Runs as a user-level systemd service. It can sit behind Ultra.cc's Nginx at a
   base URL you choose, and can require a password.
 

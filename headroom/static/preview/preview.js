@@ -2399,4 +2399,138 @@
     initFolders();
     initRescan();
   }
+  if (page === "settings") initNotifications();
+
+  function initNotifications() {
+    var root = $("[data-notify]");
+    if (!root) return;
+    var hint = $("[data-notify-hint]", root);
+    var state = $("[data-notify-state]", root);
+    var enable = $("[data-notify-enable]", root);
+    var test = $("[data-notify-test]", root);
+    var list = $("[data-notify-devices]", root);
+    var standalone = window.navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches;
+    var ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    if (ios && !standalone && hint) hint.hidden = false;
+
+    function csrf() { return document.body.getAttribute("data-csrf") || ""; }
+    function post(url, body) {
+      body = body || {};
+      body.csrf = csrf();
+      return fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf(), "X-Headroom": "1" },
+        credentials: "same-origin",
+        body: JSON.stringify(body)
+      }).then(function (resp) { return resp.json().then(function (data) { data._ok = resp.ok; return data; }); });
+    }
+    function label() {
+      var ua = navigator.userAgent || "";
+      if (ua.indexOf("iPhone") !== -1) return "iPhone";
+      if (ua.indexOf("iPad") !== -1) return "iPad";
+      if (ua.indexOf("Android") !== -1) return "Android";
+      return "This device";
+    }
+    function renderDevices(devices, currentId) {
+      if (!list) return;
+      list.innerHTML = "";
+      (devices || []).forEach(function (device) {
+        var item = el("li", "row");
+        var text = el("span", "row-text");
+        text.appendChild(el("span", "row-title", device.label || "This device"));
+        text.appendChild(el("span", "row-sub", device.current || device.id === currentId ? "On · this device" : "On"));
+        var remove = el("button", "btn btn-quiet", "Remove");
+        remove.type = "button";
+        remove.setAttribute("data-notify-remove", String(device.id));
+        item.appendChild(text);
+        item.appendChild(remove);
+        list.appendChild(item);
+      });
+    }
+    function setEnabled(on) {
+      if (state) state.textContent = on ? "Notifications are on for this device." : "Notifications are off on this device.";
+      if (enable) enable.hidden = !!on;
+      if (test) test.hidden = !on;
+    }
+    function subscription() {
+      if (!("serviceWorker" in navigator) || !("PushManager" in window)) return Promise.resolve(null);
+      return navigator.serviceWorker.ready.then(function (reg) { return reg.pushManager.getSubscription(); });
+    }
+    function refresh() {
+      subscription().then(function (sub) {
+        var endpoint = sub ? sub.endpoint : "";
+        return fetch(root.getAttribute("data-push") + (endpoint ? "?endpoint=" + encodeURIComponent(endpoint) : ""), { credentials: "same-origin" })
+          .then(function (resp) { return resp.json(); })
+          .then(function (data) {
+            var current = (data.devices || []).filter(function (device) { return device.current; })[0];
+            setEnabled(!!(sub && current));
+            renderDevices(data.devices || []);
+          });
+      }).catch(function () {});
+    }
+    function urlBase64(value) {
+      var padded = (value + "===".slice((value.length + 3) % 4)).replace(/-/g, "+").replace(/_/g, "/");
+      var raw = atob(padded);
+      var out = new Uint8Array(raw.length);
+      for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+      return out;
+    }
+    if (enable) enable.addEventListener("click", function () {
+      if (ios && !standalone) {
+        if (hint) hint.hidden = false;
+        if (state) state.textContent = "Add Headroom to the Home Screen first.";
+        return;
+      }
+      if (!("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+        if (state) state.textContent = "This browser cannot receive notifications.";
+        return;
+      }
+      Notification.requestPermission().then(function (permission) {
+        if (permission !== "granted") {
+          if (state) state.textContent = "Notifications are blocked for this device.";
+          return;
+        }
+        return fetch(root.getAttribute("data-push"), { credentials: "same-origin" }).then(function (resp) { return resp.json(); }).then(function (info) {
+          return navigator.serviceWorker.ready.then(function (reg) {
+            return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64(info.public_key) });
+          });
+        }).then(function (sub) {
+          var json = sub.toJSON();
+          return post(root.getAttribute("data-subscribe"), { endpoint: json.endpoint, keys: json.keys, label: label() });
+        }).then(function (data) {
+          if (!data._ok) throw new Error(data.error || "Could not save this device.");
+          setEnabled(true);
+          renderDevices(data.devices || []);
+        });
+      }).catch(function () {
+        if (state) state.textContent = "Could not turn on notifications.";
+      });
+    });
+    if (test) test.addEventListener("click", function () {
+      post(root.getAttribute("data-test"), {}).then(function (data) {
+        if (state) state.textContent = data._ok ? "Test notification sent." : (data.error || "The test notification could not be sent.");
+      }).catch(function () {
+        if (state) state.textContent = "The test notification could not be sent.";
+      });
+    });
+    if (list) list.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-notify-remove]");
+      if (!button) return;
+      var id = button.getAttribute("data-notify-remove");
+      subscription().then(function (sub) {
+        return post(root.getAttribute("data-unsubscribe"), { id: Number(id), endpoint: sub ? sub.endpoint : "" });
+      }).then(function () {
+        return subscription();
+      }).then(function (sub) {
+        if (!sub) return null;
+        return fetch(root.getAttribute("data-push") + "?endpoint=" + encodeURIComponent(sub.endpoint), { credentials: "same-origin" })
+          .then(function (resp) { return resp.json(); })
+          .then(function (data) {
+            var still = (data.devices || []).some(function (device) { return device.current; });
+            if (!still) return sub.unsubscribe();
+          });
+      }).then(refresh).catch(function () {});
+    });
+    refresh();
+  }
 })();

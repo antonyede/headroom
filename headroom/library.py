@@ -738,7 +738,7 @@ def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], L
     movies_media, shows_media, plex_source, plex_items, plex_sections = _enrich_from_plex(cfg, movies_media, shows_media)
     _fresh, history_done = _pull_history(cfg, store, tautulli, incremental_only=bool((store.library_state() or {}).get("history_complete")))
     store.save_library_state(plex_source=plex_source)
-    torrents, torrent_rows = _torrent_flags(cfg, movies, series)
+    torrents, torrent_rows = _torrent_flags(cfg, movies, series, store)
     remember_plex_server_id(cfg, tautulli)
     return _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
                      users, libraries, history_done, torrents, torrent_rows, plex_items,
@@ -841,7 +841,7 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
             }
 
     if torrents is None or torrent_rows is None:
-        torrents, torrent_rows = _torrent_flags(cfg, movies, series)
+        torrents, torrent_rows = _torrent_flags(cfg, movies, series, store)
     quota = _quota(store, movies, series)
     payloads = {
         "radarr_movies.json": movies,
@@ -1939,14 +1939,21 @@ def _torrent_client(cfg: Config) -> Optional[transmission.Client]:
     return transmission.Client(url, cfg.tr_username, cfg.tr_password)
 
 
-def _torrent_flags(cfg: Config, movies: List[Dict], series: List[Dict]) -> Tuple[List[str], List[Dict]]:
+def _torrent_flags(cfg: Config, movies: List[Dict], series: List[Dict],
+                   store=None) -> Tuple[List[str], List[Dict]]:
     client = _torrent_client(cfg)
     if client is None:
         return [], []
     try:
         rows = transmission.list_torrents(client)
-    except transmission.TransmissionError:
+    except transmission.TransmissionError as exc:
+        if store is not None:
+            from . import alerts
+            alerts.note_transmission(store, str(exc))
         return [], []
+    if store is not None:
+        from . import alerts
+        alerts.note_transmission(store, None)
     flags = []
     for movie in movies:
         if _paths_hit(_movie_paths(movie), rows):

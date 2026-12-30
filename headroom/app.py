@@ -61,7 +61,9 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
     app = Flask(__name__)
     app.config["JSON_SORT_KEYS"] = False
     app.secret_key = _secret_key(cfg)
-    install_redaction(cfg.secrets())
+    from .push import ensure_vapid
+    vapid = ensure_vapid(cfg.data_dir)
+    install_redaction(list(cfg.secrets()) + [vapid["private_pem"]])
     library.prime_saved_view(cfg, store)
     library.start_warm(cfg, store)
 
