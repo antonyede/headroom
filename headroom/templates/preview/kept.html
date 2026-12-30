@@ -33,7 +33,9 @@
       </span>
       <span class="row-value">{{ item.bytes|size }}</span>
     </label>
-    <button type="button" class="btn btn-small" data-unkeep data-id="{{ item.id }}">Unkeep</button>
+    <button type="button" class="keep tip-btn" data-unkeep data-id="{{ item.id }}" data-tip="Kept: click to unkeep" aria-pressed="true" aria-label="Kept: click to unkeep {{ item.title }}">
+      <span class="keep-on">{{ icon('shield-on') }}</span>
+    </button>
   </li>
   {% endfor %}
 </ul>

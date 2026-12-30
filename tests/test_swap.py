@@ -298,6 +298,9 @@ def test_kept_page_migrates_old_keeps_and_records_the_username(tmp_path):
     page = client.get("/headroom/reclaim/kept").data.decode("utf-8")
     assert "Kept earlier" in page
     assert "antony" not in page.split("Kept earlier", 1)[1][:80]
+    assert 'data-tip="Kept: click to unkeep"' in page
+    assert 'class="keep tip-btn"' in page
+    assert ">Unkeep</button>" not in page.split("data-kept-dock", 1)[0]
     html = client.get("/headroom/reclaim").data.decode("utf-8")
     token = html.split('data-csrf="', 1)[1].split('"', 1)[0]
     kept = client.post("/headroom/api/keep", json={"id": "movie-101", "kept": True},

@@ -240,7 +240,7 @@
 
     function trigger(node) { return node && node.closest ? node.closest("[data-tip]") : null; }
     function hasOwnAction(node) {
-      if (node.matches("a, button[data-keep], button[data-refresh]")) return true;
+      if (node.matches("a, button[data-keep], button[data-unkeep], button[data-refresh]")) return true;
       return node.matches("button:not(.tip-btn)");
     }
 
@@ -2702,12 +2702,16 @@
       postJson(list.getAttribute("data-unkeep-url"), { ids: ids }).then(function () {
         ids.forEach(function (id) {
           var row = list.querySelector('[data-id="' + id + '"]');
-          if (row) row.remove();
+          if (!row) return;
+          row.classList.add("is-leaving");
+          setTimeout(function () { row.remove(); }, 180);
         });
         paint();
         var status = $("[data-kept-status]");
         if (status) status.textContent = ids.length === 1 ? "Unkept." : ids.length + " titles unkept.";
-        if (!list.querySelector("[data-id]")) location.reload();
+        setTimeout(function () {
+          if (!list.querySelector("[data-id]")) location.reload();
+        }, 200);
       }).catch(function (err) {
         var status = $("[data-kept-status]");
         if (status) status.textContent = err.message || "Couldn’t unkeep.";

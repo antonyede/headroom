@@ -40,7 +40,7 @@ def test_keep_click_is_not_swallowed_by_the_tooltip():
     source = (Path(__file__).resolve().parents[1] / "headroom" / "static" / "preview" / "preview.js").read_text(encoding="utf-8")
     assert 'button[data-keep]' in source
     assert "function hasOwnAction" in source
-    assert 'node.matches("a, button[data-keep], button[data-refresh]")' in source
+    assert 'node.matches("a, button[data-keep], button[data-unkeep], button[data-refresh]")' in source
 
 
 def test_keep_persists_and_marks_the_row(tmp_path):
@@ -58,6 +58,8 @@ def test_keep_persists_and_marks_the_row(tmp_path):
     page = client.get("/headroom/reclaim").data.decode("utf-8")
     assert 'data-id="movie-103"' in page
     assert 'aria-pressed="true"' in page
+    assert "shield-on" in page
+    assert 'fill="currentColor"' in page
 
 
 def test_season_and_movie_of_similar_size_score_alike():
