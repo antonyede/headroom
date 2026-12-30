@@ -4,8 +4,8 @@
 
 {% block content %}
 <header class="page-head">
-  <h1>{% if reclaim_sub == 'seasons' %}Seasons{% elif reclaim_sub == 'never' %}Never watched{% else %}Reclaim{% endif %}</h1>
-  <p class="lede">{% if reclaim_sub == 'seasons' %}Past seasons, biggest and stalest first.{% elif reclaim_sub == 'never' %}Titles nobody has watched.{% else %}Biggest and stalest first.{% endif %} {{ info('Deletability = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.\nA show ranks on its stalest past season. Airing and latest seasons stay.', 'How the list is ranked') }}</p>
+  <h1>{% if reclaim_sub == 'never' %}Never watched{% else %}Reclaim{% endif %}</h1>
+  <p class="lede">{% if reclaim_sub == 'never' %}Titles nobody has watched.{% else %}Biggest and stalest first.{% endif %} {{ info('Deletability = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.\nA show ranks on its stalest past season. Airing and latest seasons stay.', 'How the list is ranked') }}</p>
 </header>
 {% include "preview/_reclaim_tabs.html" %}
 
@@ -28,16 +28,12 @@
   </section>
 
   <form class="toolbar" data-filters aria-label="Filter">
-    {% if start_type == 'season' %}
-    <input type="hidden" name="type" value="season">
-    {% else %}
     <fieldset class="segmented">
       <legend class="sr-only">Type</legend>
       <label><input type="radio" name="type" value="all" checked><span>All</span></label>
       <label><input type="radio" name="type" value="movie"><span>Movies</span></label>
       <label><input type="radio" name="type" value="show"><span>TV Shows</span></label>
     </fieldset>
-    {% endif %}
     <input type="checkbox" name="never" hidden{% if start_never %} checked{% endif %}>
     <label class="search-field">{{ icon('search') }}<span class="sr-only">Search titles</span><input type="search" name="q" placeholder="Search titles" autocomplete="off"></label>
     <div class="sort-field">

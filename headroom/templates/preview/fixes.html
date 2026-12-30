@@ -1,5 +1,5 @@
 {% extends "preview/base.html" %}
-{% from "preview/_macros.html" import icon, poster, state_panel %}
+{% from "preview/_macros.html" import icon, info, poster, state_panel, row_menu %}
 {% block title %}Library fixes{% endblock %}
 
 {% block content %}
@@ -7,45 +7,65 @@
   <h1>Library fixes</h1>
   <p class="lede">Films Plex or Radarr has lost track of. A fix never deletes a file, and it cannot be undone.</p>
 </header>
-{% include "preview/_reclaim_tabs.html" %}
 
 {% if not library_fixes.count %}
 <section class="card">
   {{ state_panel('empty', 'Nothing to fix', 'Plex and Radarr agree with the files on disk.', glyph='check') }}
 </section>
 {% else %}
+<div class="fix-tabs segmented" role="tablist" aria-label="Library fixes">
+  {% for group in library_fixes.groups %}
+  <button type="button" role="tab" data-fix-tab="{{ group.key }}"
+          aria-selected="{{ 'true' if group.key == fix_tab else 'false' }}">
+    <span>{{ group.label }} {{ group.count }}</span>
+  </button>
+  {% endfor %}
+</div>
 {% for group in library_fixes.groups %}
-{% if group.count %}
-<section class="card fix-group" data-fix-group="{{ group.key }}">
+<section class="card fix-group" data-fix-group="{{ group.key }}"{% if group.key != fix_tab %} hidden{% endif %}>
   <div class="card-head">
-    <h2 class="card-title">{{ group.label }}</h2>
+    <h2 class="card-title">{{ group.label }} {{ info(group.help, 'About ' ~ group.label) }}</h2>
     <span class="card-sub">{{ group.count }} · {{ group.bytes|size }}</span>
   </div>
+  {% if group.count %}
   <label class="check fix-all">
     <input type="checkbox" data-fix-all="{{ group.key }}">
     <span>Select all</span>
   </label>
-  <ul class="group">
+  <ol class="group items">
     {% for item in group['items'] %}
-    <li class="fix-row" data-id="{{ item.id }}" data-bytes="{{ item.bytes }}" data-selectable="{{ '1' if item.selectable else '0' }}">
-      <label class="check">
-        <input type="checkbox" data-fix-item value="{{ item.id }}"{% if not item.selectable %} data-ambiguous{% endif %}>
-        <span class="sr-only">Select {{ item.title }}</span>
-      </label>
-      <span class="art">{{ poster('movie', url_for('preview.art', entry_id=item.poster_id) if item.poster_id else '') }}</span>
-      <span class="fix-text">
-        <span class="row-title">{{ item.title }}{% if item.year %} ({{ item.year }}){% endif %}</span>
-        <span class="row-sub fix-path" title="{{ item.path }}">{{ item.path_label }}</span>
-        <span class="row-sub">{{ item.problem }}</span>
-        <span class="fix-action">{{ item.action }}</span>
-        {% if item.warning %}<span class="fix-warn">{{ item.warning }}</span>{% endif %}
-      </span>
-      <span class="row-value">{{ item.bytes|size }}</span>
+    <li class="item fix-item" data-id="{{ item.id }}" data-bytes="{{ item.bytes }}" data-path="{{ item.path }}" data-year="{{ item.year or '' }}"{% if item.added_ts %} data-added="{{ item.added_ts|day }}"{% endif %} data-selectable="{{ '1' if item.selectable else '0' }}">
+      <div class="item-row">
+        <label class="check">
+          <input type="checkbox" data-fix-item value="{{ item.id }}"{% if not item.selectable %} data-ambiguous{% endif %}>
+          <span class="sr-only">Select {{ item.title }}</span>
+        </label>
+        <button type="button" class="item-main" aria-expanded="false" aria-controls="fix-detail-{{ item.id }}">
+          <span class="row-chevron-wrap">{{ icon('chevron', 'row-chevron') }}</span>
+          <span class="art">{{ poster('movie', item.poster_url) }}</span>
+          <span class="item-text">
+            <span class="item-title">{{ item.title }}{% if item.year %} ({{ item.year }}){% endif %}</span>
+            <span class="item-meta"><span class="type-icon" title="Movie">{{ icon('movie') }}<span class="sr-only">Movie</span></span>{% if item.warning %} <button type="button" class="tip-btn fix-warn-btn" data-tip="{{ item.warning }}" aria-label="{{ item.warning }}">{{ icon('alert') }}</button>{% endif %}</span>
+            <span class="watch-line">{% if item.last_watched_ts %}Last watched {{ item.last_watched_ts|ago }}{% else %}Never watched{% endif %}</span>
+            {% if item.added_ts %}<span class="watch-line added-line">Added {{ item.added_ts|ago }}</span>{% endif %}
+          </span>
+        </button>
+        <span class="item-trail">
+          <span class="item-size"><span>{{ item.bytes|size }}</span></span>
+          <span class="item-actions">{{ row_menu(item.title, item.links) }}</span>
+        </span>
+      </div>
+      <div class="item-detail" id="fix-detail-{{ item.id }}" hidden>
+        <p class="detail-meta">{{ item.path }}</p>
+        <p>{{ item.action }}</p>
+      </div>
     </li>
     {% endfor %}
-  </ul>
+  </ol>
+  {% else %}
+  {{ state_panel('empty', 'Nothing in this group', 'No films here right now.', glyph='check') }}
+  {% endif %}
 </section>
-{% endif %}
 {% endfor %}
 {% endif %}
 
@@ -82,6 +102,15 @@
   <button type="button" class="btn btn-primary" data-fix-run>Fix</button>
 </div>
 {% endif %}
+<dialog class="sheet file-sheet" data-file-dialog aria-labelledby="file-sheet-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <h2 id="file-sheet-title">File details</h2>
+      <button type="button" class="icon-btn" data-file-close aria-label="Close">{{ icon('close') }}</button>
+    </header>
+    <div class="sheet-scroll" data-file-body></div>
+  </div>
+</dialog>
 <dialog class="sheet" data-fix-sheet aria-labelledby="fix-sheet-title">
   <div class="sheet-inner">
     <header class="sheet-head">

@@ -218,7 +218,10 @@ def test_live_fixes_do_not_use_sample_rows(tmp_path, monkeypatch):
     store = Store(cfg.db_path)
     app = create_app(cfg, store, Monitor(cfg, store))
     client = app.test_client()
-    page = client.get("/headroom/reclaim/fixes").data.decode("utf-8")
+    redirected = client.get("/headroom/reclaim/fixes")
+    assert redirected.status_code == 302
+    assert redirected.headers["Location"].endswith("/fixes")
+    page = client.get("/headroom/fixes").data.decode("utf-8")
     assert "The Odyssey" not in page
     assert "Sample data" not in page
 
@@ -240,13 +243,23 @@ def test_fixture_fixes_page_lists_all_three_groups(tmp_path):
     store = Store(cfg.db_path)
     app = create_app(cfg, store, Monitor(cfg, store))
     client = app.test_client()
-    page = client.get("/headroom/reclaim/fixes").data.decode("utf-8")
+    redirected = client.get("/headroom/reclaim/fixes")
+    assert redirected.status_code == 302
+    assert redirected.headers["Location"].endswith("/fixes")
+    page = client.get("/headroom/fixes").data.decode("utf-8")
     assert "Missing in Plex" in page
     assert "Missing in Radarr" in page
     assert "Not in Radarr" in page
     assert "The Odyssey" in page
     assert "Library fixes" in page
     assert "cannot be undone" in page
+    overview = client.get("/headroom/").data.decode("utf-8")
+    assert "Library fixes" in overview
+    assert "missing in Plex" in overview
+    more = client.get("/headroom/more").data.decode("utf-8")
+    assert ">More</h1>" in more
+    assert "Oversized" in more
+    assert 'data-theme-choice="system"' in more
     old = client.get("/headroom/look/duplicates")
     assert old.status_code == 302
     assert old.headers["Location"].endswith("/reclaim/duplicates")
@@ -268,6 +281,9 @@ def test_fixture_fixes_page_lists_all_three_groups(tmp_path):
     assert 'name="never" hidden' in ranked
     assert 'name="never" hidden checked' not in ranked
     assert ranked.index("<h1>Reclaim</h1>") < ranked.index('class="reclaim-tabs"')
-    seasons = client.get("/headroom/reclaim/seasons").data.decode("utf-8")
-    assert 'name="type" value="season"' in seasons
-    assert ">Seasons</h1>" in seasons
+    seasons = client.get("/headroom/reclaim/seasons")
+    assert seasons.status_code == 302
+    assert "type=show" in seasons.headers["Location"]
+    ranked_tv = client.get("/headroom/reclaim?type=show").data.decode("utf-8")
+    assert ">Reclaim</h1>" in ranked_tv
+    assert ">Seasons</h1>" not in ranked_tv

@@ -394,16 +394,19 @@
       }
       var row = ev.target.closest(".item-main[aria-controls]");
       if (row) {
+        if (ev.target.closest(".tip-btn")) return;
         var open = row.getAttribute("aria-expanded") === "true";
         row.setAttribute("aria-expanded", String(!open));
         var detail = document.getElementById(row.getAttribute("aria-controls"));
         detail.hidden = open;
-        if (!open) {
+        if (!open && detail.getAttribute("data-detail-url")) {
           detail.innerHTML = '<div class="row-spinner" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading details</span></div>';
           ensureDetail(detail).then(function () {
             loadItemHistory(detail);
             detail.scrollIntoView({ block: "nearest", behavior: "smooth" });
           });
+        } else if (!open) {
+          detail.scrollIntoView({ block: "nearest", behavior: "smooth" });
         }
         return;
       }
@@ -2496,10 +2499,8 @@
   }
   var currentTab = $(".reclaim-tabs a[aria-current='page']");
   if (currentTab && currentTab.scrollIntoView) currentTab.scrollIntoView({ inline: "center", block: "nearest" });
-  if (page === "reclaim") {
-    initReclaim();
-    initFixes();
-  }
+  if (page === "reclaim") initReclaim();
+  if (page === "fixes") initFixes();
 
   function initFixes() {
     var run = $("[data-fix-run]");
@@ -2507,13 +2508,16 @@
     if (!run || !dock) return;
     var sheet = $("[data-fix-sheet]");
     var chosen = [];
+    function activeGroup() {
+      return $("[data-fix-group]:not([hidden])") || document;
+    }
     function selected() {
-      return $$("[data-fix-item]:checked").map(function (box) { return box.value; });
+      return $$("[data-fix-item]:checked", activeGroup()).map(function (box) { return box.value; });
     }
     function refresh() {
       var ids = selected();
       var bytes = 0;
-      $$("[data-fix-item]:checked").forEach(function (box) {
+      $$("[data-fix-item]:checked", activeGroup()).forEach(function (box) {
         var row = box.closest("[data-bytes]");
         bytes += row ? +row.getAttribute("data-bytes") || 0 : 0;
       });
@@ -2523,6 +2527,18 @@
         : "";
       keepClearOfDock(dock);
     }
+    $$("[data-fix-tab]").forEach(function (tab) {
+      tab.addEventListener("click", function () {
+        var key = tab.getAttribute("data-fix-tab");
+        $$("[data-fix-tab]").forEach(function (other) {
+          other.setAttribute("aria-selected", other === tab ? "true" : "false");
+        });
+        $$("[data-fix-group]").forEach(function (group) {
+          group.hidden = group.getAttribute("data-fix-group") !== key;
+        });
+        refresh();
+      });
+    });
     $$("[data-fix-item]").forEach(function (box) { box.addEventListener("change", refresh); });
     $$("[data-fix-all]").forEach(function (box) {
       box.addEventListener("change", function () {

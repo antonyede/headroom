@@ -21,6 +21,11 @@ GROUPS = (
     ("not_in_radarr", "Not in Radarr"),
 )
 GROUP_LABEL = dict(GROUPS)
+GROUP_HELP = {
+    "missing_plex": "The file is on disk, but Plex marked the film deleted or has no item for it. Fix asks Plex to scan that folder. The next sync checks that Plex sees the file.",
+    "missing_radarr": "Radarr has this movie with no file, and the file is on disk. Fix imports the file into Radarr and moves it into the movie folder. A torrent is removed and the file is kept.",
+    "not_in_radarr": "Plex has this film, and Radarr does not. Fix adds it to Radarr without searching for a download, then imports the existing file.",
+}
 
 _JOB_LOCK = threading.Lock()
 _JOB: Dict[str, Any] = {"running": False}
@@ -44,6 +49,7 @@ def catalog_rows(plex_items) -> List[Dict[str, Any]]:
             "guid": item.get("guid") or "",
             "section_id": str(item.get("library_section_id") or ""),
             "plex_deleted": bool(item.get("plex_deleted")),
+            "added_at": item.get("added_at"),
             "thumb": "/library/metadata/%s/thumb" % item.get("rating_key"),
         })
     return rows
@@ -201,6 +207,7 @@ def detect(payloads: Dict[str, Any], mappings=None) -> Dict[str, Any]:
             torrents=torrents, dest=folder,
         ))
 
+    _stamp_rows(items, payloads)
     groups = []
     for key, label in GROUPS:
         rows = [item for item in items if item["group"] == key]
@@ -208,6 +215,7 @@ def detect(payloads: Dict[str, Any], mappings=None) -> Dict[str, Any]:
         groups.append({
             "key": key,
             "label": label,
+            "help": GROUP_HELP[key],
             "count": len(rows),
             "bytes": sum(int(item.get("bytes") or 0) for item in rows),
             "items": rows,
@@ -255,13 +263,15 @@ def fixture_fixes() -> Dict[str, Any]:
             "path": path, "path_label": middle_path(path), "bytes": size,
             "problem": problem, "action": action, "warning": warning,
             "ambiguous": ambiguous, "selectable": not ambiguous,
-            "poster_id": "", "section_id": "1", "torrent": "torrent" in action.lower() or "Remove the torrent" in action,
+            "poster_id": item_id, "section_id": "1",
+            "torrent": "torrent" in action.lower() or "Remove the torrent" in action,
+            "added_ts": 1_704_067_200, "last_watched_ts": None if ambiguous or group != "missing_radarr" else 1_735_689_600,
         })
     groups = []
     for key, label in GROUPS:
         rows = [item for item in items if item["group"] == key]
         groups.append({
-            "key": key, "label": label, "count": len(rows),
+            "key": key, "label": label, "help": GROUP_HELP[key], "count": len(rows),
             "bytes": sum(item["bytes"] for item in rows), "items": rows,
         })
     return {
@@ -270,6 +280,22 @@ def fixture_fixes() -> Dict[str, Any]:
         "bytes": sum(item["bytes"] for item in items),
         "groups": groups,
     }
+
+
+def _stamp_rows(items, payloads) -> None:
+    from .preview.model import parse_ts
+    catalog = {str(item.get("rating_key") or ""): item for item in payloads.get("plex_catalog.json") or []}
+    watch = ((payloads.get("plex_watch.json") or {}).get("items") or {})
+    disk = {}
+    for row in payloads.get("plex_movies.json") or []:
+        path = match.norm_path(((row.get("files") or [""])[0]) or "")
+        if path:
+            disk[path] = row
+    for item in items:
+        source = catalog.get(str(item.get("rating_key") or "")) or disk.get(item.get("path") or "") or {}
+        item["added_ts"] = parse_ts(source.get("added_at"))
+        seen = watch.get(str(item.get("rating_key") or "")) or {}
+        item["last_watched_ts"] = parse_ts(seen.get("last_viewed_at"))
 
 
 def middle_path(path: str, keep: int = 16) -> str:
@@ -557,6 +583,8 @@ def _row(group, path, size, title, year, problem, action, torrents, warning="",
         "dest": dest,
         "torrent": bool(_torrent_ids(path, torrents)),
         "poster_id": ("plex-%s" % rating_key) if rating_key else (("movie-%s" % radarr_id) if radarr_id else ""),
+        "added_ts": None,
+        "last_watched_ts": None,
     }
 
 

@@ -198,6 +198,30 @@ def _key_users():
     return [str(name) for name in names if str(name).strip()]
 
 
+def _decorate_fixes(found):
+    links = model.link_settings(_cfg())
+    found = dict(found or {})
+    groups = []
+    for group in found.get("groups") or []:
+        rows = []
+        for item in group.get("items") or []:
+            row = dict(item)
+            poster_id = row.get("poster_id") or ""
+            row["poster_url"] = _poster_url(poster_id) if poster_id else ""
+            row["links"] = model.entry_links({
+                "kind": "movie",
+                "links_src": {"tmdb": row.get("tmdb_id"), "rating_key": row.get("rating_key")},
+            }, links)
+            rows.append(row)
+        group = dict(group)
+        group["items"] = rows
+        if not group.get("help"):
+            group["help"] = fixes.GROUP_HELP.get(group.get("key"), "")
+        groups.append(group)
+    found["groups"] = groups
+    return found
+
+
 def _library_fixes(mode, data):
     if mode != "live":
         return fixes.fixture_fixes()
@@ -298,7 +322,7 @@ def _context(active):
         "summary": data["summary"],
         "tree": data["tree"],
         "look": _decorate_look(data.get("look") or model.build_look([]), links),
-        "library_fixes": _library_fixes(mode, data),
+        "library_fixes": _decorate_fixes(_library_fixes(mode, data)),
         "reclaim_sub": "",
         "report": data["report"],
         "scan": data["scan"],
@@ -328,9 +352,7 @@ def _reclaim_page(sub="ranked"):
     context["season_entries"] = season_entries
     context["page_entries"] = [model.slim_reclaim_entry(row) for row in context["entries"]]
     context["page_entries"].extend(season_entries)
-    if sub == "seasons":
-        context["start_type"] = "season"
-    elif sub == "never" or request.args.get("view") == "never":
+    if sub == "never" or request.args.get("view") == "never":
         context["start_never"] = True
         context["reclaim_sub"] = "never"
     return render_template(PAGES["reclaim"], **context)
@@ -345,7 +367,7 @@ def reclaim():
 
 @bp.route("/reclaim/seasons")
 def reclaim_seasons():
-    return _reclaim_page("seasons")
+    return redirect(url_for("preview.reclaim", type="show"), code=302)
 
 
 @bp.route("/reclaim/never")
@@ -355,12 +377,24 @@ def reclaim_never():
 
 @bp.route("/reclaim/fixes")
 def reclaim_fixes():
-    context = _context("reclaim")
-    context["reclaim_sub"] = "fixes"
+    return redirect(url_for("preview.fixes_page"), code=302)
+
+
+@bp.route("/fixes")
+def fixes_page():
+    context = _context("fixes")
+    context["library_fixes"] = _decorate_fixes(context["library_fixes"])
     store = _store()
     context["fix_log"] = store.fix_log() if store is not None else []
     context["fix_job"] = fixes.job_status()
+    groups = context["library_fixes"].get("groups") or []
+    context["fix_tab"] = next((group["key"] for group in groups if group.get("count")), "")
     return render_template("preview/fixes.html", **context)
+
+
+@bp.route("/more")
+def more():
+    return render_template("preview/more.html", **_context("more"))
 
 
 @bp.route("/api/reclaim/entries")

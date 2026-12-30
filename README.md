@@ -137,7 +137,8 @@ tail -f ~/.local/share/headroom/headroom.log
 |---|---|
 | `/` | Overview: quota, the ranked list and usage over time |
 | `/reclaim` | The full ranked list, keep list and removal |
-| `/reclaim/fixes` | Films that Plex or Radarr has lost track of |
+| `/fixes` | Films that Plex or Radarr has lost track of. `/reclaim/fixes` redirects here. |
+| `/reclaim/seasons` | Redirects to Ranked with the TV Shows filter |
 | `/oversized` | Files that are large for their length and rarely watched |
 | `/storage` | Folder sizes and the scan report |
 | `/api/status` | Latest reading, warning level, 24h and 7d change |

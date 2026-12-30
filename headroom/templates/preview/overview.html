@@ -208,5 +208,25 @@
 {% endif %}
 </aside>
 </div>
+{% if state == 'ready' %}
+<section class="card also fixes-tile" aria-labelledby="fixes-title">
+  <div class="card-head">
+    <h2 id="fixes-title" class="card-title">Library fixes</h2>
+    <a class="more" href="{{ url_for('preview.fixes_page') }}">Library fixes</a>
+  </div>
+  {% if library_fixes.count %}
+  <a class="row" href="{{ url_for('preview.fixes_page') }}">
+    <span class="tile tile-plain">{{ icon('alert') }}</span>
+    <span class="row-text">
+      <span class="row-title">{% for group in library_fixes.groups %}{{ group.count }} {{ {'missing_plex': 'missing in Plex', 'missing_radarr': 'missing in Radarr', 'not_in_radarr': 'not in Radarr'}[group.key] }}{% if not loop.last %} · {% endif %}{% endfor %}</span>
+      <span class="row-sub">{{ library_fixes.bytes|size }}</span>
+    </span>
+    {{ icon('chevron', 'row-chevron') }}
+  </a>
+  {% else %}
+  {{ state_panel('empty', 'Everything is tracked', 'Plex and Radarr agree with the files on disk.', glyph='check') }}
+  {% endif %}
+</section>
+{% endif %}
 <script type="application/json" id="entries-data">{{ entries|tojson }}</script>
 {% endblock %}
