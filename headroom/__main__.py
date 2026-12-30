@@ -101,7 +101,7 @@ def main(argv=None) -> int:
     monitor.start()
     log.info("Headroom %s listening on http://%s:%d%s/", __version__,
              cfg.host, cfg.port, cfg.base_url)
-    serve(app, host=cfg.host, port=cfg.port, threads=4, ident="Headroom",
+    serve(app, host=cfg.host, port=cfg.port, threads=12, ident="Headroom",
           clear_untrusted_proxy_headers=True)
     return 0
 

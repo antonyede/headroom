@@ -487,13 +487,20 @@ def _attach_files(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
     )
     for raw in conn.execute(sql):
         item = items.get(str(raw["rating_key"]))
-        if not item or _plex_deleted(item.get("deleted_at")) or _plex_deleted(raw["media_deleted"]):
-            continue
-        if _plex_deleted(raw["part_deleted"]):
+        if not item:
             continue
         path = str(raw["file"] or "")
+        # Plex can mark an item deleted while the file is still on disk.
+        # Keep that file when it is still there. A missing file stays out.
+        marked_deleted = (_plex_deleted(item.get("deleted_at"))
+                          or _plex_deleted(raw["media_deleted"])
+                          or _plex_deleted(raw["part_deleted"]))
         if path and not _plex_file_present(path):
             continue
+        if marked_deleted and not path:
+            continue
+        if marked_deleted:
+            item["plex_deleted"] = True
         # The same file can be attached through more than one media row.
         # Count that path once so a season is not larger than its files.
         if path and path in item["files"]:

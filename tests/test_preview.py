@@ -205,8 +205,9 @@ def test_index_math():
     watched = [s["last_watched_ts"] for s in defaults if s["last_watched_ts"]]
     assert show["basis"] == "watched"
     assert show["basis_ts"] == max(watched)
-    assert show["index"] == model.reclaim_index(
-        show["reclaim_bytes"], show["months_idle"], show["favourite"])
+    ranked = [s for s in show["seasons"] if s.get("index") is not None]
+    assert ranked
+    assert show["index"] == max(s["index"] for s in ranked)
 
 
 def test_favourite_halves_the_index():
@@ -217,10 +218,8 @@ def test_favourite_halves_the_index():
     show = _entries()["show-309"]
     assert show["favourite"] is True
     assert show["status"] == "ranked"
-    full = model.reclaim_index(show["reclaim_bytes"], show["months_idle"], False)
-    assert show["index"] == model.reclaim_index(
-        show["reclaim_bytes"], show["months_idle"], True)
-    assert show["index"] == int(round(full / 2.0)) or abs(show["index"] * 2 - full) <= 1
+    ranked = [season for season in show["seasons"] if season.get("index") is not None]
+    assert show["index"] == max(season["index"] for season in ranked)
     assert "Favourite, so its Deletability is halved." in show["notes"]
     once = _entries()["movie-101"]
     assert once["favourite"] is False
@@ -270,9 +269,12 @@ def test_ratings_have_no_effect():
             assert key not in entry
         joined = " ".join(entry["notes"]).lower()
         assert "rated" not in joined and "rating" not in joined
-        if entry["status"] == "ranked":
+        if entry["status"] == "ranked" and entry["kind"] == "movie":
             assert entry["index"] == model.reclaim_index(
                 entry["reclaim_bytes"], entry["months_idle"], entry["favourite"])
+        elif entry["status"] == "ranked" and entry["kind"] == "show":
+            ranked = [season["index"] for season in entry["seasons"] if season.get("index") is not None]
+            assert ranked and entry["index"] == max(ranked)
     movie = _entries()["movie-103"]
     assert movie["never"] and movie["status"] == "ranked"
 
@@ -328,10 +330,10 @@ def test_default_cleanup_is_seasons_before_current():
     assert roles[1]["role"] == "past" and roles[1]["default"] is True
     assert roles[2]["role"] == "past" and roles[2]["default"] is False
     assert roles[2]["new"] is True
-    assert roles[3]["role"] == "current" and roles[3]["default"] is False
+    assert roles[3]["role"] == "latest" and roles[3]["default"] is False
     assert all(s["selectable"] is True for s in lantern["seasons"])
     assert lantern["reclaim_bytes"] == roles[1]["bytes"]
-    assert roles[3]["note"] == "Current season"
+    assert roles[3]["note"] == "Latest season"
 
     airing = entries["show-311"]
     ferry = {s["number"]: s for s in airing["seasons"]}
@@ -344,13 +346,13 @@ def test_default_cleanup_is_seasons_before_current():
     latest = max(s["number"] for s in ended["seasons"])
     assert all(s["selectable"] for s in ended["seasons"])
     assert all(s["role"] == "past" and s["default"] for s in ended["seasons"] if s["number"] < latest)
-    assert next(s for s in ended["seasons"] if s["number"] == latest)["role"] == "current"
+    assert next(s for s in ended["seasons"] if s["number"] == latest)["role"] == "latest"
     assert next(s for s in ended["seasons"] if s["number"] == latest)["default"] is False
 
     idle = entries["show-308"]
     assert idle["show_status"] == "continuing"
     assert idle["last_watched_ts"] < model.NOW - 365 * model.DAY
-    current = [s for s in idle["seasons"] if s["role"] in ("current", "future")]
+    current = [s for s in idle["seasons"] if s["role"] in ("latest", "airing")]
     assert current
     assert all(s["default"] is False and s["selectable"] is True for s in current)
     assert any(s["role"] == "past" and s["default"] for s in idle["seasons"])
@@ -530,7 +532,7 @@ def test_entries_contract_and_links(env):
         }
         assert season["id"].startswith("season-")
         assert season["selectable"] is True
-        assert season["role"] in ("past", "current", "future")
+        assert season["role"] in ("past", "latest", "airing")
     links = model.entry_links(sample, model.link_settings())
     apps = {link["app"] for link in links}
     assert {"radarr", "plex", "tautulli"} <= apps
@@ -807,8 +809,8 @@ def test_chart_endpoint_serves_two_levels(env):
     assert keys[:2] == ["movies", "tv"]
     movies = next(child for child in top["children"] if child["key"] == "movies")
     harbour = next(child for child in movies["children"] if child["name"] == "Harbor Lights")
-    assert harbour.get("more")
-    assert "children" not in harbour
+    assert harbour.get("children")
+    assert "more" not in harbour
     zoomed = client.get("/headroom/api/chart?id=collection-Harbor%20Lights").get_json()
     assert zoomed["name"] == "Harbor Lights"
     assert zoomed["children"]

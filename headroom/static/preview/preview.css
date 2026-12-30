@@ -226,7 +226,8 @@ body[data-page="overview"] .main:has([data-swap]) { max-width: 920px; }
 }
 .topbar.is-on { opacity: 1; visibility: visible; }
 .topbar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.item-trail, .item-actions { display: contents; }
+.item-trail { display: flex; align-items: center; gap: 2px; flex: none; }
+.item-actions { display: flex; align-items: center; }
 
 .preview-menu { font-size: 0.8125rem; color: var(--text-2); }
 .preview-menu summary { display: inline-flex; align-items: center; gap: var(--space-2); padding: 6px var(--space-3); border-radius: var(--capsule); cursor: pointer; list-style: none; }
@@ -511,14 +512,22 @@ button.item-size:hover { background: var(--fill); }
 .action-note { margin-top: var(--space-2); font-size: 0.8125rem; color: var(--text-2); }
 .seasons { margin-top: var(--space-2); border-radius: var(--radius-m); background: var(--surface-2); }
 .seasons li + li { border-top: 0.5px solid var(--separator); }
-.seasons li { display: flex; align-items: center; padding-right: var(--space-1); }
-.season { display: flex; flex: 1; min-width: 0; align-items: center; gap: var(--space-3); min-height: 48px; padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3); cursor: pointer; }
-.season-name { display: flex; flex: 1; min-width: 0; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-weight: 600; font-size: 0.875rem; }
-.season-size { white-space: nowrap; font-size: 0.875rem; }
+.seasons li { display: grid; grid-template-columns: minmax(0, 1fr); padding: 0 var(--space-2) var(--space-2) 0; }
+.season { display: grid; grid-template-columns: 28px minmax(7rem, 1fr) 5.5rem 5.5rem; align-items: center; gap: var(--space-2); min-height: 44px; padding: var(--space-2) var(--space-2) 0 var(--space-3); cursor: pointer; }
+.season-name { font-weight: 600; font-size: 0.875rem; white-space: nowrap; }
+.season-tag { justify-self: start; min-height: 1.2rem; }
+.season-size { white-space: nowrap; font-size: 0.875rem; text-align: right; font-variant-numeric: tabular-nums; }
 
 .watchers { border-radius: var(--radius-m); background: var(--surface-2); }
 .watchers > li + li { border-top: 0.5px solid var(--separator); }
-.watcher > summary { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto 96px 14px; align-items: center; gap: var(--space-3); min-height: 44px; padding: var(--space-2) var(--space-3); cursor: pointer; list-style: none; font-size: 0.8125rem; }
+.watcher > summary { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto 14px; align-items: center; gap: var(--space-3); min-height: 44px; padding: var(--space-2) var(--space-3); cursor: pointer; list-style: none; font-size: 0.8125rem; }
+.watcher-when { white-space: nowrap; }
+.history-note { width: 18px; height: 18px; margin-left: 4px; font-size: 0.7rem; color: var(--text-2); }
+.spinner { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--fill); border-top-color: var(--text-2); display: inline-block; animation: spin 0.7s linear infinite; }
+.row-spinner { display: flex; justify-content: center; padding: var(--space-4); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.show-status { margin-left: 6px; color: var(--text-2); font-size: 0.7rem; }
+.detail-meta { margin: 0 0 var(--space-2); color: var(--text-2); font-size: 0.8125rem; }
 .watcher > summary:focus-visible { outline-offset: -3px; border-radius: var(--radius-m); }
 .avatar { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: hsl(var(--hue) 48% 38%); color: #fff; font-size: 0.6875rem; font-weight: 700; }
 .watcher-name { font-weight: 500; }
@@ -625,6 +634,7 @@ a[data-tip], button[data-tip], .shares { -webkit-user-select: none; user-select:
 .sheet-error .icon { width: 18px; height: 18px; }
 .spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.4); border-top-color: #fff; animation: spin 700ms linear infinite; }
 .btn:not(.btn-danger):not(.btn-primary) .spinner { border-color: var(--fill-strong); border-top-color: var(--text); }
+.row-spinner .spinner { width: 18px; height: 18px; border-color: var(--fill); border-top-color: var(--text-2); }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ---------- toast ---------- */
@@ -831,9 +841,7 @@ button.dir:hover .dir-name { color: var(--accent); }
   .next .card-head { margin-bottom: 0; }
   .toggle { align-self: flex-start; }
   .watcher > summary { grid-template-columns: 26px minmax(0, 1fr) auto 14px; row-gap: 0; }
-  .watcher > summary > .avatar { grid-row: span 2; }
-  .watcher-when { grid-column: 2 / 4; grid-row: 2; text-align: left; font-size: 0.75rem; }
-  .watcher > summary .disclosure { grid-column: 4; grid-row: 1 / span 2; }
+  .watcher-when { white-space: nowrap; font-size: 0.75rem; }
   .history { padding-left: var(--space-3); }
 
   .big-item .item-main { padding-left: var(--space-3); padding-right: var(--space-3); }
@@ -1021,9 +1029,9 @@ button.dir:hover .dir-name { color: var(--accent); }
     white-space: nowrap; font-size: 0.75rem;
   }
   .big-item .row-chevron { display: none; }
-  .seasons li { display: block; padding: 8px 10px 10px; }
+  .seasons li { display: grid; padding: 8px 10px 10px; }
   .season {
-    display: grid; grid-template-columns: 28px minmax(0, 1fr) auto;
+    display: grid; grid-template-columns: 28px minmax(0, 1fr) auto auto;
     align-items: center; gap: 8px; min-height: 44px; padding: 0;
   }
   .season-name { white-space: nowrap; }
@@ -1061,9 +1069,15 @@ a.icon-btn { text-decoration: none; }
   appearance: none; -webkit-appearance: none; min-height: 38px; height: 38px;
 }
 .search-field input[type="search"] { border-radius: 999px; }
-.sort-menu { width: 100%; }
-.sort-btn { display: flex; align-items: center; min-height: 38px; padding: 0 28px 0 4px; font-weight: 600; color: var(--text); cursor: pointer; list-style: none; }
-.sort-field { position: relative; padding: 0 12px; }
+.sort-menu { width: auto; max-width: 100%; }
+.sort-btn { display: flex; align-items: center; min-height: 38px; padding: 0 22px 0 4px; font-weight: 600; color: var(--text); cursor: pointer; list-style: none; white-space: nowrap; }
+.sort-field { position: relative; padding: 0 12px; flex: 0 0 auto; width: auto; min-width: 9.5rem; }
+.search-field { flex: 1 1 12rem; min-width: 10rem; }
+@media (max-width: 560px) {
+  .toolbar .search-field, .toolbar .sort-field {
+    flex: none; width: 100%; height: 44px; min-height: 44px;
+  }
+}
 .sort-field::after { right: 14px; }
 .preset-chip {
   height: 28px; padding: 0 10px; border: 0; border-radius: 999px;

@@ -219,8 +219,11 @@ class Store:
 
     @contextmanager
     def _connect(self):
-        db = sqlite3.connect(str(self.path), timeout=15)
+        db = sqlite3.connect(str(self.path), timeout=5)
         try:
+            db.execute("PRAGMA busy_timeout=5000")
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=NORMAL")
             yield db
             db.commit()
         finally:
@@ -777,6 +780,25 @@ class Store:
         with self._connect() as db:
             row = db.execute("SELECT json FROM reclaim").fetchone()
         return json.loads(row[0]) if row else None
+
+    def scan_previous(self) -> Optional[Dict]:
+        """Directory mtimes and subtree totals from the last scan, for a cheap rescan."""
+        report = self.reclaim_report() or {}
+        subtrees = report.get("subtrees") or {}
+        if not subtrees:
+            return None
+        dirs = {}
+        for rel, row in subtrees.items():
+            if not isinstance(row, (list, tuple)) or len(row) < 4:
+                continue
+            dirs[rel] = {
+                "bytes": int(row[0] or 0),
+                "freeable": int(row[1] or 0),
+                "size": int(row[2] or 0),
+                "mtime": int(row[3] or 0),
+                "links": bool(row[4]) if len(row) > 4 else True,
+            }
+        return {"dirs": dirs, "videos": report.get("videos") or []}
 
     def dir_listing(self, path: str, limit: int) -> Optional[Dict]:
         """The largest sub-directories of `path` (relative to the scan root).

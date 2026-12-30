@@ -168,7 +168,7 @@ def _align_disk_totals(data):
             children.append(node)
         chart["children"] = children
         data["chart"] = model.balance_chart(chart)
-        data["tree"] = model.chart_slice(data["chart"], 2)
+        data["tree"] = model.chart_slice(data["chart"], 3)
     return data
 
 
@@ -181,7 +181,7 @@ def _live_storage(data):
     if info:
         data["scan"] = {"ts": int(info["ts"]), "total": int(info["total"])}
     if report:
-        report = library.clean_leftover_report(report, _cfg(), store)
+        report = library.clean_leftover_report(report, _cfg(), store, walk=False)
         data["report"] = report
         junk = sum(int(item.get("bytes") or 0) for item in report.get("junk") or [])
         data["summary"]["junk_bytes"] = junk
@@ -245,7 +245,7 @@ def _context(active):
     if "look" not in data:
         data["look"] = model.build_look(data.get("entries") or [])
     if data.get("chart"):
-        data["tree"] = model.chart_slice(data["chart"], 2)
+        data["tree"] = model.chart_slice(data["chart"], 3)
     elif data.get("entries"):
         if mode == "live" and model._RUNTIME.get("payloads") is None:
             data["tree"] = data.get("tree") or {
@@ -253,7 +253,7 @@ def _context(active):
             }
         else:
             data["chart"] = model.build_tree(data["entries"])
-            data["tree"] = model.chart_slice(data["chart"], 2)
+            data["tree"] = model.chart_slice(data["chart"], 3)
     links = model.link_settings(_cfg())
     model.apply_key_users(data["entries"], _key_users())
     entries, oversized = model.decorate(
@@ -296,16 +296,21 @@ def overview():
 def reclaim():
     context = _context("reclaim")
     context["entry_total"] = len(context["entries"])
+    season_entries = model.season_list(context["entries"])
     if context["state"] == "ready":
         context["entries"] = context["entries"][:20]
+    context["season_entries"] = season_entries
     context["page_entries"] = [model.slim_reclaim_entry(row) for row in context["entries"]]
+    context["page_entries"].extend(season_entries)
     return render_template(PAGES["reclaim"], **context)
 
 
 @bp.route("/api/reclaim/entries")
 def api_reclaim_entries():
     context = _context("reclaim")
-    return jsonify({"entries": [model.slim_reclaim_entry(row) for row in context["entries"]]})
+    rows = [model.slim_reclaim_entry(row) for row in context["entries"]]
+    rows.extend(model.season_list(context["entries"]))
+    return jsonify({"entries": rows})
 
 
 @bp.route("/settings", methods=["GET", "POST"])
@@ -446,6 +451,7 @@ LOOK_VIEWS = {
     "h264": "Older format",
     "music": "Music",
     "uhd": "4K",
+    "duplicates": "Duplicates",
 }
 
 

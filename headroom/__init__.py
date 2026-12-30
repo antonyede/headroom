@@ -3,12 +3,12 @@
 import os
 import subprocess
 
-__version__ = "1.2.3"
+__version__ = "1.2.4"
 
 # Bump when leftover filtering or the directory scan changes. The cached scan
 # is keyed on this value and the git commit, so a deploy rescans even when
 # the displayed app version stays the same.
-SCAN_VERSION = 4
+SCAN_VERSION = 5
 
 _GIT_COMMIT = None
 
