@@ -614,8 +614,13 @@
     li.setAttribute("data-year", e.year || "");
     if (e.last_watched_ts) li.setAttribute("data-last", e.last_watched_ts);
     var kind = e.kind === "movie" ? "Movie" : "TV Show";
+    var status = e.kind === "show"
+      ? '<span class="show-status tip-btn" data-tip="' + (e.show_status === "continuing" ? "Continuing" : "Ended") +
+        '" aria-label="' + (e.show_status === "continuing" ? "Continuing" : "Ended") + '">' +
+        iconUse(e.show_status === "continuing" ? "continuing" : "ended") + "</span>"
+      : "";
     var meta = '<span class="type-icon" title="' + kind + '">' + iconUse(e.kind === "movie" ? "movie" : "season") +
-      '<span class="sr-only">' + kind + "</span></span>" +
+      '<span class="sr-only">' + kind + "</span></span>" + status +
       (e.kind !== "movie" && e.reclaim_label ? " " + escapeHtml(e.reclaim_label) : "");
     var watch = e.never ? "Never watched" : (e.last_watched_ts ? "Last watched · " + agoLabel(e.last_watched_ts) : "Watched");
     var tip = escapeHtml(e.status_tip || "");

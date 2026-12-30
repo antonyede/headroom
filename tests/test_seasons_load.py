@@ -86,6 +86,9 @@ def test_show_ranks_on_its_stalest_past_season():
     latest = next(season for season in show["seasons"] if season["role"] == "latest")
     assert latest["default"] is False
     assert latest["tag"] == "Latest"
+    assert all(season["tag"] in ("", "Airing", "Latest") for season in show["seasons"])
+    spanned = [season["air_label"] for season in show["seasons"] if "–" in (season.get("air_label") or "")]
+    assert spanned
 
 
 def test_airing_season_is_protected():
@@ -224,6 +227,16 @@ def test_deleting_a_loose_movie_leaves_the_movies_folder(tmp_path):
     assert not film.exists()
     assert other.exists()
     assert movies.is_dir()
+
+
+def test_air_label_uses_a_short_year_range():
+    start = int(model.datetime(2018, 9, 1, tzinfo=model.timezone.utc).timestamp())
+    same = int(model.datetime(2018, 12, 1, tzinfo=model.timezone.utc).timestamp())
+    nxt = int(model.datetime(2019, 5, 1, tzinfo=model.timezone.utc).timestamp())
+    later = int(model.datetime(2021, 5, 1, tzinfo=model.timezone.utc).timestamp())
+    assert model._air_label(start, same) == "2018"
+    assert model._air_label(start, nxt) == "2018–19"
+    assert model._air_label(start, later) == "2018–2021"
 
 
 def test_unmatched_remainder_explains_itself():

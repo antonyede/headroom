@@ -211,8 +211,8 @@
       <span class="row-chevron-wrap">{{ icon('chevron', 'row-chevron') }}</span>
       <span class="art">{{ poster(e.kind, e.poster_url) }}</span>
       <span class="item-text">
-        <span class="item-title">{{ e.title }}{% if e.kind == 'show' %}<span class="show-status tip-btn" data-tip="{{ 'Continuing' if e.show_status == 'continuing' else 'Ended' }}" aria-label="{{ 'Continuing' if e.show_status == 'continuing' else 'Ended' }}">{% if e.show_status == 'continuing' %}●{% else %}■{% endif %}</span>{% endif %}</span>
-        <span class="item-meta"><span class="type-icon" title="{{ 'Movie' if e.kind == 'movie' else 'TV Show' }}">{{ icon('movie' if e.kind == 'movie' else 'season') }}<span class="sr-only">{{ 'Movie' if e.kind == 'movie' else 'TV Show' }}</span></span>{% if e.kind != 'movie' and e.reclaim_label %} {{ e.reclaim_label }}{% endif %}</span>
+        <span class="item-title">{{ e.title }}</span>
+        <span class="item-meta"><span class="type-icon" title="{{ 'Movie' if e.kind == 'movie' else 'TV Show' }}">{{ icon('movie' if e.kind == 'movie' else 'season') }}<span class="sr-only">{{ 'Movie' if e.kind == 'movie' else 'TV Show' }}</span></span>{% if e.kind == 'show' %}<span class="show-status tip-btn" data-tip="{{ 'Continuing' if e.show_status == 'continuing' else 'Ended' }}" aria-label="{{ 'Continuing' if e.show_status == 'continuing' else 'Ended' }}">{{ icon('continuing' if e.show_status == 'continuing' else 'ended') }}</span>{% endif %}{% if e.kind != 'movie' and e.reclaim_label %} {{ e.reclaim_label }}{% endif %}</span>
         {{ watch_lines(e) }}
         <span class="watch-line added-line" data-tip="{% if e.added_note %}{{ e.added_note }} · {% endif %}{{ e.added_ts|day }}">Added {{ e.added_ts|ago }}</span>
       </span>
@@ -238,7 +238,7 @@
 {% macro entry_detail(e) %}
     {% if e.kind == 'show' %}
     <div class="show-actions">
-      <p class="detail-meta">{% if e.year %}{{ e.year }} · {% endif %}{{ 'Continuing' if e.show_status == 'continuing' else 'Ended' }}</p>
+      {% if e.year %}<p class="detail-meta">{{ e.year }}</p>{% endif %}
       <fieldset class="segmented" data-action>
         <legend class="sr-only">Seasons of {{ e.title }} to delete</legend>
         <label><input type="radio" name="action-{{ e.id }}" value="past"><span>Past seasons</span></label>

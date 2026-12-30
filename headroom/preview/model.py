@@ -1452,7 +1452,11 @@ def _season_air(series_id, number, stats, year) -> Dict[str, Any]:
             except (TypeError, ValueError):
                 start = None
             first = start
-            last = start
+            # A fixture season has one premiere date. Treat it as running into the next spring.
+            try:
+                last = int(datetime(int(year) + max(0, int(number) - 1) + 1, 5, 1, tzinfo=timezone.utc).timestamp())
+            except (TypeError, ValueError):
+                last = start
     airing = bool(unaired) or bool(stats.get("nextAiring")) or (
         last is not None and clock() - int(last) <= AIRING_RECENT_DAYS * DAY and more_due)
     return {"first": first, "last": last, "unaired": unaired, "more_due": more_due, "airing": airing}
@@ -1465,6 +1469,8 @@ def _air_label(first, last) -> str:
         return str(datetime.fromtimestamp(int(ts), timezone.utc).year)
     start, end = year_of(first), year_of(last)
     if start and end and start != end:
+        if int(end) == int(start) + 1:
+            return "%s–%s" % (start, end[2:])
         return "%s–%s" % (start, end)
     return start or end
 
@@ -1495,8 +1501,6 @@ def _season_tag(season: Dict) -> str:
         return "Airing"
     if season.get("role") == "latest":
         return "Latest"
-    if season.get("new"):
-        return "New"
     return ""
 
 
@@ -1687,6 +1691,7 @@ def slim_reclaim_entry(entry: Dict) -> Dict:
         "poster_url": entry.get("poster_url"),
         "size_label": entry.get("size_label"),
         "reclaim_label": entry.get("reclaim_label"),
+        "show_status": entry.get("show_status"),
         "partial": entry.get("partial"),
         "watchers": [{"name": watcher.get("name"), "progress": watcher.get("progress")}
                      for watcher in (entry.get("watchers") or [])[:2]],
