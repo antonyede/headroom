@@ -1296,7 +1296,8 @@
       var button = ev.target.closest("[data-sort]");
       if (!button) return;
       filters.elements.sort.value = button.getAttribute("data-sort");
-      $("summary", sortMenu).textContent = button.textContent;
+      var sortLabel = $(".sort-label", sortMenu);
+      if (sortLabel) sortLabel.textContent = button.textContent;
       sortMenu.open = false;
       filters.dispatchEvent(new Event("change", { bubbles: true }));
     });
@@ -2502,7 +2503,8 @@
 
   function initFixes() {
     var run = $("[data-fix-run]");
-    if (!run) return;
+    var dock = $("[data-fix-dock]");
+    if (!run || !dock) return;
     var sheet = $("[data-fix-sheet]");
     var chosen = [];
     function selected() {
@@ -2510,8 +2512,16 @@
     }
     function refresh() {
       var ids = selected();
-      run.disabled = !ids.length;
-      run.textContent = "Fix " + ids.length + " item" + (ids.length === 1 ? "" : "s");
+      var bytes = 0;
+      $$("[data-fix-item]:checked").forEach(function (box) {
+        var row = box.closest("[data-bytes]");
+        bytes += row ? +row.getAttribute("data-bytes") || 0 : 0;
+      });
+      dock.hidden = !ids.length;
+      $("[data-fix-dock-label]").textContent = ids.length
+        ? ("Fix " + ids.length + " item" + (ids.length === 1 ? "" : "s") + " · " + fmtSize(bytes))
+        : "";
+      keepClearOfDock(dock);
     }
     $$("[data-fix-item]").forEach(function (box) { box.addEventListener("change", refresh); });
     $$("[data-fix-all]").forEach(function (box) {
@@ -2536,7 +2546,7 @@
     }
     run.addEventListener("click", function () {
       chosen = selected();
-      send(run.getAttribute("data-plan"), { ids: chosen }).then(function (data) {
+      send(dock.getAttribute("data-plan"), { ids: chosen }).then(function (data) {
         if (!data._ok) return;
         $("[data-fix-summary]").textContent = "Fix " + data.count + " item" + (data.count === 1 ? "" : "s") + ".";
         var list = $("[data-fix-actions]");
@@ -2556,10 +2566,10 @@
       sheet.close();
       var panel = $("[data-fix-progress]");
       panel.hidden = false;
-      send(run.getAttribute("data-run"), { ids: chosen }).then(function () { poll(); });
+      send(dock.getAttribute("data-run"), { ids: chosen }).then(function () { poll(); });
     });
     function poll() {
-      fetch(run.getAttribute("data-status"), { credentials: "same-origin" }).then(function (resp) { return resp.json(); }).then(function (data) {
+      fetch(dock.getAttribute("data-status"), { credentials: "same-origin" }).then(function (resp) { return resp.json(); }).then(function (data) {
         var job = data.job || {};
         var panel = $("[data-fix-progress]");
         panel.hidden = false;

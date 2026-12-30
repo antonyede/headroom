@@ -3,9 +3,9 @@
 {% block title %}{{ look_title }}{% endblock %}
 
 {% block content %}
+{{ page_head(look_title) }}
 {% include "preview/_reclaim_tabs.html" %}
 <p class="back-link"><a href="{{ url_for('preview.reclaim') }}">‹ Reclaim</a></p>
-{{ page_head(look_title) }}
 
 {% if look_kind == 'incomplete' %}
 <p class="lede">Partial downloads left behind. Files still downloading in Transmission are not listed. Deleting cannot be undone.</p>

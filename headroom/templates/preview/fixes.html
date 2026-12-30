@@ -3,23 +3,17 @@
 {% block title %}Library fixes{% endblock %}
 
 {% block content %}
-{% include "preview/_reclaim_tabs.html" %}
 <header class="page-head">
   <h1>Library fixes</h1>
   <p class="lede">Films Plex or Radarr has lost track of. A fix never deletes a file, and it cannot be undone.</p>
 </header>
+{% include "preview/_reclaim_tabs.html" %}
 
 {% if not library_fixes.count %}
 <section class="card">
   {{ state_panel('empty', 'Nothing to fix', 'Plex and Radarr agree with the files on disk.', glyph='check') }}
 </section>
 {% else %}
-<div class="fix-toolbar">
-  <button type="button" class="btn btn-primary" data-fix-run disabled
-          data-plan="{{ url_for('preview.api_fixes_plan') }}"
-          data-run="{{ url_for('preview.api_fixes_run') }}"
-          data-status="{{ url_for('preview.api_fixes_status') }}">Fix 0 items</button>
-</div>
 {% for group in library_fixes.groups %}
 {% if group.count %}
 <section class="card fix-group" data-fix-group="{{ group.key }}">
@@ -33,7 +27,7 @@
   </label>
   <ul class="group">
     {% for item in group['items'] %}
-    <li class="fix-row" data-id="{{ item.id }}" data-selectable="{{ '1' if item.selectable else '0' }}">
+    <li class="fix-row" data-id="{{ item.id }}" data-bytes="{{ item.bytes }}" data-selectable="{{ '1' if item.selectable else '0' }}">
       <label class="check">
         <input type="checkbox" data-fix-item value="{{ item.id }}"{% if not item.selectable %} data-ambiguous{% endif %}>
         <span class="sr-only">Select {{ item.title }}</span>
@@ -79,6 +73,15 @@
 {% endblock %}
 
 {% block overlays %}
+{% if library_fixes.count %}
+<div class="dock" data-fix-dock role="region" aria-label="Selected fixes" hidden
+     data-plan="{{ url_for('preview.api_fixes_plan') }}"
+     data-run="{{ url_for('preview.api_fixes_run') }}"
+     data-status="{{ url_for('preview.api_fixes_status') }}">
+  <p aria-live="polite"><strong data-fix-dock-label></strong></p>
+  <button type="button" class="btn btn-primary" data-fix-run>Fix</button>
+</div>
+{% endif %}
 <dialog class="sheet" data-fix-sheet aria-labelledby="fix-sheet-title">
   <div class="sheet-inner">
     <header class="sheet-head">

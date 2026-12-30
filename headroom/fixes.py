@@ -214,6 +214,7 @@ def detect(payloads: Dict[str, Any], mappings=None) -> Dict[str, Any]:
         })
     return {
         "count": len(items),
+        "fixable": sum(1 for item in items if item.get("selectable")),
         "bytes": sum(int(item.get("bytes") or 0) for item in items),
         "groups": groups,
     }
@@ -263,7 +264,12 @@ def fixture_fixes() -> Dict[str, Any]:
             "key": key, "label": label, "count": len(rows),
             "bytes": sum(item["bytes"] for item in rows), "items": rows,
         })
-    return {"count": len(items), "bytes": sum(item["bytes"] for item in items), "groups": groups}
+    return {
+        "count": len(items),
+        "fixable": sum(1 for item in items if item.get("selectable")),
+        "bytes": sum(item["bytes"] for item in items),
+        "groups": groups,
+    }
 
 
 def middle_path(path: str, keep: int = 16) -> str:

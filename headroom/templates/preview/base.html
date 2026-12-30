@@ -48,7 +48,7 @@
         <li class="nav-reclaim{% if active == 'reclaim' or reclaim_sub %} is-open{% endif %}">
           <a href="{{ url_for('preview.reclaim') }}"{% if active == 'reclaim' and not reclaim_sub %} aria-current="page"{% endif %}>
             {{ icon('reclaim') }}<span>Reclaim</span>
-            {% if library_fixes.count %}<span class="nav-count">{{ library_fixes.count }}</span>{% endif %}
+            {% if library_fixes.fixable %}<span class="nav-count">{{ library_fixes.fixable }}</span>{% endif %}
           </a>
           {% if active == 'reclaim' or reclaim_sub %}
           <ul class="nav-sub">
@@ -65,9 +65,9 @@
                 ('fixes', 'Library fixes', 'preview.reclaim_fixes')] %}
             <li>
               {% if key in ('duplicates', 'incomplete', 'older', '4k', 'music') %}
-              <a href="{{ url_for(endpoint, kind=key) }}"{% if reclaim_sub == key %} aria-current="page"{% endif %}>{{ label }}{% if key == 'fixes' and library_fixes.count %}<span class="nav-count">{{ library_fixes.count }}</span>{% endif %}</a>
+              <a href="{{ url_for(endpoint, kind=key) }}"{% if reclaim_sub == key %} aria-current="page"{% endif %}>{{ label }}{% if key == 'fixes' and library_fixes.fixable %}<span class="nav-count">{{ library_fixes.fixable }}</span>{% endif %}</a>
               {% else %}
-              <a href="{{ url_for(endpoint) }}"{% if reclaim_sub == key or (key == 'ranked' and active == 'reclaim' and not reclaim_sub) %} aria-current="page"{% endif %}>{{ label }}{% if key == 'fixes' and library_fixes.count %}<span class="nav-count">{{ library_fixes.count }}</span>{% endif %}</a>
+              <a href="{{ url_for(endpoint) }}"{% if reclaim_sub == key or (key == 'ranked' and active == 'reclaim' and not reclaim_sub) %} aria-current="page"{% endif %}>{{ label }}{% if key == 'fixes' and library_fixes.fixable %}<span class="nav-count">{{ library_fixes.fixable }}</span>{% endif %}</a>
               {% endif %}
             </li>
             {% endfor %}

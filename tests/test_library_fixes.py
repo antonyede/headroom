@@ -72,6 +72,8 @@ def test_title_only_match_is_left_out_of_select_all(tmp_path):
     assert row["ambiguous"] is True
     assert row["selectable"] is False
     assert "title only" in row["warning"]
+    assert found["count"] == 1
+    assert found["fixable"] == 0
 
 
 def test_plex_refresh_includes_the_folder(monkeypatch):
@@ -260,3 +262,12 @@ def test_fixture_fixes_page_lists_all_three_groups(tmp_path):
     ranked = client.get("/headroom/reclaim").data.decode("utf-8")
     assert "Library fixes" in ranked
     assert 'class="nav-count"' in ranked
+    assert '<span class="nav-count">6</span>' in ranked
+    assert 'value="season"' not in ranked
+    assert 'class="toggle"' not in ranked
+    assert 'name="never" hidden' in ranked
+    assert 'name="never" hidden checked' not in ranked
+    assert ranked.index("<h1>Reclaim</h1>") < ranked.index('class="reclaim-tabs"')
+    seasons = client.get("/headroom/reclaim/seasons").data.decode("utf-8")
+    assert 'name="type" value="season"' in seasons
+    assert ">Seasons</h1>" in seasons

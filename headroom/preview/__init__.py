@@ -202,16 +202,24 @@ def _library_fixes(mode, data):
     if mode != "live":
         return fixes.fixture_fixes()
     found = data.get("library_fixes")
-    if found:
-        return found
-    store = _store()
-    payloads = None
-    if store is not None:
-        payloads = (store.library_state() or {}).get("payloads")
-    if not payloads:
-        return {"count": 0, "bytes": 0, "groups": []}
-    payloads = library._with_disk_movies(_cfg(), store, dict(payloads))
-    return fixes.detect(payloads, _cfg().library_path_map)
+    if not found:
+        store = _store()
+        payloads = None
+        if store is not None:
+            payloads = (store.library_state() or {}).get("payloads")
+        if not payloads:
+            found = {"count": 0, "fixable": 0, "bytes": 0, "groups": []}
+        else:
+            payloads = library._with_disk_movies(_cfg(), store, dict(payloads))
+            found = fixes.detect(payloads, _cfg().library_path_map)
+    if "fixable" not in found:
+        found = dict(found)
+        found["fixable"] = sum(
+            1 for group in found.get("groups") or []
+            for item in group.get("items") or []
+            if item.get("selectable")
+        )
+    return found
 
 
 def _context(active):
