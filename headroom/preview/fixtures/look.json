@@ -1,0 +1,37 @@
+{
+  "incomplete": [
+    {
+      "id": "partial-1",
+      "name": "Star.Wars.Episode.III.Revenge.of.the.Sith.2005.2160p.UHD.BluRay.REMUX.HDR.TrueHD.7.1.mkv.part",
+      "path": "downloads/Star.Wars.Episode.III.Revenge.of.the.Sith.2005.2160p.UHD.BluRay.REMUX.HDR.TrueHD.7.1.mkv.part",
+      "bytes": 3221225472
+    },
+    {
+      "id": "partial-2",
+      "name": "Dune.Part.Two.2024.2160p.UHD.BluRay.x265.10bit.HDR.DTS-HD.MA.TrueHD.Atmos.mkv.part",
+      "path": "downloads/Dune.Part.Two.2024.2160p.UHD.BluRay.x265.10bit.HDR.DTS-HD.MA.TrueHD.Atmos.mkv.part",
+      "bytes": 1073741824
+    }
+  ],
+  "music": {
+    "bytes": 25769803776,
+    "files": 3184,
+    "artists": [
+      {
+        "name": "North Quay",
+        "bytes": 12884901888,
+        "files": 1402
+      },
+      {
+        "name": "Glass Ensemble",
+        "bytes": 8589934592,
+        "files": 980
+      },
+      {
+        "name": "Field Notes",
+        "bytes": 4294967296,
+        "files": 802
+      }
+    ]
+  }
+}

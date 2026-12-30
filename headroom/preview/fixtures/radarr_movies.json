@@ -388,9 +388,9 @@
   },
   {
     "id": 110,
-    "title": "Amber Frequency",
+    "title": "The Lord of the Rings: The Return of the King",
     "year": 2015,
-    "path": "/home/preview/files/Movies/Amber Frequency (2015)",
+    "path": "/home/preview/files/Movies/The Lord of the Rings: The Return of the King (2015)",
     "hasFile": true,
     "monitored": true,
     "runtime": 124,
@@ -399,7 +399,7 @@
     "movieFile": {
       "size": 40802189312,
       "dateAdded": "2024-08-21T19:00:00Z",
-      "path": "/home/preview/files/Movies/Amber Frequency (2015)/amber-frequency.mkv",
+      "path": "/home/preview/files/Movies/The Lord of the Rings: The Return of the King (2015)/return-of-the-king.mkv",
       "quality": {
         "quality": {
           "name": "Remux-1080p",
@@ -416,7 +416,7 @@
       }
     },
     "tmdbId": 500110,
-    "titleSlug": "amber-frequency-110",
+    "titleSlug": "return-of-the-king-110",
     "ratings": {
       "imdb": {
         "votes": 910,

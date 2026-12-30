@@ -85,6 +85,10 @@ class Config:
     library_history_window_end: str = "07:00"
     library_metadata_retry_days: int = 7
     library_path_map: List[Tuple[str, str]] = field(default_factory=list)
+    library_current_season: str = ""
+    h264_min_gb: float = 2.0
+    h264_min_saving_gb: float = 1.0
+    h264_min_ratio: float = 0.30
     # [links] optional addresses for Plex and Transmission menus.
     plex_url: str = ""
     plex_server_id: str = ""
@@ -236,6 +240,10 @@ def load_config(path: Optional[str] = None) -> Config:
         library_history_window_end=(get("library", "history_window_end", d.library_history_window_end) or "07:00").strip(),
         library_metadata_retry_days=get("library", "metadata_retry_days", d.library_metadata_retry_days, int),
         library_path_map=_path_map(get("library", "path_map", "")),
+        library_current_season=get("library", "current_season", d.library_current_season),
+        h264_min_gb=get("library", "h264_min_gb", d.h264_min_gb, float),
+        h264_min_saving_gb=get("library", "h264_min_saving_gb", d.h264_min_saving_gb, float),
+        h264_min_ratio=get("library", "h264_min_ratio", d.h264_min_ratio, float),
         plex_url=get("links", "plex_url", d.plex_url),
         plex_server_id=get("links", "plex_server_id", d.plex_server_id),
         transmission_url=get("links", "transmission_url", d.transmission_url),

@@ -24,8 +24,11 @@ changed over time, and which directories use the most space.
   matching Transmission torrent. Deletion needs a password in the config.
 - Reports leftover downloads, cache folders, large files and likely duplicates
   on the Files page. That page only reports.
-- Runs without root or Docker. It needs only Flask and Waitress, and keeps all
+- Runs without root or Docker. It needs Flask, Waitress, and pywebpush, and keeps all
   its files in your home directory.
+- Can send Web Push alerts when free space crosses Getting full or Nearly full,
+  when a library refresh has failed for about 6 hours, and when a large download
+  has not grown for 3 days. Turn them on in Settings.
 - Runs as a user-level systemd service. It can sit behind Ultra.cc's Nginx at a
   base URL you choose, and can require a password.
 
@@ -241,9 +244,10 @@ The tests use a fake `quota` script, so they run on any Linux machine.
 
 ## Ranking and removal
 
-Headroom ranks films and shows by one index: the space the default action
+Headroom ranks films and shows by Deletability: the space the default action
 would free, times the months since anyone watched it, or since it was added if
-nobody has. A favourite counts half. A film is a favourite after a second play
+nobody has. A film uses the Radarr file date, then the Plex added date. A show
+uses the oldest episode file date. A favourite counts half. A film is a favourite after a second play
 or a second viewer. A show is a favourite when two people watched it or an
 episode was replayed. Anything added in the last 90 days stays off the ranked
 list. For a show, the default action removes every season before the current

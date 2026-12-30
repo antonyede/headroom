@@ -11,7 +11,7 @@ from typing import Optional
 import os
 import secrets
 
-from flask import Flask, Response, jsonify, request
+from flask import Flask, Response, jsonify, request, send_from_directory
 from werkzeug.security import check_password_hash
 
 from . import __version__, library
@@ -61,7 +61,11 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
     app = Flask(__name__)
     app.config["JSON_SORT_KEYS"] = False
     app.secret_key = _secret_key(cfg)
-    install_redaction(cfg.secrets())
+    from .push import ensure_vapid
+    vapid = ensure_vapid(cfg.data_dir)
+    install_redaction(list(cfg.secrets()) + [vapid["private_pem"]])
+    library.prime_saved_view(cfg, store)
+    library.start_warm(cfg, store)
 
     @app.before_request
     def require_auth():
@@ -79,7 +83,44 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
     def no_cache(resp):
         if request.path.startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
+        elif request.path.startswith("/static/"):
+            resp.headers["Cache-Control"] = "public, max-age=86400"
+        elif request.path in ("/sw.js", "/manifest.webmanifest"):
+            resp.headers["Cache-Control"] = "no-cache"
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        return resp
+
+    def _app_root():
+        return (request.script_root or cfg.base_url or "").rstrip("/") + "/"
+
+    @app.route("/manifest.webmanifest")
+    def manifest():
+        root = _app_root()
+        icon = lambda name: root + "static/preview/icons/" + name
+        payload = {
+            "name": "Headroom",
+            "short_name": "Headroom",
+            "start_url": root,
+            "scope": root,
+            "display": "standalone",
+            "background_color": "#f2f2f7",
+            "theme_color": "#f2f2f7",
+            "icons": [
+                {"src": icon("icon-192.png"), "sizes": "192x192", "type": "image/png", "purpose": "any"},
+                {"src": icon("icon-512.png"), "sizes": "512x512", "type": "image/png", "purpose": "any"},
+                {"src": icon("icon-maskable-512.png"), "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+            ],
+        }
+        resp = jsonify(payload)
+        resp.headers["Content-Type"] = "application/manifest+json"
+        return resp
+
+    @app.route("/sw.js")
+    def service_worker():
+        folder = os.path.join(app.static_folder, "preview")
+        resp = send_from_directory(folder, "sw.js")
+        resp.headers["Content-Type"] = "application/javascript"
+        resp.headers["Service-Worker-Allowed"] = _app_root()
         return resp
 
     @app.route("/api/status")
