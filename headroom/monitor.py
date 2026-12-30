@@ -66,6 +66,11 @@ class Monitor:
                 log.info("Quota storage recovered")
             self.storage_error = None
             self._maybe_snapshot()
+            try:
+                from . import alerts
+                alerts.evaluate_space(self.cfg, self.store, reading)
+            except Exception:
+                log.exception("Free-space alert check failed")
 
     def _maybe_snapshot(self) -> None:
         """Snapshots are written by the hourly library job."""
@@ -133,16 +138,35 @@ class Monitor:
         try:
             tr = self._transmission()
             snap = tr["snapshot"]
+            try:
+                os.nice(19)
+            except OSError:
+                pass
+            previous = None
+            try:
+                previous = self.store.scan_previous()
+            except Exception:
+                previous = None
             result = scan(self.cfg.scan_path, self.cfg.exclude, self.cfg.scan_timeout,
                           self.cfg.scan_depth,
                           watch=sorted(snap.download_dirs) if snap else [],
                           junk=self._junk_patterns(),
                           top_files=self.cfg.largest_files,
-                          dup_min=self.cfg.duplicate_min_mb * 1024 * 1024)
-            report = build_report(result, tr)
+                          dup_min=self.cfg.duplicate_min_mb * 1024 * 1024,
+                          previous=previous)
+            report = build_report(result, tr, library.library_guard(self.cfg, self.store))
+            report["videos"] = result.get("videos") or []
+            report["mtimes"] = result.get("mtimes") or {}
+            report["subtrees"] = result.get("subtrees") or {}
+            report["scan_root"] = result.get("root") or self.cfg.scan_path
+            from . import scan_cache_version
+            report["scan_version"] = scan_cache_version()
             self.store.save_scan(self.cfg.scan_path, result["total"], result["dirs"],
                                  time.time() - started, result["freeable"], report)
             self.scan_error = None
+            if library.source_of(self.cfg) == "live":
+                library.mark_dirty(self.store, "scan")
+                library.start_warm(self.cfg, self.store)
             log.info("Directory scan finished in %.1fs", time.time() - started)
         except ScanError as exc:
             self.scan_error = str(exc)
@@ -160,6 +184,13 @@ class Monitor:
         except Exception:
             log.exception("Could not read last scan info")
             last = None
+        from . import scan_cache_version
+        if last and last.get("version") != scan_cache_version():
+            try:
+                self.store.clear_scan()
+            except Exception:
+                log.exception("Could not drop the scan from the previous version")
+            last = None
         wait = 60.0
         if last:
             wait = max(wait, last["ts"] + self.cfg.scan_interval - time.time())
@@ -171,14 +202,27 @@ class Monitor:
         # First hourly job shortly after start so the snapshot has a row.
         if self._stop.wait(2):
             return
+        last_incomplete = 0.0
         while not self._stop.is_set():
             try:
+                try:
+                    os.nice(19)
+                except OSError:
+                    pass
                 if library.daily_due(self.cfg, self.store):
                     library.sync(self.cfg, self.store, full=True)
                 elif library.hourly_due(self.cfg, self.store):
                     library.hourly(self.cfg, self.store)
             except Exception as exc:
                 log.warning("Library job failed: %s", exc)
+            try:
+                from . import alerts
+                if time.time() - last_incomplete >= 3600:
+                    alerts.refresh_incomplete(self.cfg, self.store)
+                    last_incomplete = time.time()
+                alerts.evaluate_library(self.cfg, self.store)
+            except Exception:
+                log.exception("Library alert check failed")
             self._stop.wait(15)
 
     def rescan(self) -> bool:
@@ -214,7 +258,7 @@ class Monitor:
         }
 
 
-def build_report(result: Dict, tr: Dict) -> Dict:
+def build_report(result: Dict, tr: Dict, guard: Optional[Dict] = None) -> Dict:
     """Turn a scan result into the "space you could free" report."""
     root = result["root"]
 
@@ -226,6 +270,8 @@ def build_report(result: Dict, tr: Dict) -> Dict:
     snap = tr["snapshot"]
     if snap:
         items = transmission.find_leftovers(result["watch"], snap, tr["read_at"])
+        items = transmission.without_library(
+            items, guard if guard is not None else {}, root=result.get("root") or "")
         for it in items:
             it["path"] = rel(it["path"])
         leftovers.update(

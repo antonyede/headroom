@@ -1,0 +1,15 @@
+{% from "preview/_macros.html" import icon, info, entry_detail, open_in %}
+{% if season %}
+<p class="detail-meta">{% if season.tag %}{{ season.tag }} · {% endif %}{% if season.air_label %}{{ season.air_label }}{% else %}Past season{% endif %}</p>
+<h3>Watch history</h3>
+<div data-item-history data-id="{{ season.id }}" data-pending="1"
+     data-url="{{ url_for('preview.api_item_history') }}">
+  <div class="history-skeleton" role="status">
+    <span class="sr-only">Loading watch history…</span>
+    <span class="sk sk-line w2"></span>
+    <span class="sk sk-line short"></span>
+  </div>
+</div>
+{% else %}
+{{ entry_detail(e) }}
+{% endif %}

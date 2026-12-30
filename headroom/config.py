@@ -63,6 +63,10 @@ class Config:
     tautulli_api_key: str = ""
     tautulli_db_path: str = ""
     plex_db_path: str = ""
+    plex_token: str = ""
+    plex_server_url: str = ""
+    radarr_root_folder: str = ""
+    radarr_quality_profile: str = ""
     sonarr_url: str = ""
     sonarr_api_key: str = ""
     radarr_url: str = ""
@@ -85,6 +89,10 @@ class Config:
     library_history_window_end: str = "07:00"
     library_metadata_retry_days: int = 7
     library_path_map: List[Tuple[str, str]] = field(default_factory=list)
+    library_current_season: str = ""
+    h264_min_gb: float = 2.0
+    h264_min_saving_gb: float = 1.0
+    h264_min_ratio: float = 0.30
     # [links] optional addresses for Plex and Transmission menus.
     plex_url: str = ""
     plex_server_id: str = ""
@@ -112,7 +120,7 @@ class Config:
     def secrets(self) -> List[str]:
         return [s for s in (
             self.tautulli_api_key, self.sonarr_api_key, self.radarr_api_key,
-            self.tr_password, self.password_hash, self.library_webhook_token,
+            self.tr_password, self.password_hash, self.library_webhook_token, self.plex_token,
         ) if s]
 
 
@@ -215,6 +223,10 @@ def load_config(path: Optional[str] = None) -> Config:
         tautulli_api_key=get("tautulli", "api_key", d.tautulli_api_key),
         tautulli_db_path=_expand(get("tautulli", "db_path", "")) if get("tautulli", "db_path", "") else "",
         plex_db_path=_expand(get("plex", "db_path", "")) if get("plex", "db_path", "") else "",
+        plex_token=get("plex", "token", d.plex_token),
+        plex_server_url=(get("plex", "server_url", d.plex_server_url) or "").rstrip("/"),
+        radarr_root_folder=get("radarr", "root_folder", d.radarr_root_folder),
+        radarr_quality_profile=get("radarr", "quality_profile", d.radarr_quality_profile),
         sonarr_url=(get("sonarr", "url", "") or get("links", "sonarr_url", "")).rstrip("/"),
         sonarr_api_key=get("sonarr", "api_key", d.sonarr_api_key),
         radarr_url=(get("radarr", "url", "") or get("links", "radarr_url", "")).rstrip("/"),
@@ -236,6 +248,10 @@ def load_config(path: Optional[str] = None) -> Config:
         library_history_window_end=(get("library", "history_window_end", d.library_history_window_end) or "07:00").strip(),
         library_metadata_retry_days=get("library", "metadata_retry_days", d.library_metadata_retry_days, int),
         library_path_map=_path_map(get("library", "path_map", "")),
+        library_current_season=get("library", "current_season", d.library_current_season),
+        h264_min_gb=get("library", "h264_min_gb", d.h264_min_gb, float),
+        h264_min_saving_gb=get("library", "h264_min_saving_gb", d.h264_min_saving_gb, float),
+        h264_min_ratio=get("library", "h264_min_ratio", d.h264_min_ratio, float),
         plex_url=get("links", "plex_url", d.plex_url),
         plex_server_id=get("links", "plex_server_id", d.plex_server_id),
         transmission_url=get("links", "transmission_url", d.transmission_url),
@@ -272,6 +288,7 @@ def validate(cfg: Config) -> None:
         raise ConfigError("[transmission] url must start with http:// or https://")
     for section, key in (("tautulli", "tautulli_url"), ("sonarr", "sonarr_url"),
                          ("radarr", "radarr_url"), ("links", "plex_url"),
+                         ("plex", "plex_server_url"),
                          ("links", "transmission_url")):
         value = getattr(cfg, key)
         if value and not value.startswith(("http://", "https://")):

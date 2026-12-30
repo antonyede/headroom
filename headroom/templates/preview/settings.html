@@ -1,0 +1,72 @@
+{% extends "preview/base.html" %}
+{% from "preview/_macros.html" import page_head %}
+{% block title %}Settings{% endblock %}
+
+{% block content %}
+{{ page_head('Settings', 'Key users count more. A title they watched has a lower Deletability, and a watch in the last 90 days stays protected.') }}
+
+<section class="card">
+  <h2 class="card-title">Key users</h2>
+  <p class="card-sub">Pick the people whose plays should weigh more. The list comes from Plex and Tautulli.</p>
+  {% if saved %}<p class="save-note" role="status">Saved.</p>{% endif %}
+  <form method="post" class="settings-form">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    {% if users %}
+    <ul class="group settings-users">
+      {% for name in users %}
+      <li>
+        <label class="row">
+          <input type="checkbox" name="key_user" value="{{ name }}"{% if name in key_users %} checked{% endif %}>
+          <span class="row-text"><span class="row-title">{{ name }}</span></span>
+        </label>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="card-sub">Users will appear after the first sync.</p>
+    {% endif %}
+    <button type="submit" class="btn btn-primary">Save</button>
+  </form>
+</section>
+
+<section class="card" data-notify
+         data-push="{{ url_for('preview.api_push') }}"
+         data-subscribe="{{ url_for('preview.api_push_subscribe') }}"
+         data-unsubscribe="{{ url_for('preview.api_push_unsubscribe') }}"
+         data-test="{{ url_for('preview.api_push_test') }}"
+         data-prefs="{{ url_for('preview.api_push_prefs') }}">
+  <h2 class="card-title">Notifications</h2>
+  <p class="card-sub">Alerts for this device. Headroom stays quiet unless free space, a refresh, or a download needs you.</p>
+  <p class="notify-hint" data-notify-hint hidden>On iPhone, add Headroom to the Home Screen, then open it from there to turn on notifications.</p>
+  <p class="notify-state" data-notify-state>Notifications are off on this device.</p>
+  <div class="notify-actions">
+    <button type="button" class="btn btn-primary" data-notify-enable>Enable</button>
+    <button type="button" class="btn" data-notify-test hidden>Send test</button>
+  </div>
+  <ul class="group notify-devices" data-notify-devices>
+    {% for device in notify_devices %}
+    <li class="row">
+      <span class="row-text"><span class="row-title">{{ device.label }}</span><span class="row-sub">On</span></span>
+      <button type="button" class="btn btn-quiet" data-notify-remove="{{ device.id }}">Remove</button>
+    </li>
+    {% endfor %}
+  </ul>
+  {% if notify_saved %}<p class="save-note" role="status">Saved.</p>{% endif %}
+  <form method="post" class="settings-form" data-notify-form>
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <input type="hidden" name="notify_prefs" value="1">
+    <label class="notify-toggle"><input type="checkbox" name="getting_full"{% if notify.getting_full %} checked{% endif %}> Getting full</label>
+    <label class="notify-level">Getting full at <input type="number" name="getting_full_percent" min="1" max="98" step="1" value="{{ notify.getting_full_percent|round|int }}">% used</label>
+    <label class="notify-toggle"><input type="checkbox" name="nearly_full"{% if notify.nearly_full %} checked{% endif %}> Nearly full</label>
+    <label class="notify-level">Nearly full at <input type="number" name="nearly_full_percent" min="2" max="99" step="1" value="{{ notify.nearly_full_percent|round|int }}">% used</label>
+    <label class="notify-toggle"><input type="checkbox" name="sync"{% if notify.sync %} checked{% endif %}> Sync problem</label>
+    <label class="notify-toggle"><input type="checkbox" name="stuck"{% if notify.stuck %} checked{% endif %}> Stuck download</label>
+    <button type="submit" class="btn">Save alerts</button>
+  </form>
+  <div class="notify-preview" data-notify-preview>
+    <p class="notify-preview-app">Headroom</p>
+    <p class="notify-preview-title">Seedbox is getting full</p>
+    <p class="notify-preview-body">120 GB free (94% used)</p>
+  </div>
+</section>
+{% endblock %}

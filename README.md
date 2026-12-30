@@ -24,8 +24,11 @@ changed over time, and which directories use the most space.
   matching Transmission torrent. Deletion needs a password in the config.
 - Reports leftover downloads, cache folders, large files and likely duplicates
   on the Files page. That page only reports.
-- Runs without root or Docker. It needs only Flask and Waitress, and keeps all
+- Runs without root or Docker. It needs Flask, Waitress, and pywebpush, and keeps all
   its files in your home directory.
+- Can send Web Push alerts when free space crosses Getting full or Nearly full,
+  when a library refresh has failed for about 6 hours, and when a large download
+  has not grown for 3 days. Turn them on in Settings.
 - Runs as a user-level systemd service. It can sit behind Ultra.cc's Nginx at a
   base URL you choose, and can require a password.
 
@@ -85,6 +88,7 @@ service after changing it: `systemctl --user restart headroom`.
 | `plex` | `db_path` | empty | Optional path to `com.plexapp.plugins.library.db`. Empty auto-detects common locations. The file is opened read-only. |
 | `sonarr` | `url` / `api_key` | empty | Sonarr v4 base URL and API key. The key is sent as `X-Api-Key`. |
 | `radarr` | `url` / `api_key` | empty | Radarr 7 base URL and API key. The key is sent as `X-Api-Key`. |
+| | `root_folder` / `quality_profile` | empty | Used when Library fixes adds a film. Empty uses the root folder and quality profile most Radarr movies already use. |
 | `library` | `source` | `auto` | `live` reads those services, `fixture` uses sample data, `auto` picks live only when all three are configured. |
 | | `hourly_interval` | `3600` | Seconds between hourly jobs (at least 300). Each job reads Radarr movies and Sonarr series, then writes the snapshot. History comes from the Tautulli database when that file is readable, otherwise from one API page after the night backfill. |
 | | `ui_refresh_seconds` | `900` | If a page is opened and the last library refresh is older than this, metadata refreshes in the background. The page shows the cached library immediately. |
@@ -104,6 +108,7 @@ service after changing it: `systemctl --user restart headroom`.
 | | `download_dirs` | empty | Extra comma-separated folders to check for leftovers. |
 | `storage` | `data_dir` | `~/.local/share/headroom` | Location of the SQLite database and log files. |
 | `auth` | `username` / `password_hash` | empty | HTTP Basic auth. Deletion stays disabled until `password_hash` is set. Generate the hash with `--hash-password`. |
+| `plex` | `token` / `server_url` | empty | Used when Library fixes asks Plex to scan a folder. The token is read from Preferences.xml beside the Plex database when that file is readable. `server_url` is the Plex server, for example `http://127.0.0.1:32400`. Empty uses `[links] plex_url` when that address is the server itself. |
 | `links` | `plex_url` / `transmission_url` | empty | Optional addresses for the Open in menu. Radarr, Sonarr and Tautulli links use the service URLs above. |
 | | `plex_server_id` | empty | Plex server id used in Plex links. |
 
@@ -132,6 +137,8 @@ tail -f ~/.local/share/headroom/headroom.log
 |---|---|
 | `/` | Overview: quota, the ranked list and usage over time |
 | `/reclaim` | The full ranked list, keep list and removal |
+| `/fixes` | Films that Plex or Radarr has lost track of. `/reclaim/fixes` redirects here. |
+| `/reclaim/seasons` | Redirects to Ranked with the TV Shows filter |
 | `/oversized` | Files that are large for their length and rarely watched |
 | `/storage` | Folder sizes and the scan report |
 | `/api/status` | Latest reading, warning level, 24h and 7d change |
@@ -241,9 +248,10 @@ The tests use a fake `quota` script, so they run on any Linux machine.
 
 ## Ranking and removal
 
-Headroom ranks films and shows by one index: the space the default action
+Headroom ranks films and shows by Deletability: the space the default action
 would free, times the months since anyone watched it, or since it was added if
-nobody has. A favourite counts half. A film is a favourite after a second play
+nobody has. A film uses the Radarr file date, then the Plex added date. A show
+uses the oldest episode file date. A favourite counts half. A film is a favourite after a second play
 or a second viewer. A show is a favourite when two people watched it or an
 episode was replayed. Anything added in the last 90 days stays off the ranked
 list. For a show, the default action removes every season before the current

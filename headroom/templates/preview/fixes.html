@@ -1,0 +1,116 @@
+{% extends "preview/base.html" %}
+{% from "preview/_macros.html" import icon, info, poster, state_panel, row_menu %}
+{% block title %}Library fixes{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <h1>Library fixes</h1>
+  <p class="lede">Films and shows Plex, Radarr, or Sonarr has lost track of. A fix never deletes a file, and it cannot be undone.</p>
+</header>
+
+{% if not library_fixes.count %}
+<section class="card">
+  {{ state_panel('empty', 'Nothing to fix', 'Plex and Radarr agree with the files on disk.', glyph='check') }}
+</section>
+{% else %}
+<div class="fix-tabs segmented" role="tablist" aria-label="Library fixes">
+  {% for group in library_fixes.groups %}
+  <button type="button" role="tab" data-fix-tab="{{ group.key }}"
+          aria-selected="{{ 'true' if group.key == fix_tab else 'false' }}">
+    <span class="fix-tab-label">{{ group.label }}{% if group.count %} <span class="nav-count">{{ group.count }}</span>{% endif %}</span>
+  </button>
+  {% endfor %}
+</div>
+{% for group in library_fixes.groups %}
+<section class="card fix-group" data-fix-group="{{ group.key }}"{% if group.key != fix_tab %} hidden{% endif %}>
+  <div class="card-head">
+    <h2 class="card-title">{{ group.label }} {{ info(group.help, 'About ' ~ group.label) }}</h2>
+    <span class="card-sub">{{ group.count }} · {{ group.bytes|size }}</span>
+  </div>
+  {% if group.count %}
+  <label class="check fix-all">
+    <input type="checkbox" data-fix-all="{{ group.key }}">
+    <span>Select all</span>
+  </label>
+  <ol class="group items">
+    {% for item in group['items'] %}
+    <li class="item fix-item" data-id="{{ item.id }}" data-bytes="{{ item.bytes }}" data-path="{{ item.path }}" data-year="{{ item.year or '' }}"{% if item.added_ts %} data-added="{{ item.added_ts|day }}"{% endif %} data-selectable="{{ '1' if item.selectable else '0' }}">
+      <div class="item-row">
+        <label class="check">
+          <input type="checkbox" data-fix-item value="{{ item.id }}"{% if not item.selectable %} data-ambiguous{% endif %}>
+          <span class="sr-only">Select {{ item.title }}</span>
+        </label>
+        <button type="button" class="item-main" aria-expanded="false" aria-controls="fix-detail-{{ item.id }}">
+          <span class="row-chevron-wrap">{{ icon('chevron', 'row-chevron') }}</span>
+          <span class="art">{{ poster('movie', item.poster_url) }}</span>
+          <span class="item-text">
+            <span class="item-title">{{ item.title }}{% if item.year %} ({{ item.year }}){% endif %}</span>
+            <span class="item-meta"><span class="type-icon" title="{{ 'TV Show' if item.media == 'tv' else 'Movie' }}">{{ icon('season' if item.media == 'tv' else 'movie') }}<span class="sr-only">{{ 'TV Show' if item.media == 'tv' else 'Movie' }}</span></span>{% if item.app %} · {{ item.app }}{% endif %}{% if item.warning %} <span class="tip-btn fix-warn-btn" data-tip="{{ item.warning }}" aria-label="{{ item.warning }}">{{ icon('alert') }}</span>{% endif %}</span>
+            <span class="watch-line">{% if item.last_watched_ts %}Last watched {{ item.last_watched_ts|ago }}{% else %}Never watched{% endif %}</span>
+            {% if item.added_ts %}<span class="watch-line added-line">Added {{ item.added_ts|ago }}</span>{% endif %}
+          </span>
+        </button>
+        <span class="item-trail">
+          <span class="item-size"><span>{{ item.bytes|size }}</span></span>
+          <span class="item-actions">{{ row_menu(item.title, item.links) }}</span>
+        </span>
+      </div>
+      <div class="item-detail" id="fix-detail-{{ item.id }}" hidden>
+        <p class="detail-meta">{{ item.path }}</p>
+        <p>{{ item.action }}</p>
+      </div>
+    </li>
+    {% endfor %}
+  </ol>
+  {% else %}
+  {{ state_panel('empty', 'Nothing in this group', 'No films here right now.', glyph='check') }}
+  {% endif %}
+</section>
+{% endfor %}
+{% endif %}
+
+<section class="card" data-fix-progress hidden>
+  <h2 class="card-title">Fixing</h2>
+  <p class="lede" data-fix-progress-text></p>
+  <ul class="group" data-fix-results></ul>
+</section>
+
+{% endblock %}
+
+{% block overlays %}
+{% if library_fixes.count %}
+<div class="dock" data-fix-dock role="region" aria-label="Selected fixes" hidden
+     data-plan="{{ url_for('preview.api_fixes_plan') }}"
+     data-run="{{ url_for('preview.api_fixes_run') }}"
+     data-status="{{ url_for('preview.api_fixes_status') }}">
+  <p aria-live="polite"><strong data-fix-dock-label></strong></p>
+  <button type="button" class="btn btn-primary" data-fix-run>Fix</button>
+</div>
+{% endif %}
+<dialog class="sheet file-sheet" data-file-dialog aria-labelledby="file-sheet-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <h2 id="file-sheet-title">File details</h2>
+      <button type="button" class="icon-btn" data-file-close aria-label="Close">{{ icon('close') }}</button>
+    </header>
+    <div class="sheet-scroll" data-file-body></div>
+  </div>
+</dialog>
+<dialog class="sheet" data-fix-sheet aria-labelledby="fix-sheet-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <h2 id="fix-sheet-title">Confirm fixes</h2>
+      <button type="button" class="icon-btn" data-fix-close aria-label="Cancel">{{ icon('close') }}</button>
+    </header>
+    <div class="sheet-scroll">
+      <p data-fix-summary></p>
+      <p class="warn-line">These fixes cannot be undone. No files are deleted.</p>
+      <ul class="notes" data-fix-actions></ul>
+    </div>
+    <footer class="sheet-actions">
+      <button type="button" class="btn" data-fix-close>Cancel</button>
+      <button type="button" class="btn btn-primary" data-fix-confirm>Fix</button>
+    </footer>
+  </div>
+</dialog>
+{% endblock %}

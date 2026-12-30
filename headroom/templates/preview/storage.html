@@ -12,7 +12,7 @@
 
 {% macro path_row(path, size, note=None) %}
 <li class="path-row">
-  <span class="path">{{ path }}</span>
+  <span class="path" title="{{ path }}">{{ path|breakable }}</span>
   <span class="path-size">{{ size }}</span>
   {% if note %}<span class="path-note">{{ note }}</span>{% endif %}
 </li>
@@ -43,14 +43,6 @@
     {{ state_panel('empty', 'No scan yet', 'The first scan starts about a minute after Headroom starts, then runs every few hours.', glyph='clock') }}
   </section>
 {% else %}
-  <section id="folders" aria-labelledby="folders-title">
-    <h2 id="folders-title" class="group-title">Largest folders {{ info('Sonarr and Radarr hard-link files from your downloads into your libraries. Those files only free space once every copy is gone, so “frees” shows what deleting a folder would actually give back.', 'Why some folders free less than their size') }}</h2>
-    <div class="group folders" data-folders data-src="{{ url_for('preview.api_directories') }}">
-      <nav class="crumbs" aria-label="Folder path" data-crumbs hidden></nav>
-      <ol class="dirs" data-dirs><li class="dirs-empty">Loading folders…</li></ol>
-    </div>
-  </section>
-
   {% set L = report.leftovers %}
   <section id="cleanup" aria-labelledby="cleanup-title">
     <h2 id="cleanup-title" class="group-title">Clean up</h2>
@@ -69,7 +61,7 @@
           <p>In your download folders but not part of any of your {{ L.torrents }} torrents. Usually data from torrents removed without their files.</p>
           <ol class="paths">
             {% for it in L['items'] %}
-            {{ path_row('~/' ~ it.path ~ ('/' if it.is_dir else ''), it.bytes|size, frees_note(it) or ('Changed ' ~ (it.mtime|ago))) }}
+            {{ path_row('~/' ~ it.path ~ ('/' if it.is_dir else ''), it.freeable|size, frees_note(it) or ('Changed ' ~ (it.mtime|ago))) }}
             {% endfor %}
           </ol>
           {% endif %}
@@ -111,13 +103,21 @@
             <li class="path-row">
               <span class="dup-title">{{ g.paths|length }} copies of {{ g.bytes|size }}</span>
               <span class="path-size">saves {{ g.saving|size }}</span>
-              {% for p in g.paths %}<span class="path path-note">~/{{ p }}</span>{% endfor %}
+              {% for p in g.paths %}<span class="path path-note" title="~/{{ p }}">{{ ('~/' ~ p)|breakable }}</span>{% endfor %}
             </li>
             {% endfor %}
           </ol>
           {% else %}<p>No duplicates found.</p>{% endif %}
         </div>
       </details>
+    </div>
+  </section>
+
+  <section id="folders" aria-labelledby="folders-title">
+    <h2 id="folders-title" class="group-title">Largest folders {{ info('Sonarr and Radarr hard-link files from your downloads into your libraries. Those files only free space once every copy is gone, so “frees” shows what deleting a folder would actually give back.', 'Why some folders free less than their size') }}</h2>
+    <div class="group folders" data-folders data-src="{{ url_for('preview.api_directories') }}">
+      <nav class="crumbs" aria-label="Folder path" data-crumbs hidden></nav>
+      <ol class="dirs" data-dirs><li class="dirs-empty">Loading folders…</li></ol>
     </div>
   </section>
 

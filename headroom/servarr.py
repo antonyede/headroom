@@ -109,12 +109,23 @@ class ArrClient:
     def _headers(self) -> Dict[str, str]:
         return {"X-Api-Key": self.api_key}
 
+    def get_bytes(self, path: str) -> tuple:
+        return request_bytes(self.service, _join(self.url, path),
+                             headers=self._headers(), timeout=self.timeout,
+                             secrets=(self.api_key,))
+
     def get(self, path: str, query: Optional[Dict[str, Any]] = None) -> Any:
         url = _join(self.url, path)
         if query:
             url += "?" + urllib.parse.urlencode(query)
         return request_json(self.service, url, headers=self._headers(),
                             timeout=self.timeout, secrets=(self.api_key,))
+
+    def post(self, path: str, body: Any, timeout: Optional[float] = None) -> Any:
+        return request_json(self.service, _join(self.url, path), method="POST",
+                            headers=self._headers(), body=body,
+                            timeout=self.timeout if timeout is None else timeout,
+                            secrets=(self.api_key,))
 
     def put(self, path: str, body: Any) -> Any:
         return request_json(self.service, _join(self.url, path), method="PUT",

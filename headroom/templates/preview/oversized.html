@@ -1,17 +1,16 @@
 {% extends "preview/base.html" %}
-{% from "preview/_macros.html" import icon, info, state_panel, skeleton_rows, poster, watch_history, open_in %}
+{% from "preview/_macros.html" import icon, info, state_panel, skeleton_rows, poster, watch_history, row_menu %}
 {% block title %}Oversized{% endblock %}
 
 {% block content %}
 <header class="page-head">
   <h1>Oversized</h1>
   {% if state == 'ready' and oversized %}
-  <p class="lede"><span data-oversized-count>{{ summary.oversized_count }}</span> big files. Smaller versions would save about <strong data-oversized-bytes>{{ summary.oversized_bytes|size }}</strong>. {{ info('Files at least twice the usual size for their length and resolution, and at least 5 GB over, watched once or never. Favourites are left alone.\nA large remux can be exactly what you want, so these are only suggestions.', 'What appears here') }}</p>
+  <p class="lede"><span data-oversized-count>{{ summary.oversized_count }}</span> big files. Smaller versions would save about <strong data-oversized-bytes>{{ summary.oversized_bytes|size }}</strong>. {{ info('Files at least twice the target size for their length and resolution. A film also has to be at least 2 GB over. A TV season lists only the episodes that qualify, and only when those episodes are at least 2 GB over together. Watch history and favourites do not decide this list. A Keep still leaves the title off.', 'What appears here') }}</p>
   {% else %}
-  <p class="lede">Big files that get little use.</p>
+  <p class="lede">Big files compared with a typical copy of the same length and resolution.</p>
   {% endif %}
 </header>
-
 {% if state == 'loading' %}
   {{ skeleton_rows(5) }}
 {% elif state == 'error' %}
@@ -21,19 +20,30 @@
   </section>
 {% elif not oversized %}
   <section class="card">
-    {{ state_panel('empty', 'Nothing worth shrinking', 'No large file is sitting mostly unused.', glyph='check') }}
+    {{ state_panel('empty', 'Nothing worth shrinking', 'No file is far enough over a typical copy.', glyph='check') }}
   </section>
 {% else %}
   {% set largest = oversized|map(attribute='bytes')|max %}
-  <h2 class="sr-only">Large versions</h2>
+  <div class="list-head">
+    <label class="check">
+      <input type="checkbox" data-select-all-swaps>
+      <span>Select all</span>
+    </label>
+  </div>
+  <h2 class="sr-only">Oversized</h2>
   <ul class="group">
     {% for item in oversized %}
     <li class="item big-item" data-id="{{ item.id }}" data-savings="{{ item.savings_bytes }}">
+      <label class="check swap-check">
+        <input type="checkbox" data-swap value="{{ item.id }}" data-save="{{ item.savings_bytes }}" data-title="{{ item.title }}{% if item.subtitle %} {{ item.subtitle }}{% endif %}" data-bytes="{{ item.bytes }}">
+        <span class="sr-only">Select {{ item.title }}</span>
+      </label>
       <button type="button" class="item-main" aria-expanded="false" aria-controls="big-{{ item.id }}">
         {{ poster('movie' if item.kind == 'movie' else 'show', item.poster_url) }}
         <span class="item-text">
-          <span class="item-title">{{ item.title }} <span class="item-subtitle">{{ item.subtitle }}</span></span>
+          <span class="item-heading"><span class="item-title">{{ item.title }}</span>{% if item.subtitle %} <span class="item-subtitle">{{ item.subtitle }}</span>{% endif %}</span>
           <span class="item-meta"><span class="badge">{{ item.quality }}</span> Save about {{ item.savings_bytes|size }}</span>
+        <span class="compare-legend">Current {{ item.bytes|size }} → Typical {{ item.typical_bytes|size }}</span>
         </span>
         <span class="item-size">{{ item.bytes|size }}</span>
         {{ icon('chevron', 'row-chevron') }}
@@ -48,18 +58,69 @@
       <div class="item-detail" id="big-{{ item.id }}" hidden>
         {% if item.summary %}<p class="index-line">{{ item.summary }}</p>{% endif %}
         <h3>Watch history</h3>
-        <div data-item-history data-id="{{ item.id }}" data-pending="{{ '1' if item.history_pending else '0' }}"
+        <div data-item-history data-id="{{ item.id }}" data-pending="{{ '1' if item.history_pending or item.watchers else '0' }}"
              data-url="{{ url_for('preview.api_item_history') }}">
         {{ watch_history(item) }}
         </div>
         <div class="detail-foot">
-          {{ open_in(item.links, item.title) }}
-          <button type="button" class="tip-btn btn btn-small" data-tip="{{ item.resolution }} · {{ item.codec }}&#10;{{ '%.0f'|format(item.bitrate_mbps) }} Mbps&#10;{% if item.runtime_min >= 60 %}{{ item.runtime_min // 60 }} h {% endif %}{{ item.runtime_min % 60 }} min{% if item.episodes %} · {{ item.episodes }} episodes{% endif %}">File details</button>
-          <button type="button" class="btn btn-small" disabled>Replace with smaller (soon)</button>
+          {{ row_menu(item.title, item.links, item.resolution ~ ' · ' ~ item.codec) }}
+          <button type="button" class="btn btn-small" data-replace data-swap-one="1" data-id="{{ item.id }}" data-efficient="0" data-title="{{ item.title }}" data-bytes="{{ item.bytes }}" data-quality="{{ item.quality or '' }}" data-save="{{ item.savings_bytes }}">Swap for a smaller version</button>
+          <span class="item-meta" data-replace-pending hidden>Downloading smaller version</span>
         </div>
       </div>
     </li>
     {% endfor %}
   </ul>
+  <div class="dock" data-swap-dock role="region" aria-label="Selected titles" hidden>
+    <p aria-live="polite"><strong data-swap-count></strong><span data-swap-bytes></span></p>
+    <button type="button" class="btn btn-quiet" data-swap-clear>Clear selection</button>
+    <button type="button" class="btn btn-primary" data-swap-bulk data-swap-oversized="1">Swap for a smaller version</button>
+  </div>
+  <p class="footnote" data-swap-status data-swap-result></p>
 {% endif %}
+{% endblock %}
+
+{% block overlays %}
+<dialog class="sheet file-sheet" data-file-dialog aria-labelledby="file-sheet-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <h2 id="file-sheet-title">File details</h2>
+      <button type="button" class="icon-btn" data-file-close aria-label="Close">{{ icon('close') }}</button>
+    </header>
+    <div class="sheet-scroll" data-file-body></div>
+  </div>
+</dialog>
+
+<dialog class="sheet" data-replace-sheet aria-labelledby="replace-title"
+        data-search="{{ url_for('preview.api_replace_search') }}"
+        data-grab="{{ url_for('preview.api_replace_grab') }}"
+        data-add="{{ url_for('preview.api_replace_add') }}"
+        data-status="{{ url_for('preview.api_replace_status') }}">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <h2 id="replace-title" data-replace-heading>Swap for a smaller version</h2>
+      <button type="button" class="icon-btn" data-replace-close aria-label="Cancel">{{ icon('close') }}</button>
+    </header>
+    <div class="sheet-scroll" data-replace-body>
+      <p class="card-sub">Searching…</p>
+    </div>
+  </div>
+</dialog>
+
+<dialog class="sheet" data-swap-sheet aria-labelledby="swap-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <h2 id="swap-title" data-swap-heading>Swap for a smaller version</h2>
+      <button type="button" class="icon-btn" data-swap-close aria-label="Cancel">{{ icon('close') }}</button>
+    </header>
+    <div class="sheet-scroll">
+      <p class="card-sub" data-swap-progress></p>
+      <ul class="sheet-list" data-swap-list></ul>
+    </div>
+    <footer class="sheet-actions">
+      <button type="button" class="btn" data-swap-close>Cancel</button>
+      <button type="button" class="btn btn-primary" data-swap-confirm>Swap</button>
+    </footer>
+  </div>
+</dialog>
 {% endblock %}

@@ -50,12 +50,13 @@ def build_command() -> List[str]:
 
 def scan(path: str, excludes: Sequence[str], timeout: int, depth: int = 4,
          watch: Sequence[str] = (), junk: Sequence[Tuple[str, str]] = (),
-         top_files: int = 25, dup_min: int = 0) -> Dict:
+         top_files: int = 25, dup_min: int = 0, previous: Dict = None) -> Dict:
     if not os.path.isdir(path):
         raise ScanError("Not a directory: %s" % path)
     params = {"root": path, "depth": depth, "excludes": list(excludes),
               "watch": list(watch), "junk": [list(j) for j in junk],
-              "top_files": top_files, "dup_min": dup_min}
+              "top_files": top_files, "dup_min": dup_min,
+              "previous": previous or {}}
     try:
         proc = subprocess.run(build_command(), input=json.dumps(params),
                               capture_output=True, text=True, timeout=timeout,

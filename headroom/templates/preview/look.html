@@ -1,0 +1,200 @@
+{% extends "preview/base.html" %}
+{% from "preview/_macros.html" import icon, page_head, state_panel, row_menu %}
+{% block title %}{{ look_title }}{% endblock %}
+
+{% block content %}
+{{ page_head(look_title) }}
+{% include "preview/_reclaim_tabs.html" %}
+<p class="back-link"><a href="{{ url_for('preview.reclaim') }}">‹ Reclaim</a></p>
+
+{% if look_kind == 'incomplete' %}
+<p class="lede">Partial downloads left behind. Files still downloading in Transmission are not listed. Deleting cannot be undone.</p>
+{% elif look_kind == 'h264' %}
+<p class="lede">H.264 copies. A smaller HEVC or AV1 file might save about {{ look.h264.saving_bytes|size }}. That figure is an estimate. Headroom does not transcode on the seedbox.</p>
+{% elif look_kind == 'duplicates' %}
+<p class="lede">Second copies of films and episodes already on the list. Deleting one removes only that file, and its torrent if it has one.</p>
+{% elif look_kind == 'music' %}
+<p class="lede">{{ look.music.count|count }} music files.</p>
+{% endif %}
+
+{% set block = look[look_kind] %}
+{% if not block['items'] %}
+<section class="card">
+  {{ state_panel('empty', 'Nothing here', 'This list is empty.', glyph='check') }}
+</section>
+{% elif look_kind == 'duplicates' %}
+<div class="list-head">
+  <label class="check">
+    <input type="checkbox" data-select-all-duplicates>
+    <span>Select all</span>
+  </label>
+</div>
+<ul class="group" data-duplicates>
+  {% for item in block['items'] %}
+  <li class="look-item" data-id="{{ item.id }}" data-path="{{ item.path }}" data-bytes="{{ item.bytes }}">
+    <label class="row partial-row">
+      <input type="checkbox" value="{{ item.id }}" data-duplicate>
+      <span class="row-text"><span class="row-title">{{ item.title }}</span><span class="row-sub file-name" title="{{ item.path }}">{{ item.path }}</span>{% if item.kept_label %}<span class="row-sub">Keep {{ item.kept_label }}</span>{% endif %}</span>
+      <span class="row-value">{{ item.bytes|size }}</span>
+    </label>
+    {{ row_menu(item.title, [], item.path) }}
+  </li>
+  {% endfor %}
+</ul>
+<div class="dock" data-duplicate-dock role="region" aria-label="Selected copies" hidden>
+  <p aria-live="polite"><strong data-duplicate-count></strong></p>
+  <button type="button" class="btn btn-quiet" data-duplicate-clear>Clear</button>
+  <button type="button" class="btn btn-primary" data-duplicate-review
+          data-plan="{{ url_for('preview.api_remove_plan') }}"
+          data-delete="{{ url_for('preview.api_remove') }}"
+          {% if not can_delete %}disabled{% endif %}>Review deletion…</button>
+  {% if not can_delete %}<p class="dock-reason">{{ delete_tip }}</p>{% endif %}
+</div>
+<p class="footnote" data-duplicate-status></p>
+{% elif look_kind == 'incomplete' %}
+<div class="list-head">
+  <label class="check">
+    <input type="checkbox" data-select-all-partials>
+    <span>Select all</span>
+  </label>
+</div>
+<ul class="group" data-partials>
+  {% for item in block['items'] %}
+  <li class="look-item" data-path="{{ item.path }}" data-bytes="{{ item.bytes }}" data-quality="" data-codec="" data-added="" data-manager="" data-year="">
+    <label class="row partial-row">
+      <input type="checkbox" value="{{ item.id }}" data-partial>
+      {% set parts = item.name|filename_parts %}
+      <span class="row-text"><span class="row-title file-name" title="{{ item.name }}"><span class="file-name-start">{{ parts[0] }}</span><span class="file-name-end">{{ parts[1] }}</span></span><span class="row-sub">Incomplete download</span></span>
+      <span class="row-value">{{ item.bytes|size }}</span>
+    </label>
+    {{ row_menu(item.name, [], item.path) }}
+  </li>
+  {% endfor %}
+</ul>
+<div class="dock" data-partial-dock role="region" aria-label="Selected files" hidden>
+  <p aria-live="polite"><strong data-partial-count></strong><span data-partial-bytes></span></p>
+  <button type="button" class="btn btn-quiet" data-partial-clear>Clear</button>
+  <button type="button" class="btn btn-primary" data-partial-review
+          data-plan="{{ url_for('preview.api_incomplete_plan') }}"
+          data-delete="{{ url_for('preview.api_incomplete_delete') }}"
+          {% if not can_delete %}disabled{% endif %}>Review deletion…</button>
+  {% if not can_delete %}<p class="dock-reason">{{ delete_tip }}</p>{% endif %}
+</div>
+<p class="footnote" data-partial-status></p>
+{% else %}
+{% if look_kind == 'h264' %}
+<div class="list-head">
+  <label class="check">
+    <input type="checkbox" data-select-all-swaps>
+    <span>Select all</span>
+  </label>
+</div>
+{% endif %}
+<ul class="group">
+  {% for item in block['items'] %}
+  <li class="look-item" data-id="{{ item.id }}" data-quality="{{ item.quality or '' }}" data-path="">
+    <div class="row look-row">
+      {% if look_kind == 'h264' %}
+      <label class="check"><input type="checkbox" data-swap value="{{ item.id }}" data-save="{{ item.saving_bytes }}" data-title="{{ item.title }}" data-bytes="{{ item.bytes }}"><span class="sr-only">Select {{ item.title }}</span></label>
+      {% endif %}
+      <span class="row-text">
+        <span class="row-heading"><span class="row-title">{{ item.title or item.name }}</span>{% if item.subtitle and look_kind != 'h264' %} <span class="item-subtitle">{{ item.subtitle }}</span>{% endif %}</span>
+        <span class="row-sub">{% if look_kind == 'h264' and item.subtitle %}{{ item.subtitle }}{% if item.quality %} · {% endif %}{% endif %}{% if item.files %}{{ item.files|count }} files{% elif item.quality %}{{ item.quality }}{% endif %}</span>
+        {% if look_kind == 'h264' and item.saving_bytes %}<span class="row-sub save-about">Save about {{ item.saving_bytes|size }}</span>{% endif %}
+      </span>
+      <span class="row-value">{{ item.bytes|size }}</span>
+      {% if look_kind == 'h264' %}
+      <button type="button" class="btn btn-small" data-replace data-id="{{ item.id }}" data-efficient="1" data-title="{{ item.title }}" data-bytes="{{ item.bytes }}" data-quality="{{ item.quality or '' }}">Swap</button>
+      {% endif %}
+    </div>
+    {{ row_menu(item.title or item.name, item.links) }}
+    <span class="item-meta" data-replace-pending hidden>Downloading smaller version</span>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% if look_kind == 'h264' and block['items'] %}
+<div class="dock" data-swap-dock role="region" aria-label="Selected titles" hidden>
+  <p aria-live="polite"><strong data-swap-count></strong><span data-swap-bytes></span></p>
+  <button type="button" class="btn btn-quiet" data-swap-clear>Clear selection</button>
+  <button type="button" class="btn btn-primary" data-swap-bulk>Swap H.264 for smaller HEVC</button>
+</div>
+<p class="footnote" data-swap-status></p>
+{% endif %}
+{% endblock %}
+
+{% block overlays %}
+<dialog class="sheet file-sheet" data-file-dialog aria-labelledby="file-sheet-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <h2 id="file-sheet-title">File details</h2>
+      <button type="button" class="icon-btn" data-file-close aria-label="Close">{{ icon('close') }}</button>
+    </header>
+    <div class="sheet-scroll" data-file-body></div>
+  </div>
+</dialog>
+
+<dialog class="sheet" data-replace-sheet aria-labelledby="replace-title"
+        data-search="{{ url_for('preview.api_replace_search') }}"
+        data-grab="{{ url_for('preview.api_replace_grab') }}"
+        data-add="{{ url_for('preview.api_replace_add') }}"
+        data-status="{{ url_for('preview.api_replace_status') }}">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <h2 id="replace-title" data-replace-heading>Replace with smaller</h2>
+      <button type="button" class="icon-btn" data-replace-close aria-label="Cancel">{{ icon('close') }}</button>
+    </header>
+    <div class="sheet-scroll" data-replace-body>
+      <p class="card-sub">Searching…</p>
+    </div>
+  </div>
+</dialog>
+<dialog class="sheet" data-duplicate-sheet aria-labelledby="duplicate-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <h2 id="duplicate-title" data-duplicate-heading>Review deletion</h2>
+      <button type="button" class="icon-btn" data-duplicate-close aria-label="Cancel">{{ icon('close') }}</button>
+    </header>
+    <div class="sheet-scroll">
+      <p data-duplicate-sheet-text></p>
+      <ul class="confirm-names" data-duplicate-names></ul>
+    </div>
+    <footer class="sheet-actions">
+      <button type="button" class="btn" data-duplicate-close>Cancel</button>
+      <button type="button" class="btn btn-danger" data-duplicate-confirm>Delete</button>
+    </footer>
+  </div>
+</dialog>
+<dialog class="sheet" data-partial-sheet aria-labelledby="partial-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <h2 id="partial-title" data-partial-heading>Review deletion</h2>
+      <button type="button" class="icon-btn" data-partial-close aria-label="Cancel">{{ icon('close') }}</button>
+    </header>
+    <div class="sheet-scroll">
+      <p data-partial-sheet-text></p>
+      <ul class="confirm-names" data-partial-names></ul>
+    </div>
+    <footer class="sheet-actions">
+      <button type="button" class="btn" data-partial-close>Cancel</button>
+      <button type="button" class="btn btn-danger" data-partial-confirm>Delete</button>
+    </footer>
+  </div>
+</dialog>
+<dialog class="sheet" data-swap-sheet aria-labelledby="swap-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <h2 id="swap-title">Review replacements</h2>
+      <button type="button" class="icon-btn" data-swap-close aria-label="Cancel">{{ icon('close') }}</button>
+    </header>
+    <div class="sheet-scroll">
+      <p class="card-sub" data-swap-progress></p>
+      <ul class="sheet-list" data-swap-list></ul>
+    </div>
+    <footer class="sheet-actions">
+      <button type="button" class="btn" data-swap-close>Cancel</button>
+      <button type="button" class="btn btn-primary" data-swap-confirm>Swap</button>
+    </footer>
+  </div>
+</dialog>
+{% endblock %}

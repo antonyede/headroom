@@ -1,0 +1,775 @@
+"""Search for a smaller release and grab that release.
+
+The current file stays in place until a replacement download exists. A failed
+grab leaves the library untouched. If Radarr or Sonarr will not import the
+smaller file over the current one, the old file is removed only after the
+replacement download is on disk, then the import is retried. The title stays
+monitored. There is no undo.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from typing import Any, Dict, List, Optional
+
+from . import library, match, transmission
+from .config import Config
+from .preview import model
+from .radarr import Radarr
+from .servarr import ServiceError
+from .sonarr import Sonarr
+
+# A candidate must be clearly smaller, and not a big resolution drop.
+MIN_SAVE_RATIO = 0.15
+_QUEUE_GAP = 15
+_queue_checked = {"at": 0.0}
+
+
+class ReplaceError(RuntimeError):
+    def __init__(self, message: str, status: int = 400):
+        self.status = status
+        super().__init__(message)
+
+
+def _entry(item_id: str) -> Dict[str, Any]:
+    for entry in model.library_entries():
+        if entry.get("id") == item_id:
+            return entry
+        for season in entry.get("seasons") or []:
+            if season.get("id") == item_id:
+                row = dict(entry)
+                row["season"] = season
+                row["id"] = item_id
+                row["kind"] = "season"
+                row["bytes"] = season.get("bytes") or 0
+                row["codec"] = season.get("codec") or entry.get("codec") or ""
+                row["quality"] = season.get("quality") or ""
+                return row
+    raise ReplaceError("Unknown title.", 404)
+
+
+def _resolution_rank(text: Any) -> int:
+    label = model.resolution_label(text) or str(text or "")
+    if "2160" in label or "4k" in label.lower():
+        return 2160
+    if "1080" in label:
+        return 1080
+    if "720" in label:
+        return 720
+    if "480" in label or "576" in label:
+        return 480
+    return 0
+
+
+def _swap_resolution_rank(text: Any) -> int:
+    """Resolution for a swap. Unknown stays 0 instead of assuming 1080p."""
+    if text in (None, "", 0, "0"):
+        return 0
+    label = model.oversized_resolution(text, None, None, str(text))
+    if label == "2160p":
+        return 2160
+    if label == "1080p":
+        return 1080
+    if label == "720p":
+        return 720
+    if label == "480p":
+        return 480
+    return 0
+
+
+def _codec_ok(release: Dict, want_efficient: bool) -> bool:
+    if not want_efficient:
+        return True
+    family = model.codec_family(
+        release.get("videoCodec")
+        or ((release.get("quality") or {}).get("quality") or {}).get("name")
+        or release.get("title")
+    )
+    title = str(release.get("title") or "").lower()
+    if family in ("HEVC", "AV1"):
+        return True
+    return any(token in title for token in ("x265", "hevc", "h265", "h.265", "av1"))
+
+
+def _release_hdr(release: Dict) -> bool:
+    text = " ".join([
+        str(release.get("title") or ""),
+        str(release.get("qualityName") or ""),
+        str(((release.get("quality") or {}).get("quality") or {}).get("name") or ""),
+    ]).upper()
+    return "HDR" in text or "DV" in text or "DOVI" in text
+
+
+def _candidate(release: Dict, current_bytes: int, current_res: int,
+               min_save: Optional[int] = None, expected: Optional[int] = None,
+               hdr: bool = False, swap: bool = False) -> Optional[Dict]:
+    size = int(release.get("size") or 0)
+    if size <= 0 or current_bytes <= 0:
+        return None
+    saved = current_bytes - size
+    quality = ((release.get("quality") or {}).get("quality")) or {}
+    res = _resolution_rank(quality.get("resolution") or release.get("qualityName") or release.get("title"))
+    if swap:
+        res = _swap_resolution_rank(
+            quality.get("resolution") or release.get("qualityName") or release.get("title"))
+        if size > int(current_bytes * 0.70):
+            return None
+        if expected and size > int(expected * 1.25):
+            return None
+        if current_res and (not res or res != current_res):
+            return None
+        if hdr and not _release_hdr(release):
+            return None
+    else:
+        if min_save is not None:
+            if saved < int(min_save):
+                return None
+        elif size > current_bytes * (1.0 - MIN_SAVE_RATIO):
+            return None
+        if current_res and res and res < current_res and not (current_res >= 2160 and res >= 1080):
+            return None
+    codec = model.codec_family(release.get("videoCodec") or release.get("title"))
+    return {
+        "guid": release.get("guid"),
+        "indexer_id": release.get("indexerId"),
+        "indexer": release.get("indexer") or "",
+        "title": release.get("title") or "",
+        "bytes": size,
+        "saved_bytes": current_bytes - size,
+        "codec": codec if codec != "Other" else (release.get("videoCodec") or ""),
+        "resolution": model.resolution_label(quality.get("resolution")) or "",
+        "seeders": int(release.get("seeders") or 0),
+        "quality": quality.get("name") or "",
+    }
+
+
+def _rank(rows: List[Dict]) -> List[Dict]:
+    rows.sort(key=lambda row: (-int(row["saved_bytes"]), -int(row["seeders"]), row["bytes"]))
+    if rows:
+        rows[0]["recommended"] = True
+    return rows
+
+
+def _target_save(entry: Dict, swap: bool) -> Optional[int]:
+    if not swap:
+        return None
+    item_id = str(entry.get("id") or "")
+    view = model._RUNTIME.get("view") or {}
+    for row in view.get("oversized") or []:
+        if row.get("id") == item_id and int(row.get("savings_bytes") or 0) > 0:
+            return int(row["savings_bytes"])
+    size = int(entry.get("bytes") or 0)
+    runtime = int(entry.get("_runtime_min") or 0)
+    resolution = entry.get("_resolution") or ""
+    kind = "tv" if str(item_id).startswith("season-") else "movie"
+    expected = model.oversized_expected(kind, runtime, resolution) if runtime and resolution else 0
+    if expected and size > expected:
+        return size - expected
+    return max(int(size * MIN_SAVE_RATIO), 1)
+
+
+def search(cfg: Config, item_id: str, efficient: bool = False, swap: bool = False) -> Dict[str, Any]:
+    entry = _entry(item_id)
+    if str(item_id).startswith("plex-"):
+        return {
+            "id": item_id,
+            "title": entry.get("title"),
+            "plex_only": True,
+            "can_add": bool(_tmdb_id(entry)),
+            "message": "Replace needs this film in Radarr. Add it, then search again.",
+            "releases": [],
+        }
+    current = int(entry.get("bytes") or 0)
+    current_res = _resolution_rank(entry.get("quality") or entry.get("_resolution"))
+    target = _target_save(entry, swap)
+    basis = _swap_basis(item_id) if swap else None
+    expected = int((basis or {}).get("typical_bytes") or 0) or None
+    hdr = bool((basis or {}).get("hdr"))
+    if swap and basis:
+        current = int(basis.get("bytes") or current)
+        if basis.get("resolution") and basis.get("resolution") != "Mixed":
+            current_res = _swap_resolution_rank(basis.get("resolution")) or current_res
+        if basis.get("savings_bytes"):
+            target = int(basis["savings_bytes"])
+    if library.source_of(cfg) != "live":
+        releases = _fixture_releases(
+            current, efficient, target, expected, swap, hdr,
+            (basis or {}).get("resolution") or "")
+        payload = {
+            "id": item_id, "title": entry.get("title"), "releases": releases,
+            "plex_only": False, "current_bytes": current, "target_save": target,
+        }
+        if swap and not releases:
+            payload["message"] = "No smaller release found"
+        return payload
+    try:
+        found = _live_candidates(
+            cfg, entry, current, current_res, efficient, target, expected, hdr, swap, basis)
+    except ServiceError as exc:
+        raise ReplaceError(str(exc), 502) from None
+    payload = {
+        "id": item_id,
+        "title": entry.get("title"),
+        "releases": _rank(found)[:12],
+        "plex_only": False,
+        "current_bytes": current,
+        "target_save": target,
+    }
+    if swap and not payload["releases"]:
+        payload["message"] = "No smaller release found"
+    return payload
+
+
+def _accept(release: Dict, current: int, current_res: int, efficient: bool,
+            target: Optional[int], expected: Optional[int] = None, hdr: bool = False,
+            swap: bool = False) -> Optional[Dict]:
+    if release.get("rejected"):
+        return None
+    if not swap and not _codec_ok(release, efficient):
+        return None
+    row = _candidate(release, current, current_res, target, expected, hdr, swap)
+    if row and row.get("guid") and row.get("indexer_id") is not None:
+        return row
+    return None
+
+
+def _swap_basis(item_id: str) -> Optional[Dict]:
+    view = model._RUNTIME.get("view") or {}
+    rows = view.get("oversized")
+    if not rows and model._RUNTIME.get("payloads") is not None:
+        rows = model.build_oversized()
+    elif not rows and not model._RUNTIME.get("live"):
+        rows = model.build_oversized()
+    for row in rows or []:
+        if row.get("id") == item_id:
+            return row
+    return None
+
+
+def _live_candidates(cfg: Config, entry: Dict, current: int, current_res: int,
+                     efficient: bool, target: Optional[int], expected: Optional[int] = None,
+                     hdr: bool = False, swap: bool = False, basis: Optional[Dict] = None) -> List[Dict]:
+    item_id = str(entry.get("id") or "")
+    if item_id.startswith("movie-"):
+        radarr = Radarr(cfg.radarr_url, cfg.radarr_api_key, timeout=90)
+        raw = radarr.releases(int(item_id.split("-", 1)[1]))
+        return [row for row in (
+            _accept(item, current, current_res, efficient, target, expected, hdr, swap) for item in raw
+        ) if row]
+    if not item_id.startswith("season-"):
+        raise ReplaceError("This item cannot be replaced.")
+    _prefix, series_id, season = item_id.split("-")
+    sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key, timeout=90)
+    partial = bool((basis or {}).get("partial_season"))
+    if not partial:
+        packs = sonarr.releases(series_id=int(series_id), season_number=int(season))
+        found = [row for row in (
+            _accept(item, current, current_res, efficient, target, expected, hdr, swap) for item in packs
+        ) if row]
+        if found:
+            return found
+    return _episode_bundle(
+        sonarr, int(series_id), int(season), current, current_res, efficient, target, expected, hdr, swap, basis)
+
+
+def _episode_expected(episode: Dict) -> Optional[int]:
+    info = episode.get("episodeFile") or {}
+    media = info.get("mediaInfo") or {}
+    quality = ((info.get("quality") or {}).get("quality")) or {}
+    runtime = model.oversized_runtime_min(media.get("runTime"), episode.get("runtime"))
+    resolution = model.oversized_resolution(
+        quality.get("resolution"), None, None, info.get("path") or "")
+    expected = model.oversized_expected("tv", runtime, resolution)
+    return expected or None
+
+
+def _episode_bundle(sonarr: Sonarr, series_id: int, season: int, current: int, current_res: int,
+                    efficient: bool, target: Optional[int], expected: Optional[int] = None,
+                    hdr: bool = False, swap: bool = False, basis: Optional[Dict] = None) -> List[Dict]:
+    wanted = {match.norm_path(path) for path in (basis or {}).get("flagged_paths") or [] if path}
+    episodes = [
+        ep for ep in sonarr.episodes(series_id, include_file=True)
+        if int(ep.get("seasonNumber") or -1) == season and ep.get("hasFile") and ep.get("id")
+    ]
+    if wanted:
+        episodes = [
+            ep for ep in episodes
+            if match.norm_path(((ep.get("episodeFile") or {}).get("path")) or "") in wanted
+        ]
+    if not episodes:
+        return []
+    chosen = []
+    for episode in episodes:
+        raw = sonarr.releases(episode_id=int(episode["id"]))
+        info = episode.get("episodeFile") or {}
+        file_bytes = int(info.get("size") or 0) or max(current // max(len(episodes), 1), 1)
+        episode_expected = _episode_expected(episode) if swap else None
+        options = []
+        for release in raw:
+            row = _accept(release, file_bytes, current_res, efficient, None, episode_expected, hdr, swap)
+            if row:
+                options.append(row)
+        if not options:
+            return []
+        options.sort(key=lambda row: (-int(row["saved_bytes"]), -int(row["seeders"])))
+        chosen.append(options[0])
+    new_bytes = sum(int(row["bytes"]) for row in chosen)
+    saved = current - new_bytes
+    if saved <= 0:
+        return []
+    if swap:
+        if new_bytes > int(current * 0.70):
+            return []
+        if expected and new_bytes > int(expected * 1.25):
+            return []
+    elif target is not None and saved < int(target):
+        return []
+    elif target is None and new_bytes > current * (1.0 - MIN_SAVE_RATIO):
+        return []
+    best = chosen[0]
+    return [{
+        "guid": "episodes:%s" % ",".join(str(row["guid"]) for row in chosen),
+        "indexer_id": best.get("indexer_id"),
+        "indexer": best.get("indexer") or "",
+        "title": "Smaller episode releases",
+        "bytes": new_bytes,
+        "saved_bytes": saved,
+        "codec": best.get("codec") or "",
+        "resolution": best.get("resolution") or "",
+        "seeders": min(int(row.get("seeders") or 0) for row in chosen),
+        "quality": best.get("quality") or "",
+        "episodes": chosen,
+    }]
+
+
+def grab(cfg: Config, store, item_id: str, guid: str, indexer_id: int,
+         episodes: Optional[List[Dict]] = None) -> Dict[str, Any]:
+    entry = _entry(item_id)
+    if str(item_id).startswith("plex-"):
+        raise ReplaceError("Add this film to Radarr before replacing it.")
+    current = int(entry.get("bytes") or 0)
+    job = {
+        "state": "grabbing",
+        "title": entry.get("title"),
+        "at": int(time.time()),
+        "current_bytes": current,
+        "guid": guid,
+        "indexer_id": indexer_id,
+    }
+    if library.source_of(cfg) != "live":
+        job["state"] = "grabbed"
+        job["message"] = "Grabbed. The sample keeps the current file until a smaller version would be imported."
+        if store is not None:
+            store.save_replace_job(item_id, job)
+        return {"ok": True, "pending": False, "fixture": True, "state": "grabbed",
+                "message": job["message"]}
+    try:
+        _grab_release(cfg, item_id, guid, indexer_id, episodes)
+    except ServiceError as exc:
+        if store is not None:
+            store.save_replace_job(item_id, {
+                "state": "failed", "title": entry.get("title"), "at": int(time.time()),
+                "current_bytes": current,
+                "message": "The grab failed, so the current file was left in place.",
+            })
+        raise ReplaceError("The grab failed, so the current file was left in place. %s" % exc, 502) from None
+    job["state"] = "downloading"
+    job["message"] = "Grabbed. The current file stays until the smaller version is imported."
+    if store is not None:
+        store.save_replace_job(item_id, job)
+        _start_finish(cfg, store, item_id)
+    return {
+        "ok": True,
+        "pending": True,
+        "state": "downloading",
+        "message": job["message"],
+    }
+
+
+def _grab_release(cfg: Config, item_id: str, guid: str, indexer_id: int,
+                  episodes: Optional[List[Dict]]) -> None:
+    if item_id.startswith("movie-"):
+        Radarr(cfg.radarr_url, cfg.radarr_api_key).grab(guid, indexer_id)
+        return
+    sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key)
+    if episodes:
+        for row in episodes:
+            sonarr.grab(str(row.get("guid") or ""), int(row.get("indexer_id") or 0))
+        return
+    sonarr.grab(guid, indexer_id)
+
+
+def _start_finish(cfg: Config, store, item_id: str) -> None:
+    thread = threading.Thread(target=_finish_swap, args=(cfg, store, item_id), daemon=True)
+    thread.start()
+
+
+def _finish_swap(cfg: Config, store, item_id: str) -> None:
+    for _ in range(40):
+        time.sleep(3)
+        try:
+            if advance_swap(cfg, store, item_id):
+                return
+        except Exception:
+            return
+
+
+def advance_swap(cfg: Config, store, item_id: str) -> bool:
+    """Move one swap forward. Returns True when the job is finished."""
+    jobs = store.replace_jobs() if store is not None else {}
+    job = dict(jobs.get(item_id) or {})
+    if job.get("state") in ("grabbed", "failed", "no_release"):
+        return True
+    if library.source_of(cfg) != "live":
+        job["state"] = "grabbed"
+        store.save_replace_job(item_id, job)
+        return True
+    try:
+        entry = _entry(item_id)
+    except ReplaceError:
+        job["state"] = "failed"
+        job["message"] = "The title is no longer in the library. The current file was not removed by this swap."
+        store.save_replace_job(item_id, job)
+        return True
+    current = int(job.get("current_bytes") or entry.get("bytes") or 0)
+    now_bytes = _current_bytes(cfg, item_id)
+    if now_bytes and current and now_bytes < current:
+        job["state"] = "grabbed"
+        job["message"] = "Grabbed. The smaller file is in the library."
+        job["new_bytes"] = now_bytes
+        store.save_replace_job(item_id, job)
+        library.invalidate()
+        return True
+    queued = _queue_rows(cfg, item_id)
+    if any(_queue_failed(row) for row in queued):
+        job["state"] = "failed"
+        job["message"] = "The download failed. The current file was left in place."
+        store.save_replace_job(item_id, job)
+        return True
+    ready = [row for row in queued if _download_ready(row)]
+    if not ready:
+        job["state"] = "downloading"
+        job["message"] = "Waiting for the smaller download. The current file is still here."
+        store.save_replace_job(item_id, job)
+        return False
+    folder = _output_folder(ready[0])
+    if not folder:
+        return False
+    try:
+        imported = _import_replacement(cfg, item_id, folder)
+    except (ServiceError, ReplaceError) as exc:
+        job["state"] = "failed"
+        job["message"] = "The replacement downloaded, but it could not be imported. The current file was left in place. %s" % exc
+        store.save_replace_job(item_id, job)
+        return True
+    if imported == "imported":
+        job["state"] = "grabbed"
+        job["message"] = "Grabbed. The smaller file replaced the old one."
+        store.save_replace_job(item_id, job)
+        library.invalidate()
+        return True
+    if imported != "needs_replace":
+        job["state"] = "downloading"
+        job["message"] = "The smaller download is ready. Waiting to import it. The current file is still here."
+        store.save_replace_job(item_id, job)
+        return False
+    # The download is on disk, and the manager will not replace the current file.
+    # Only now remove the old file, then import again.
+    try:
+        _remove_current(cfg, store, entry)
+        imported = _import_replacement(cfg, item_id, folder)
+    except (ServiceError, transmission.TransmissionError, ReplaceError) as exc:
+        job["state"] = "failed"
+        job["message"] = "The replacement is downloaded, but the swap did not finish. %s" % exc
+        store.save_replace_job(item_id, job)
+        return True
+    if imported == "imported" or (_current_bytes(cfg, item_id) or current) < current:
+        job["state"] = "grabbed"
+        job["message"] = "Grabbed. The smaller file replaced the old one."
+        store.save_replace_job(item_id, job)
+        library.invalidate()
+        return True
+    job["state"] = "failed"
+    job["message"] = "The replacement downloaded, but the library file did not change."
+    store.save_replace_job(item_id, job)
+    return True
+
+
+def _current_bytes(cfg: Config, item_id: str) -> int:
+    if item_id.startswith("movie-"):
+        movie = Radarr(cfg.radarr_url, cfg.radarr_api_key).movie(int(item_id.split("-", 1)[1]))
+        movie_file = movie.get("movieFile") or {}
+        return int(movie_file.get("size") or movie.get("sizeOnDisk") or 0)
+    if item_id.startswith("season-"):
+        _prefix, series_id, season = item_id.split("-")
+        total = 0
+        for episode_file in Sonarr(cfg.sonarr_url, cfg.sonarr_api_key).episode_files(int(series_id)):
+            if int(episode_file.get("seasonNumber") or -1) == int(season):
+                total += int(episode_file.get("size") or 0)
+        return total
+    return 0
+
+
+def _queue_rows(cfg: Config, item_id: str) -> List[Dict]:
+    rows = []
+    if item_id.startswith("movie-") and cfg.radarr_url:
+        movie_id = int(item_id.split("-", 1)[1])
+        for row in Radarr(cfg.radarr_url, cfg.radarr_api_key).queue():
+            if int(row.get("movieId") or 0) == movie_id:
+                rows.append(row)
+    elif item_id.startswith("season-") and cfg.sonarr_url:
+        _prefix, series_id, season = item_id.split("-")
+        for row in Sonarr(cfg.sonarr_url, cfg.sonarr_api_key).queue():
+            if int(row.get("seriesId") or 0) == int(series_id) and int(row.get("seasonNumber") or -1) == int(season):
+                rows.append(row)
+    return rows
+
+
+def _queue_failed(row: Dict) -> bool:
+    status = str(row.get("status") or "").lower()
+    tracked = str(row.get("trackedDownloadStatus") or "").lower()
+    return status in ("failed",) or tracked == "error"
+
+
+def _download_ready(row: Dict) -> bool:
+    status = str(row.get("status") or "").lower()
+    state = str(row.get("trackedDownloadState") or "").lower()
+    return status in ("completed", "warning") or state in ("importpending", "importblocked", "imported")
+
+
+def _output_folder(row: Dict) -> str:
+    return str(row.get("outputPath") or row.get("downloadPath") or "")
+
+
+def _rejection_needs_replace(rows: List[Dict]) -> bool:
+    for row in rows:
+        for rejection in row.get("rejections") or []:
+            reason = str(rejection.get("reason") or rejection or "").lower()
+            if "upgrade" in reason or "existing" in reason or "equal" in reason:
+                return True
+    return False
+
+
+def _import_replacement(cfg: Config, item_id: str, folder: str) -> str:
+    if item_id.startswith("movie-"):
+        radarr = Radarr(cfg.radarr_url, cfg.radarr_api_key)
+        movie_id = int(item_id.split("-", 1)[1])
+        found = radarr.manual_import(folder, movie_id)
+        if not found:
+            radarr.downloaded_movies_scan()
+            return "waiting"
+        if _rejection_needs_replace(found):
+            return "needs_replace"
+        if any(row.get("rejections") for row in found):
+            raise ReplaceError("Radarr rejected the replacement.")
+        radarr.manual_import_files(found)
+        return "imported"
+    _prefix, series_id, season = item_id.split("-")
+    sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key)
+    found = sonarr.manual_import(folder, int(series_id))
+    if not found:
+        sonarr.downloaded_episodes_scan()
+        return "waiting"
+    if _rejection_needs_replace(found):
+        return "needs_replace"
+    if any(row.get("rejections") for row in found):
+        raise ReplaceError("Sonarr rejected the replacement.")
+    sonarr.manual_import_files(found)
+    return "imported"
+
+
+def _remove_current(cfg: Config, store, entry: Dict) -> None:
+    item_id = str(entry.get("id") or "")
+    paths = []
+    if item_id.startswith("movie-"):
+        radarr = Radarr(cfg.radarr_url, cfg.radarr_api_key)
+        movie = radarr.movie(int(item_id.split("-", 1)[1]))
+        movie_file = movie.get("movieFile") or {}
+        file_id = movie_file.get("id")
+        if not file_id:
+            raise ReplaceError("Radarr has no movie file to remove.")
+        if movie_file.get("path"):
+            paths.append(movie_file.get("path"))
+        radarr.delete_movie_file(int(file_id))
+        if not movie.get("monitored"):
+            movie["monitored"] = True
+            radarr_put = getattr(radarr, "put", None)
+            if radarr_put:
+                radarr.put("/api/v3/movie/%d" % int(movie["id"]), movie)
+    elif item_id.startswith("season-"):
+        _prefix, series_id, season = item_id.split("-")
+        sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key)
+        files = sonarr.episode_files(int(series_id))
+        episodes = {int(ep["id"]): ep for ep in sonarr.episodes(int(series_id)) if ep.get("id")}
+        removed = 0
+        for episode_file in files:
+            season_no = episode_file.get("seasonNumber")
+            if season_no is None:
+                linked = episodes.get(int(episode_file.get("episodeId") or 0)) or {}
+                season_no = linked.get("seasonNumber")
+            if int(season_no or -1) != int(season):
+                continue
+            if episode_file.get("path"):
+                paths.append(episode_file.get("path"))
+            sonarr.delete_episode_file(int(episode_file["id"]))
+            removed += 1
+        if not removed:
+            raise ReplaceError("Sonarr has no episode files for that season.")
+    _remove_torrents(cfg, paths)
+
+
+def _remove_torrents(cfg: Config, paths: List[str]) -> None:
+    if not cfg.tr_enabled or not paths:
+        return
+    client = library._torrent_client(cfg)
+    if client is None:
+        return
+    torrents = transmission.list_torrents(client)
+    ids = []
+    for torrent in torrents:
+        torrent_paths = [str(path).lower() for path in (torrent.get("paths") or [])]
+        name = str(torrent.get("name") or "").lower()
+        if any(
+            path and (path.lower() in torrent_paths or any(path.lower().endswith(item) or item.endswith(path.lower()) for item in torrent_paths)
+                      or (name and name in path.lower()))
+            for path in paths
+        ):
+            ids.append(int(torrent["id"]))
+    if ids:
+        transmission.remove_torrents(client, ids, delete_data=True)
+
+
+def add_to_radarr(cfg: Config, item_id: str) -> Dict[str, Any]:
+    entry = _entry(item_id)
+    if not str(item_id).startswith("plex-"):
+        raise ReplaceError("That title is already managed.")
+    tmdb = _tmdb_id(entry)
+    if not tmdb:
+        raise ReplaceError("This film has no TMDB id, so it cannot be added automatically.")
+    if library.source_of(cfg) != "live":
+        return {"ok": True, "fixture": True, "message": "Added to Radarr in this sample. Search again to replace it."}
+    radarr = Radarr(cfg.radarr_url, cfg.radarr_api_key)
+    folders = radarr.root_folders()
+    profiles = radarr.quality_profiles()
+    if not folders or not profiles:
+        raise ReplaceError("Radarr has no root folder or quality profile.")
+    path = entry.get("path") or ""
+    folder = folders[0]
+    for candidate in folders:
+        root = str(candidate.get("path") or "")
+        if root and path.startswith(root):
+            folder = candidate
+            break
+    try:
+        radarr.add_movie({
+            "title": entry.get("title"),
+            "tmdbId": int(tmdb),
+            "year": int(entry.get("year") or 0),
+            "qualityProfileId": int(profiles[0]["id"]),
+            "rootFolderPath": folder.get("path"),
+            "monitored": True,
+            "minimumAvailability": "released",
+            "addOptions": {"searchForMovie": False},
+        })
+    except ServiceError as exc:
+        raise ReplaceError(str(exc), 502) from None
+    library.invalidate()
+    return {"ok": True, "message": "Added to Radarr and left monitored. Search again to pick a smaller file."}
+
+
+def status(cfg: Config, store) -> Dict[str, Any]:
+    jobs = store.replace_jobs() if store is not None else {}
+    if not jobs:
+        return {"jobs": {}}
+    now = time.time()
+    if library.source_of(cfg) == "live" and now - _queue_checked["at"] >= _QUEUE_GAP:
+        _queue_checked["at"] = now
+        for item_id, job in list(jobs.items()):
+            if job.get("state") in ("grabbing", "downloading", "pending", "waiting"):
+                try:
+                    advance_swap(cfg, store, item_id)
+                except ServiceError:
+                    break
+        jobs = store.replace_jobs()
+    return {"jobs": jobs}
+
+
+def _refresh_jobs(cfg: Config, store, jobs: Dict[str, Dict]) -> None:
+    pending = [item_id for item_id, job in jobs.items() if job.get("state") == "pending"]
+    if not pending:
+        return
+    queued = set()
+    try:
+        if cfg.radarr_url:
+            for row in Radarr(cfg.radarr_url, cfg.radarr_api_key).queue():
+                movie_id = row.get("movieId")
+                if movie_id:
+                    queued.add("movie-%s" % movie_id)
+        if cfg.sonarr_url:
+            for row in Sonarr(cfg.sonarr_url, cfg.sonarr_api_key).queue():
+                series_id = row.get("seriesId")
+                season = row.get("seasonNumber")
+                if series_id and season:
+                    queued.add("season-%s-%s" % (series_id, season))
+    except ServiceError:
+        return
+    for item_id in pending:
+        if item_id in queued:
+            continue
+        job = dict(jobs[item_id])
+        # Still pending until a later library sync sees the new file. Leave the
+        # row marked so the page can say the download is no longer queued.
+        if int(time.time()) - int(job.get("at") or 0) > 120:
+            job["state"] = "waiting"
+            store.save_replace_job(item_id, job)
+
+
+def _tmdb_id(entry: Dict) -> Optional[str]:
+    for guid in (entry.get("links_src") or {}).get("guids") or entry.get("guids") or []:
+        text = str(guid)
+        if "tmdb" in text:
+            digits = "".join(ch for ch in text if ch.isdigit())
+            if digits:
+                return digits
+    return None
+
+
+def _fixture_releases(current: int, efficient: bool, target: Optional[int] = None,
+                      expected: Optional[int] = None, swap: bool = False, hdr: bool = False,
+                      resolution: str = "") -> List[Dict]:
+    current = current or 20 * 1024 ** 3
+    if swap:
+        cap = int(current * 0.70)
+        if expected:
+            cap = min(cap, int(expected * 1.25))
+        cap = max(cap, 1)
+        rows = [
+            {"guid": "fix-hevc", "indexer_id": 1, "indexer": "Sample", "title": "Smaller HEVC",
+             "bytes": int(cap * 0.92), "codec": "HEVC", "resolution": resolution or "1080p", "seeders": 42,
+             "quality": "WEBDL-%s" % (resolution or "1080p")},
+            {"guid": "fix-av1", "indexer_id": 1, "indexer": "Sample", "title": "Smaller AV1",
+             "bytes": int(cap * 0.80), "codec": "AV1", "resolution": resolution or "1080p", "seeders": 8,
+             "quality": "WEBDL-%s" % (resolution or "1080p")},
+        ]
+        for row in rows:
+            row["saved_bytes"] = current - int(row["bytes"])
+        if hdr:
+            rows = []
+        return _rank([row for row in rows if row["saved_bytes"] > 0])
+    rows = [
+        {"guid": "fix-hevc", "indexer_id": 1, "indexer": "Sample", "title": "Smaller HEVC",
+         "bytes": int(current * 0.45), "saved_bytes": int(current * 0.55),
+         "codec": "HEVC", "resolution": "1080p", "seeders": 42, "quality": "WEBDL-1080p"},
+        {"guid": "fix-av1", "indexer_id": 1, "indexer": "Sample", "title": "Smaller AV1",
+         "bytes": int(current * 0.38), "saved_bytes": int(current * 0.62),
+         "codec": "AV1", "resolution": "1080p", "seeders": 8, "quality": "WEBDL-1080p"},
+        {"guid": "fix-h264", "indexer_id": 2, "indexer": "Sample", "title": "Smaller H.264",
+         "bytes": int(current * 0.7), "saved_bytes": int(current * 0.3),
+         "codec": "H.264", "resolution": "1080p", "seeders": 20, "quality": "WEBDL-1080p"},
+    ]
+    if efficient:
+        rows = [row for row in rows if row["codec"] in ("HEVC", "AV1")]
+    if target:
+        rows = [row for row in rows if int(row["saved_bytes"]) >= int(target)]
+    return _rank(rows)

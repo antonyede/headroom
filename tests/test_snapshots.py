@@ -211,3 +211,47 @@ def test_fixture_history_stays_on_sample_data(tmp_path, monkeypatch):
     assert body["points"]
     assert body["estimated"] == [False] * len(body["points"])
     assert store.latest_library_hourly() is None
+
+
+def test_history_migration_rewrites_old_splits_once(live_env):
+    from headroom import categories
+
+    cfg, store, mon, fake = live_env
+    library.sync(cfg, store, full=True)
+    quota = (store.library_state() or {}).get("payloads", {}).get("quota.json") or {}
+    store.set_schema_version(0)
+    store.add_library_hourly(NOW - 2 * HOUR, 850 * GiB, 1000 * GiB, 8 * GiB, 8 * GiB, 834 * GiB)
+    store.add_library_hourly(NOW, 850 * GiB, 1000 * GiB, 8 * GiB, 8 * GiB, 834 * GiB)
+    before = len(fake.calls)
+    assert snapshots.migrate_history(store) is True
+    assert store.schema_version() == 2
+    assert snapshots.migrate_history(store) is False
+    assert len(fake.calls) == before
+    latest = store.latest_library_hourly()
+    library.activate(cfg, store)
+    state = store.library_state()
+    model.use_runtime(state["payloads"], NOW, state.get("view"))
+    summary = model.build_summary()
+    cats = {row["key"]: row["bytes"] for row in summary["categories"]}
+    assert latest["movies"] == cats["movies"]
+    assert latest["tv"] == cats["tv"]
+    assert latest["music"] == cats.get("music", 0)
+    assert latest["other"] == cats["other"]
+    assert latest["downloads"] == cats.get("downloads", 0)
+    assert latest["junk"] == cats["junk"]
+    older = store.library_hourly_since(0)[0]
+    assert older["other"] < older["used"]
+    assert (older["movies"] + older["tv"] + older["music"] + older["other"]
+            + older["downloads"] + older["junk"]) <= older["used"]
+
+    client = _client(cfg, store, mon)
+    payload = client.get("/headroom/api/library/history?range=7d").get_json()
+    recorded = [point for point, flag in zip(payload["points"], payload["estimated"]) if not flag]
+    assert recorded
+    point = recorded[-1]
+    assert point[1] == cats["movies"]
+    assert point[2] == cats["tv"]
+    assert point[3] == cats.get("music", 0)
+    assert point[4] == cats["other"]
+    assert point[5] == cats.get("downloads", 0)
+    assert point[6] == cats["junk"]
