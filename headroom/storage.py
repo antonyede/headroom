@@ -133,6 +133,11 @@ CREATE TABLE IF NOT EXISTS replace_jobs (
     item_id TEXT PRIMARY KEY,
     json    TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS library_fix_log (
+    id   INTEGER PRIMARY KEY,
+    ts   INTEGER NOT NULL,
+    json TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS plex_history_ts ON plex_history(ts);
 
 -- One row per UTC day after hourly rows pass 30 days. The values are the
@@ -206,11 +211,28 @@ class Store:
                     if name not in cols:
                         db.execute("ALTER TABLE %s ADD COLUMN %s INTEGER NOT NULL DEFAULT 0" % (table, name))
             self._migrate_library_blobs(db)
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS library_fix_log ("
+                "id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, json TEXT NOT NULL)"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS push_subscriptions ("
+                "id INTEGER PRIMARY KEY, "
+                "endpoint TEXT NOT NULL UNIQUE, "
+                "p256dh TEXT NOT NULL, "
+                "auth TEXT NOT NULL, "
+                "label TEXT, "
+                "created_at INTEGER NOT NULL, "
+                "updated_at INTEGER NOT NULL)"
+            )
 
     @contextmanager
     def _connect(self):
-        db = sqlite3.connect(str(self.path), timeout=15)
+        db = sqlite3.connect(str(self.path), timeout=5)
         try:
+            db.execute("PRAGMA busy_timeout=5000")
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=NORMAL")
             yield db
             db.commit()
         finally:
@@ -656,6 +678,21 @@ class Store:
             rows = db.execute("SELECT item_id, json FROM replace_jobs").fetchall()
         return {row[0]: json.loads(row[1]) for row in rows}
 
+    def add_fix_log(self, row: Dict) -> None:
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT INTO library_fix_log (ts, json) VALUES (?, ?)",
+                (int(row.get("ts") or 0), json.dumps(row)),
+            )
+
+    def fix_log(self, limit: int = 40) -> List[Dict]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT json FROM library_fix_log ORDER BY id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
     def save_replace_job(self, item_id: str, job: Dict) -> None:
         with self._lock, self._connect() as db:
             db.execute(
@@ -768,6 +805,25 @@ class Store:
             row = db.execute("SELECT json FROM reclaim").fetchone()
         return json.loads(row[0]) if row else None
 
+    def scan_previous(self) -> Optional[Dict]:
+        """Directory mtimes and subtree totals from the last scan, for a cheap rescan."""
+        report = self.reclaim_report() or {}
+        subtrees = report.get("subtrees") or {}
+        if not subtrees:
+            return None
+        dirs = {}
+        for rel, row in subtrees.items():
+            if not isinstance(row, (list, tuple)) or len(row) < 4:
+                continue
+            dirs[rel] = {
+                "bytes": int(row[0] or 0),
+                "freeable": int(row[1] or 0),
+                "size": int(row[2] or 0),
+                "mtime": int(row[3] or 0),
+                "links": bool(row[4]) if len(row) > 4 else True,
+            }
+        return {"dirs": dirs, "videos": report.get("videos") or []}
+
     def dir_listing(self, path: str, limit: int) -> Optional[Dict]:
         """The largest sub-directories of `path` (relative to the scan root).
 
@@ -822,6 +878,43 @@ class Store:
                 "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)",
                 (str(key), json.dumps(value)),
             )
+
+    def list_push_subscriptions(self) -> List[Dict]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT id, endpoint, p256dh, auth, label, created_at, updated_at "
+                "FROM push_subscriptions ORDER BY id"
+            ).fetchall()
+        return [
+            {"id": int(row[0]), "endpoint": row[1], "p256dh": row[2], "auth": row[3],
+             "label": row[4] or "", "created_at": int(row[5]), "updated_at": int(row[6])}
+            for row in rows
+        ]
+
+    def save_push_subscription(self, endpoint: str, p256dh: str, auth: str, label: str = "") -> None:
+        now = int(time.time())
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT INTO push_subscriptions (endpoint, p256dh, auth, label, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, "
+                "label = excluded.label, updated_at = excluded.updated_at",
+                (endpoint, p256dh, auth, label, now, now),
+            )
+
+    def delete_push_subscription(self, endpoint: str) -> None:
+        with self._lock, self._connect() as db:
+            db.execute("DELETE FROM push_subscriptions WHERE endpoint = ?", (endpoint,))
+
+    def delete_push_subscription_id(self, sub_id: int) -> Optional[str]:
+        with self._lock, self._connect() as db:
+            row = db.execute(
+                "SELECT endpoint FROM push_subscriptions WHERE id = ?", (int(sub_id),)
+            ).fetchone()
+            if not row:
+                return None
+            db.execute("DELETE FROM push_subscriptions WHERE id = ?", (int(sub_id),))
+            return row[0]
 
 
 def _history_id(row: Dict) -> str:

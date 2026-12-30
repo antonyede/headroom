@@ -4,13 +4,14 @@
 
 {% block content %}
 <header class="page-head">
-  <h1>Oversized</h1>
+  <h1>{% if reclaim_sub == 'large' %}Large versions{% else %}Oversized{% endif %}</h1>
   {% if state == 'ready' and oversized %}
   <p class="lede"><span data-oversized-count>{{ summary.oversized_count }}</span> big files. Smaller versions would save about <strong data-oversized-bytes>{{ summary.oversized_bytes|size }}</strong>. {{ info('Files at least twice the usual size for their length and resolution, and at least 5 GB over, watched once or never. Favourites are left alone.\nA large remux can be exactly what you want, so these are only suggestions.', 'What appears here') }}</p>
   {% else %}
   <p class="lede">Big files that get little use.</p>
   {% endif %}
 </header>
+{% if reclaim_sub == 'large' %}{% include "preview/_reclaim_tabs.html" %}{% endif %}
 
 {% if state == 'loading' %}
   {{ skeleton_rows(5) }}

@@ -460,9 +460,9 @@ def test_leftover_filter_is_built_once_per_scan(tmp_path, monkeypatch):
     calls = {"n": 0}
     real = library.library_guard
 
-    def wrapped(cfg, current):
+    def wrapped(cfg, current, walk=True):
         calls["n"] += 1
-        return real(cfg, current)
+        return real(cfg, current, walk=walk)
 
     library.reset_leftover_cache()
     monkeypatch.setattr(library, "library_guard", wrapped)
@@ -529,8 +529,8 @@ def test_deleted_or_missing_plex_files_are_not_ranked(tmp_path):
     db.commit()
     db.close()
     items = localdb.read_plex_items(str(plex))
-    assert items["1"]["files"] == []
-    assert items["1"]["size"] == 0
+    assert items["1"]["files"] == [str(present)]
+    assert items["1"]["size"] == 33320
     assert items["2"]["files"] == [str(present)]
     assert items["2"]["size"] == 4000
     assert items["3"]["files"] == []

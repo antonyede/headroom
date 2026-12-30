@@ -1,12 +1,13 @@
 {% extends "preview/base.html" %}
-{% from "preview/_macros.html" import icon, info, page_head, state_panel, skeleton_rows, entry_row, target_form %}
+{% from "preview/_macros.html" import icon, info, page_head, state_panel, skeleton_rows, entry_row, target_form, poster %}
 {% block title %}Reclaim{% endblock %}
 
 {% block content %}
 <header class="page-head">
-  <h1>Reclaim</h1>
-  <p class="lede">Biggest and stalest first. {{ info('Deletability = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.\nShows use the oldest episode file date.', 'How the list is ranked') }}</p>
+  <h1>{% if reclaim_sub == 'never' %}Never watched{% else %}Reclaim{% endif %}</h1>
+  <p class="lede">{% if reclaim_sub == 'never' %}Titles nobody has watched.{% else %}Biggest and stalest first.{% endif %} {{ info('Deletability = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.\nA show ranks on its stalest past season. Airing and latest seasons stay.', 'How the list is ranked') }}</p>
 </header>
+{% include "preview/_reclaim_tabs.html" %}
 
 {% if state == 'loading' %}
   {{ skeleton_rows(7) }}
@@ -33,11 +34,12 @@
       <label><input type="radio" name="type" value="movie"><span>Movies</span></label>
       <label><input type="radio" name="type" value="show"><span>TV Shows</span></label>
     </fieldset>
+    <input type="checkbox" name="never" hidden{% if start_never %} checked{% endif %}>
     <label class="search-field">{{ icon('search') }}<span class="sr-only">Search titles</span><input type="search" name="q" placeholder="Search titles" autocomplete="off"></label>
     <div class="sort-field">
       <input type="hidden" name="sort" value="recommended">
       <details class="menu sort-menu" data-menu>
-        <summary class="sort-btn" aria-label="Sort">Recommended</summary>
+        <summary class="sort-btn" aria-label="Sort">{{ icon('sort') }}<span class="sort-label">Recommended</span></summary>
         <div class="menu-panel">
           <button type="button" class="menu-item" data-sort="recommended">Recommended</button>
           <button type="button" class="menu-item" data-sort="largest">Largest first</button>
@@ -46,7 +48,6 @@
         </div>
       </details>
     </div>
-    <label class="toggle"><input type="checkbox" name="never"><span>Never watched</span></label>
   </form>
 
   <div class="list-head">
@@ -63,6 +64,23 @@
       data-detail-base="{{ url_for('preview.api_item_detail') }}"
       data-entry-total="{{ entry_total }}">
     {% for e in entries %}{{ entry_row(e) }}{% endfor %}
+    {% for e in season_entries %}
+    <li class="item season-item" data-id="{{ e.id }}" hidden>
+      <div class="item-row">
+        <label class="check"><input type="checkbox" data-select><span class="sr-only">Select {{ e.title }}</span></label>
+        <button type="button" class="item-main" aria-expanded="false">
+          <span class="art">{{ poster('show', e.poster_url) }}</span>
+          <span class="item-text">
+            <span class="item-title">{{ e.title }}</span>
+            <span class="item-meta">{% if e.air_label %}{{ e.air_label }} · {% endif %}{% if e.last_watched_ts %}Last watched {{ e.last_watched_ts|ago }}{% else %}Never watched{% endif %}</span>
+          </span>
+        </button>
+        <span class="item-trail">
+          <span class="item-size"><span data-size>{{ e.bytes|size }}</span><small data-size-note>{% if e.index is not none %}Deletability {{ '{:,}'.format(e.index) }}{% else %}protected{% endif %}</small></span>
+        </span>
+      </div>
+    </li>
+    {% endfor %}
   </ol>
 
   <button type="button" class="btn show-more" data-more hidden>Show more</button>
@@ -75,7 +93,7 @@
 
   <details class="fold" data-fold="unranked" hidden>
     <summary>{{ icon('chevron', 'disclosure') }}Not ranked <span class="count" data-fold-count></span></summary>
-    <p class="fold-note">Added in the last 90 days, or only the current season is left. You can still pick them by hand.</p>
+    <p class="fold-note">Added in the last 90 days, or only the airing and latest seasons are left. You can still pick them by hand.</p>
     <ol class="group items" data-unranked-list></ol>
   </details>
 

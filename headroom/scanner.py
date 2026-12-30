@@ -25,6 +25,7 @@ symlinks.
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import heapq
 import json
@@ -34,6 +35,33 @@ import time
 from fnmatch import fnmatchcase
 
 SAMPLE = 1024 * 1024  # bytes read from each of 3 places for duplicate checks
+VIDEO_EXT = (".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".m2ts", ".mpg", ".mpeg")
+WALK_PAUSE_EVERY = 64
+WALK_PAUSE_SECONDS = 0.002
+
+# Linux ioprio_set. Idle class lets the scan use the disk only when nothing else wants it.
+_IOPRIO_WHO_PROCESS = 1
+_IOPRIO_CLASS_IDLE = 3
+_IOPRIO_SYSCALL = {
+    "x86_64": 251, "amd64": 251, "i386": 289, "i686": 289,
+    "aarch64": 30, "arm64": 30, "armv7l": 314,
+}
+
+
+def lower_priority():
+    """Nice 19 and idle IO. Missing privileges or syscalls are ignored."""
+    try:
+        os.nice(19)
+    except OSError:
+        pass
+    number = _IOPRIO_SYSCALL.get(os.uname().machine)
+    if not number:
+        return
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.syscall(number, _IOPRIO_WHO_PROCESS, 0, _IOPRIO_CLASS_IDLE << 13)
+    except Exception:
+        pass
 
 
 def _sample_hash(path, size):
@@ -68,7 +96,7 @@ def _depth(rel):
 
 
 def walk(root, depth=4, excludes=(), watch=(), junk=(), top_files=25,
-         dup_min=100 * 1024 * 1024):
+         dup_min=100 * 1024 * 1024, previous=None, throttle=False):
     """Scan `root`. See the module docstring for what is measured.
 
     watch:  directories (absolute) whose immediate entries are reported with
@@ -94,6 +122,13 @@ def walk(root, depth=4, excludes=(), watch=(), junk=(), top_files=25,
     watched = {r: [] for r in watch_rel}
     junk_roots = {}
     errors = 0
+    mtimes = {"": int(root_st.st_mtime)}
+    videos = []
+    link_dirs = set()
+    seen = 0
+    previous = previous or {}
+    prev_dirs = previous.get("dirs") or {}
+    skipped = set()
 
     stack = [(root, "", False)]
     while stack:
@@ -101,12 +136,38 @@ def walk(root, depth=4, excludes=(), watch=(), junk=(), top_files=25,
         acc = own[rel]
         entries_out = watched.get(rel)
         try:
+            dir_mtime = int(os.lstat(path).st_mtime)
+        except OSError:
+            errors += 1
+            continue
+        mtimes[rel] = dir_mtime
+        cached = prev_dirs.get(rel)
+        # A directory whose mtime is unchanged still has the same names. File
+        # growth does not change the directory mtime, so watch folders and
+        # anything that held a hard link last time are always walked.
+        if (cached and int(cached.get("mtime") or -1) == dir_mtime
+                and rel and rel not in watch_rel and not cached.get("links")
+                and not any(rel == w or rel.startswith(w + "/") or w.startswith(rel + "/")
+                            for w in watch_rel)):
+            own[rel] = [int(cached.get("bytes") or 0), int(cached.get("freeable") or 0),
+                        int(cached.get("size") or cached.get("bytes") or 0)]
+            skipped.add(rel)
+            for video in previous.get("videos") or []:
+                vrel = video[0] if isinstance(video, (list, tuple)) else video.get("path")
+                if vrel == rel or str(vrel).startswith(rel + "/"):
+                    videos.append(video if isinstance(video, (list, tuple)) else
+                                  [video.get("path"), video.get("bytes"), video.get("mtime")])
+            continue
+        try:
             it = os.scandir(path)
         except OSError:
             errors += 1
             continue
         with it:
             for entry in it:
+                seen += 1
+                if throttle and seen % WALK_PAUSE_EVERY == 0:
+                    time.sleep(WALK_PAUSE_SECONDS)
                 name = entry.name
                 crel = name if not rel else rel + "/" + name
                 if excludes and _excluded(name, crel, excludes):
@@ -139,6 +200,7 @@ def walk(root, depth=4, excludes=(), watch=(), junk=(), top_files=25,
                     entries_out.append([name, False, size, size if nlink == 1 else 0,
                                         st.st_mtime])
                 if nlink > 1:
+                    link_dirs.add(rel)
                     key = (st.st_dev, st.st_ino)
                     rec = links.get(key)
                     if rec is not None:
@@ -150,6 +212,9 @@ def walk(root, depth=4, excludes=(), watch=(), junk=(), top_files=25,
                     acc[0] += size
                     acc[1] += size
                     acc[2] += size
+                lower = name.lower()
+                if lower.endswith(VIDEO_EXT) or lower.endswith(".part"):
+                    videos.append([crel, size, int(st.st_mtime)])
                 if top_files:
                     item = (size, crel, nlink)
                     if len(largest) < top_files:
@@ -171,10 +236,18 @@ def walk(root, depth=4, excludes=(), watch=(), junk=(), top_files=25,
 
     tot = {k: list(v) for k, v in own.items()}
     for rel in sorted(tot, key=_depth, reverse=True):
-        if rel:
+        if rel and rel not in skipped:
             parent = rel.rpartition("/")[0]
+            # A skipped directory already holds its subtree totals.
+            if parent in skipped:
+                continue
             for i in range(3):
                 tot[parent][i] += tot[rel][i]
+        elif rel in skipped:
+            parent = rel.rpartition("/")[0]
+            if parent in tot and parent not in skipped:
+                for i in range(3):
+                    tot[parent][i] += tot[rel][i]
 
     # A hardlinked inode adds to the size of every directory holding a link,
     # and of their ancestors, once each.
@@ -221,15 +294,23 @@ def walk(root, depth=4, excludes=(), watch=(), junk=(), top_files=25,
         "unscanned_watch": [w for w in watch if w not in watch_rel.values()],
         "files": [[r, s, n] for s, r, n in sorted(largest, reverse=True)],
         "duplicates": duplicates[:50],
+        "videos": videos,
+        "mtimes": mtimes,
+        "skipped": sorted(skipped),
+        "subtrees": {rel: [tot[rel][0], tot[rel][1], tot[rel][2], mtimes.get(rel, 0),
+                           1 if rel in link_dirs else 0]
+                     for rel in tot},
     }
 
 
 def main():
+    lower_priority()
     params = json.load(sys.stdin)
     started = time.time()
     result = walk(params["root"], params.get("depth", 4), params.get("excludes", []),
                   params.get("watch", []), [tuple(j) for j in params.get("junk", [])],
-                  params.get("top_files", 25), params.get("dup_min", 0))
+                  params.get("top_files", 25), params.get("dup_min", 0),
+                  previous=params.get("previous"), throttle=True)
     result["duration"] = time.time() - started
     json.dump(result, sys.stdout)
     return 0

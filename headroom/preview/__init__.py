@@ -10,7 +10,7 @@ from flask import (Blueprint, abort, current_app, jsonify, redirect, render_temp
                    request, session, url_for)
 from markupsafe import Markup, escape
 
-from .. import __version__, library, removal, replace, snapshots
+from .. import __version__, alerts, fixes, library, push, removal, replace, snapshots
 from ..servarr import ServiceError
 from . import model
 
@@ -168,7 +168,7 @@ def _align_disk_totals(data):
             children.append(node)
         chart["children"] = children
         data["chart"] = model.balance_chart(chart)
-        data["tree"] = model.chart_slice(data["chart"], 2)
+        data["tree"] = model.chart_slice(data["chart"], 3)
     return data
 
 
@@ -181,7 +181,7 @@ def _live_storage(data):
     if info:
         data["scan"] = {"ts": int(info["ts"]), "total": int(info["total"])}
     if report:
-        report = library.clean_leftover_report(report, _cfg(), store)
+        report = library.clean_leftover_report(report, _cfg(), store, walk=False)
         data["report"] = report
         junk = sum(int(item.get("bytes") or 0) for item in report.get("junk") or [])
         data["summary"]["junk_bytes"] = junk
@@ -196,6 +196,54 @@ def _key_users():
     if not isinstance(names, list):
         return []
     return [str(name) for name in names if str(name).strip()]
+
+
+def _decorate_fixes(found):
+    links = model.link_settings(_cfg())
+    found = dict(found or {})
+    groups = []
+    for group in found.get("groups") or []:
+        rows = []
+        for item in group.get("items") or []:
+            row = dict(item)
+            poster_id = row.get("poster_id") or ""
+            row["poster_url"] = _poster_url(poster_id) if poster_id else ""
+            row["links"] = model.entry_links({
+                "kind": "movie",
+                "links_src": {"tmdb": row.get("tmdb_id"), "rating_key": row.get("rating_key")},
+            }, links)
+            rows.append(row)
+        group = dict(group)
+        group["items"] = rows
+        if not group.get("help"):
+            group["help"] = fixes.GROUP_HELP.get(group.get("key"), "")
+        groups.append(group)
+    found["groups"] = groups
+    return found
+
+
+def _library_fixes(mode, data):
+    if mode != "live":
+        return fixes.fixture_fixes()
+    found = data.get("library_fixes")
+    if not found:
+        store = _store()
+        payloads = None
+        if store is not None:
+            payloads = (store.library_state() or {}).get("payloads")
+        if not payloads:
+            found = {"count": 0, "fixable": 0, "bytes": 0, "groups": []}
+        else:
+            payloads = library._with_disk_movies(_cfg(), store, dict(payloads))
+            found = fixes.detect(payloads, _cfg().library_path_map)
+    if "fixable" not in found:
+        found = dict(found)
+        found["fixable"] = sum(
+            1 for group in found.get("groups") or []
+            for item in group.get("items") or []
+            if item.get("selectable")
+        )
+    return found
 
 
 def _context(active):
@@ -245,7 +293,7 @@ def _context(active):
     if "look" not in data:
         data["look"] = model.build_look(data.get("entries") or [])
     if data.get("chart"):
-        data["tree"] = model.chart_slice(data["chart"], 2)
+        data["tree"] = model.chart_slice(data["chart"], 3)
     elif data.get("entries"):
         if mode == "live" and model._RUNTIME.get("payloads") is None:
             data["tree"] = data.get("tree") or {
@@ -253,7 +301,7 @@ def _context(active):
             }
         else:
             data["chart"] = model.build_tree(data["entries"])
-            data["tree"] = model.chart_slice(data["chart"], 2)
+            data["tree"] = model.chart_slice(data["chart"], 3)
     links = model.link_settings(_cfg())
     model.apply_key_users(data["entries"], _key_users())
     entries, oversized = model.decorate(
@@ -274,6 +322,8 @@ def _context(active):
         "summary": data["summary"],
         "tree": data["tree"],
         "look": _decorate_look(data.get("look") or model.build_look([]), links),
+        "library_fixes": _decorate_fixes(_library_fixes(mode, data)),
+        "reclaim_sub": "",
         "report": data["report"],
         "scan": data["scan"],
         "source": mode,
@@ -292,20 +342,65 @@ def overview():
     return render_template(PAGES["overview"], **_context("overview"))
 
 
-@bp.route("/reclaim")
-def reclaim():
+def _reclaim_page(sub="ranked"):
     context = _context("reclaim")
+    context["reclaim_sub"] = sub
     context["entry_total"] = len(context["entries"])
+    season_entries = model.season_list(context["entries"])
     if context["state"] == "ready":
         context["entries"] = context["entries"][:20]
+    context["season_entries"] = season_entries
     context["page_entries"] = [model.slim_reclaim_entry(row) for row in context["entries"]]
+    context["page_entries"].extend(season_entries)
+    if sub == "never" or request.args.get("view") == "never":
+        context["start_never"] = True
+        context["reclaim_sub"] = "never"
     return render_template(PAGES["reclaim"], **context)
+
+
+@bp.route("/reclaim")
+def reclaim():
+    if request.args.get("view") == "never":
+        return redirect(url_for("preview.reclaim_never"), code=302)
+    return _reclaim_page("ranked")
+
+
+@bp.route("/reclaim/seasons")
+def reclaim_seasons():
+    return redirect(url_for("preview.reclaim", type="show"), code=302)
+
+
+@bp.route("/reclaim/never")
+def reclaim_never():
+    return _reclaim_page("never")
+
+
+@bp.route("/reclaim/fixes")
+def reclaim_fixes():
+    return redirect(url_for("preview.fixes_page"), code=302)
+
+
+@bp.route("/fixes")
+def fixes_page():
+    context = _context("fixes")
+    context["library_fixes"] = _decorate_fixes(context["library_fixes"])
+    context["fix_job"] = fixes.job_status()
+    groups = context["library_fixes"].get("groups") or []
+    context["fix_tab"] = next((group["key"] for group in groups if group.get("count")), "")
+    return render_template("preview/fixes.html", **context)
+
+
+@bp.route("/more")
+def more():
+    return render_template("preview/more.html", **_context("more"))
 
 
 @bp.route("/api/reclaim/entries")
 def api_reclaim_entries():
     context = _context("reclaim")
-    return jsonify({"entries": [model.slim_reclaim_entry(row) for row in context["entries"]]})
+    rows = [model.slim_reclaim_entry(row) for row in context["entries"]]
+    rows.extend(model.season_list(context["entries"]))
+    return jsonify({"entries": rows})
 
 
 @bp.route("/settings", methods=["GET", "POST"])
@@ -313,24 +408,135 @@ def settings():
     context = _context("settings")
     users = library.settings_users(_cfg(), _store())
     chosen = set(_key_users())
+    store = _store()
     if request.method == "POST":
         if not _check_csrf():
             abort(400)
-        picked = [name for name in request.form.getlist("key_user") if name in users]
-        store = _store()
-        if store is not None:
-            store.save_setting("key_users", picked)
-        chosen = set(picked)
-        context["saved"] = True
+        if request.form.get("notify_prefs"):
+            if store is not None:
+                alerts.save_prefs(_cfg(), store, {
+                    "getting_full": request.form.get("getting_full") == "on",
+                    "nearly_full": request.form.get("nearly_full") == "on",
+                    "sync": request.form.get("sync") == "on",
+                    "stuck": request.form.get("stuck") == "on",
+                    "getting_full_percent": request.form.get("getting_full_percent"),
+                    "nearly_full_percent": request.form.get("nearly_full_percent"),
+                })
+            context["notify_saved"] = True
+        else:
+            picked = [name for name in request.form.getlist("key_user") if name in users]
+            if store is not None:
+                store.save_setting("key_users", picked)
+            chosen = set(picked)
+            context["saved"] = True
     context["users"] = users
     context["key_users"] = chosen
     context["active"] = "settings"
+    context["notify"] = alerts.prefs_for(_cfg(), store) if store is not None else alerts.prefs_for(_cfg(), _EmptyStore())
+    context["notify_devices"] = push.public_devices(store) if store is not None else []
     return render_template("preview/settings.html", **context)
+
+
+class _EmptyStore:
+    def setting(self, key, default=None):
+        return default
+
+
+@bp.route("/api/push")
+def api_push():
+    store = _store()
+    cfg = _cfg()
+    endpoint = (request.args.get("endpoint") or "").strip()
+    return jsonify({
+        "public_key": push.public_key(cfg.data_dir),
+        "prefs": alerts.prefs_for(cfg, store) if store is not None else {},
+        "devices": push.public_devices(store, endpoint) if store is not None else [],
+    })
+
+
+@bp.route("/api/push/subscribe", methods=["POST"])
+def api_push_subscribe():
+    if not _check_csrf():
+        abort(400)
+    store = _store()
+    if store is None:
+        abort(400)
+    body = request.get_json(silent=True) or {}
+    endpoint = str(body.get("endpoint") or "").strip()
+    keys = body.get("keys") or {}
+    p256dh = str(keys.get("p256dh") or "").strip()
+    auth = str(keys.get("auth") or "").strip()
+    if not endpoint.startswith("https://") or not p256dh or not auth:
+        return jsonify({"ok": False, "error": "That notification subscription is incomplete."}), 400
+    label = str(body.get("label") or "").strip() or push.device_label(request.headers.get("User-Agent") or "")
+    store.save_push_subscription(endpoint, p256dh, auth, label[:40])
+    return jsonify({"ok": True, "devices": push.public_devices(store, endpoint)})
+
+
+@bp.route("/api/push/unsubscribe", methods=["POST"])
+def api_push_unsubscribe():
+    if not _check_csrf():
+        abort(400)
+    store = _store()
+    if store is None:
+        abort(400)
+    body = request.get_json(silent=True) or {}
+    endpoint = str(body.get("endpoint") or "").strip()
+    if body.get("id") is not None:
+        store.delete_push_subscription_id(int(body.get("id")))
+    elif endpoint:
+        store.delete_push_subscription(endpoint)
+    else:
+        return jsonify({"ok": False, "error": "Choose a device to remove."}), 400
+    return jsonify({"ok": True, "devices": push.public_devices(store, endpoint)})
+
+
+@bp.route("/api/push/test", methods=["POST"])
+def api_push_test():
+    if not _check_csrf():
+        abort(400)
+    store = _store()
+    cfg = _cfg()
+    if store is None:
+        abort(400)
+    if not store.list_push_subscriptions():
+        return jsonify({"ok": False, "error": "Turn on notifications for this device first."}), 400
+    root = (cfg.base_url or "").rstrip("/")
+    payload = {
+        "title": "Headroom notifications are on",
+        "body": "This device will get free-space, sync, and stuck-download alerts.",
+        "url": (root + "/") if root else "/",
+        "icon": (root + "/static/preview/icons/icon-192.png") if root else "/static/preview/icons/icon-192.png",
+        "kind": "test",
+    }
+    sent = push.deliver(cfg, store, payload)
+    if not sent:
+        return jsonify({"ok": False, "error": "The test notification could not be sent."}), 502
+    return jsonify({"ok": True, "sent": sent})
+
+
+@bp.route("/api/push/prefs", methods=["POST"])
+def api_push_prefs():
+    if not _check_csrf():
+        abort(400)
+    store = _store()
+    if store is None:
+        abort(400)
+    prefs = alerts.save_prefs(_cfg(), store, request.get_json(silent=True) or {})
+    return jsonify({"ok": True, "prefs": prefs})
 
 
 @bp.route("/oversized")
 def oversized():
-    return render_template(PAGES["oversized"], **_context("oversized"))
+    context = _context("oversized")
+    return render_template(PAGES["oversized"], **context)
+
+
+@bp.route("/reclaim/large")
+def reclaim_large():
+    context = _context("reclaim")
+    context["reclaim_sub"] = "large"
+    return render_template(PAGES["oversized"], **context)
 
 
 @bp.route("/storage")
@@ -343,16 +549,37 @@ LOOK_VIEWS = {
     "h264": "Older format",
     "music": "Music",
     "uhd": "4K",
+    "duplicates": "Duplicates",
+}
+
+
+LOOK_SUB = {
+    "incomplete": "incomplete",
+    "h264": "older",
+    "music": "music",
+    "uhd": "4k",
+    "duplicates": "duplicates",
 }
 
 
 @bp.route("/look/<kind>")
 def look(kind):
-    if kind not in LOOK_VIEWS:
+    mapped = LOOK_SUB.get(kind)
+    if not mapped:
         abort(404)
-    context = _context("overview")
-    context["look_kind"] = kind
-    context["look_title"] = LOOK_VIEWS[kind]
+    return redirect(url_for("preview.reclaim_look", kind=mapped), code=302)
+
+
+@bp.route("/reclaim/<kind>")
+def reclaim_look(kind):
+    mapped = {value: key for key, value in LOOK_SUB.items()}
+    look_kind = kind if kind in LOOK_VIEWS else mapped.get(kind)
+    if look_kind not in LOOK_VIEWS:
+        abort(404)
+    context = _context("reclaim")
+    context["look_kind"] = look_kind
+    context["look_title"] = LOOK_VIEWS[look_kind]
+    context["reclaim_sub"] = LOOK_SUB[look_kind]
     return render_template("preview/look.html", **context)
 
 
@@ -604,6 +831,60 @@ def api_season_current():
         return jsonify({"error": "Pick a show and a season."}), 400
     library.save_season_override(_cfg(), show_id, season)
     return jsonify({"ok": True, "id": show_id, "season": season})
+
+
+def _fix_items(ids):
+    mode, error = _prepare()
+    if error and mode == "live":
+        raise RuntimeError(error)
+    data = model.page_data()
+    found_fixes = _library_fixes(mode, data)
+    wanted = set(ids or [])
+    found = []
+    for group in found_fixes.get("groups") or []:
+        for item in group.get("items") or []:
+            if item.get("id") in wanted:
+                found.append(item)
+    return found
+
+
+@bp.route("/api/fixes/plan", methods=["POST"])
+def api_fixes_plan():
+    if not _check_csrf():
+        return jsonify({"error": "missing CSRF token"}), 400
+    ids = (request.get_json(silent=True) or {}).get("ids") or []
+    try:
+        items = _fix_items(ids)
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 502
+    if not items:
+        return jsonify({"error": "Select at least one item."}), 400
+    return jsonify(fixes.confirm_summary(items))
+
+
+@bp.route("/api/fixes/run", methods=["POST"])
+def api_fixes_run():
+    if not _check_csrf():
+        return jsonify({"error": "missing CSRF token"}), 400
+    ids = (request.get_json(silent=True) or {}).get("ids") or []
+    mode = library.source_of(_cfg())
+    try:
+        items = _fix_items(ids)
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 502
+    if not items:
+        return jsonify({"error": "Select at least one item."}), 400
+    try:
+        job = fixes.start_job(_cfg(), _store(), items, fixture=(mode != "live"))
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 409
+    return jsonify(job)
+
+
+@bp.route("/api/fixes/status")
+def api_fixes_status():
+    store = _store()
+    return jsonify({"job": fixes.job_status(), "log": store.fix_log() if store is not None else []})
 
 
 def _require_delete():

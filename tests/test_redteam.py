@@ -10,7 +10,7 @@ def test_past_seasons_stop_before_the_current_season():
     entries = {entry["id"]: entry for entry in model.build_library()["entries"]}
     lantern = entries["show-301"]
     roles = {season["number"]: season for season in lantern["seasons"]}
-    assert roles[3]["role"] == "current"
+    assert roles[3]["role"] == "latest"
     assert roles[3]["default"] is False
     assert roles[1]["role"] == "past"
     assert all(season["default"] is False for season in lantern["seasons"] if season["role"] != "past")
@@ -18,13 +18,13 @@ def test_past_seasons_stop_before_the_current_season():
     ended = entries["show-305"]
     latest = max(season["number"] for season in ended["seasons"])
     current = next(season for season in ended["seasons"] if season["number"] == latest)
-    assert current["role"] == "current"
+    assert current["role"] == "latest"
     assert current["default"] is False
     assert all(season["role"] == "past" for season in ended["seasons"] if season["number"] < latest)
 
     only = [entry for entry in entries.values() if entry["kind"] == "show" and len(entry["seasons"]) == 1]
     for show in only:
-        assert show["seasons"][0]["role"] == "current"
+        assert show["seasons"][0]["role"] == "latest"
         assert show["seasons"][0]["default"] is False
 
 

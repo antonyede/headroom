@@ -817,7 +817,7 @@ def _notes(grace: bool, favourite: bool, inactive_only: bool, was_favourite: boo
         else:
             notes.append("Abandoned after %d episodes, so every season counts." % abandon_episodes)
     if protected:
-        notes.append("Nothing sits before the current season.")
+        notes.append("Only the airing and latest seasons are left.")
     if kept:
         notes.append("On the keep list.")
     return notes
@@ -1077,10 +1077,8 @@ def build_library() -> Dict:
             s_last, s_count, s_watched, _s_partial = _apply_plex_watch(s_last, s_count, season_seen)
             s_watchers = _watchers(s_plays, inactive, "show")
             added = parse_ts(media.get("added_at")) or added_show
-            airing = bool(stats.get("nextAiring")) or (
-                stats.get("episodeCount") is not None
-                and stats.get("totalEpisodeCount") is not None
-                and int(stats.get("episodeCount")) < int(stats.get("totalEpisodeCount")))
+            air = _season_air(series.get("id"), number, stats, series.get("year"))
+            airing = air["airing"]
             s_inactive = bool(s_watchers) and all(w["inactive"] for w in s_watchers)
             s_favourite = _show_favourite(s_plays, len(s_watchers)) and not s_inactive
             seasons.append({
@@ -1092,6 +1090,8 @@ def build_library() -> Dict:
                 "quality": tidy_quality(qinfo.get("quality") or ("Web %s" % res)),
                 "codec": qinfo.get("codec") or "",
                 "_airing": airing, "_plays": s_count, "_resolution": res,
+                "_air_from": air["first"], "_air_to": air["last"],
+                "_unaired": air["unaired"], "_more_due": air["more_due"],
                 "_runtime_min": estimate_runtime(
                     "season", runtime * files if runtime > 0 else 0,
                     media.get("duration") or _history_duration(s_plays),
@@ -1138,6 +1138,7 @@ def build_library() -> Dict:
                     "quality": tidy_quality("Web %s" % resolution_label(media.get("video_resolution"))),
                     "codec": str(media.get("video_codec") or "").upper(),
                     "_airing": False, "_plays": 0,
+                    "_air_from": None, "_air_to": None, "_unaired": 0, "_more_due": False,
                     "_resolution": resolution_label(media.get("video_resolution")),
                     "_runtime_min": estimate_runtime(
                         "season", runtime * files if runtime > 0 else 0,
@@ -1165,9 +1166,7 @@ def build_library() -> Dict:
         on_disk_episodes = sum(s["episodes"] for s in seasons)
         abandoned = _abandoned(plays, last, on_disk_episodes)
         abandon_episodes = _abandon_count(plays) if abandoned else 0
-        overrides = _optional_payload("season_overrides.json", {}) or {}
-        override = overrides.get(show_id) or overrides.get(title)
-        _assign_roles(seasons, show_status, override)
+        _assign_roles(seasons, show_status)
         is_kept = show_id in kept
         only_season = len(seasons) == 1
         for season in seasons:
@@ -1176,6 +1175,17 @@ def build_library() -> Dict:
                 season["role"] == "past" and not season["new"] and not only_season
             )
             season["note"] = _season_note(season, active_viewers)
+            season["tag"] = _season_tag(season)
+            season["air_label"] = _air_label(season.get("_air_from"), season.get("_air_to"))
+            if season["role"] == "past" and not season["new"] and season["bytes"] > 0:
+                basis_ts = season["last_watched_ts"] or season["added_ts"]
+                season["index"] = reclaim_index(
+                    season["bytes"], months_idle(basis_ts),
+                    bool(season.get("_favourite") or favourite))
+                season["months_idle"] = months_idle(basis_ts)
+            else:
+                season["index"] = None
+                season["months_idle"] = 0
             if season["new"] and season.get("last_watched_ts") and int(season["last_watched_ts"]) > clock() - GRACE_DAYS * DAY:
                 season["note"] = "Watched in the last 90 days"
             oversized_src.append({
@@ -1212,7 +1222,12 @@ def build_library() -> Dict:
         else:
             status = "protected"
         reclaim = default_bytes
-        if default_seasons:
+        ranked_seasons = [s for s in seasons if s.get("index") is not None]
+        if ranked_seasons:
+            top = max(ranked_seasons, key=lambda s: (s["index"], s["bytes"]))
+            basis_ts = top["last_watched_ts"] or top["added_ts"]
+            basis = "watched" if top["last_watched_ts"] else "added"
+        elif default_seasons:
             watched = [s["last_watched_ts"] for s in default_seasons if s["last_watched_ts"]]
             if watched:
                 basis, basis_ts = "watched", max(watched)
@@ -1223,7 +1238,8 @@ def build_library() -> Dict:
         else:
             basis, basis_ts = "watched", int(last)
         idle = months_idle(basis_ts)
-        index = reclaim_index(reclaim, idle, favourite) if status == "ranked" else None
+        # A show ranks on its stalest deletable season, not on the protected ones.
+        index = max(s["index"] for s in ranked_seasons) if status == "ranked" and ranked_seasons else None
         torrent = any(s["torrent"] for s in seasons)
         grace_note = False
         if status == "new":
@@ -1301,7 +1317,10 @@ def build_library() -> Dict:
             "favourite": False, "kept": item_id in kept, "never": never,
             "history_incomplete": False, "history_pending": False,
             "added_ts": added, "last_watched_ts": last, "torrent": False,
-            "notes": (["In Plex, not in Radarr."] + ([_grace_note(added, last)] if grace else [])),
+            "notes": ((["Second copy of a film already on the list."] if movie.get("second_copy")
+                       else ["On disk, not in Radarr or Plex."] if movie.get("disk_only")
+                       else ["In Plex, not in Radarr."])
+                      + ([_grace_note(added, last)] if grace else [])),
             "watchers": watchers, "manager": "Plex", "monitored": False,
             "quality": "", "codec": "", "path": home_path(movie.get("path") or ""),
             "episodes": None,
@@ -1407,47 +1426,91 @@ def _active_viewers(plays: List[Dict], inactive: set) -> List[Dict]:
     return out
 
 
-def _current_season_number(seasons: List[Dict], show_status: str, override: Any = None) -> int:
-    numbers = [int(season["number"]) for season in seasons]
-    if not numbers:
-        return 0
-    try:
-        chosen = int(override)
-    except (TypeError, ValueError):
-        chosen = 0
-    if chosen in numbers:
-        return chosen
-    if show_status != "ended":
-        airing = [int(season["number"]) for season in seasons if season.get("_airing")]
-        if airing:
-            return max(airing)
-    return max(numbers)
+AIRING_RECENT_DAYS = 14
+
+
+def _season_air(series_id, number, stats, year) -> Dict[str, Any]:
+    """Air-date range and whether this season is still arriving."""
+    cache = _optional_payload("sonarr_episodes.json", {}) or {}
+    rows = ((cache.get(str(series_id)) or {}).get("seasons") or {}).get(str(number)) or {}
+    first = parse_ts(rows.get("first")) if rows else None
+    last = parse_ts(rows.get("last")) if rows else None
+    unaired = int(rows.get("unaired") or 0) if rows else 0
+    more_due = bool(rows.get("more_due")) if rows else False
+    if not rows:
+        prev = parse_ts(stats.get("previousAiring"))
+        nxt = parse_ts(stats.get("nextAiring"))
+        last = prev
+        first = prev
+        if stats.get("episodeCount") is not None and stats.get("totalEpisodeCount") is not None:
+            unaired = max(0, int(stats.get("totalEpisodeCount") or 0) - int(stats.get("episodeCount") or 0))
+        more_due = bool(nxt) or unaired > 0
+        if not first and year:
+            # Fixture seasons have no episode list. Place them a year apart from the premiere.
+            try:
+                start = int(datetime(int(year) + max(0, int(number) - 1), 9, 1, tzinfo=timezone.utc).timestamp())
+            except (TypeError, ValueError):
+                start = None
+            first = start
+            # A fixture season has one premiere date. Treat it as running into the next spring.
+            try:
+                last = int(datetime(int(year) + max(0, int(number) - 1) + 1, 5, 1, tzinfo=timezone.utc).timestamp())
+            except (TypeError, ValueError):
+                last = start
+    airing = bool(unaired) or bool(stats.get("nextAiring")) or (
+        last is not None and clock() - int(last) <= AIRING_RECENT_DAYS * DAY and more_due)
+    return {"first": first, "last": last, "unaired": unaired, "more_due": more_due, "airing": airing}
+
+
+def _air_label(first, last) -> str:
+    def year_of(ts):
+        if not ts:
+            return ""
+        return str(datetime.fromtimestamp(int(ts), timezone.utc).year)
+    start, end = year_of(first), year_of(last)
+    if start and end and start != end:
+        if int(end) == int(start) + 1:
+            return "%s–%s" % (start, end[2:])
+        return "%s–%s" % (start, end)
+    return start or end
 
 
 def _assign_roles(seasons: List[Dict], show_status: str, override: Any = None) -> None:
-    """Past seasons are those before the current season. The current season stays."""
+    """Protect the airing season and the latest fully aired season. The rest are past."""
     if not seasons:
         return
-    current = _current_season_number(seasons, show_status, override)
-    only = len(seasons) == 1
+    continuing = show_status != "ended"
     for season in seasons:
-        if only or season["number"] == current:
-            season["role"] = "current"
-        elif season["number"] < current:
-            season["role"] = "past"
+        season["_airing"] = bool(season.get("_airing")) and continuing
+    aired = [season for season in seasons if not season.get("_airing")]
+    if any(season.get("_airing") for season in seasons):
+        latest = max((season["number"] for season in aired), default=0)
+    else:
+        latest = max(season["number"] for season in seasons)
+    for season in seasons:
+        if season.get("_airing"):
+            season["role"] = "airing"
+        elif season["number"] == latest:
+            season["role"] = "latest"
         else:
-            season["role"] = "future"
+            season["role"] = "past"
+
+
+def _season_tag(season: Dict) -> str:
+    if season.get("role") == "airing":
+        return "Airing"
+    if season.get("role") == "latest":
+        return "Latest"
+    return ""
 
 
 def _season_note(season: Dict, active: List[Dict]) -> str:
     if season["new"]:
         return "Added less than 90 days ago"
-    if season["role"] == "current":
-        if season.get("_airing"):
-            return "Still airing"
-        return "Current season"
-    if season["role"] == "future":
-        return "Later season"
+    if season["role"] == "airing":
+        return "Still airing"
+    if season["role"] == "latest":
+        return "Latest season"
     if season["last_watched_ts"] is None:
         return "Never watched"
     return "Past season"
@@ -1459,6 +1522,10 @@ def _public_season(season: Dict) -> Dict:
     row = {key: season[key] for key in keys}
     row["codec"] = season.get("codec") or ""
     row["quality"] = season.get("quality") or ""
+    row["tag"] = season.get("tag") or _season_tag(season)
+    row["air_label"] = season.get("air_label") or ""
+    row["index"] = season.get("index")
+    row["months_idle"] = season.get("months_idle") or 0
     return row
 
 
@@ -1480,7 +1547,7 @@ def status_tip(entry: Dict) -> str:
         return "Not ranked yet: %s" % (note.rstrip(".") or "added or watched in the last 90 days")
     if entry.get("bytes") == 0 and entry.get("kind") == "show":
         return "Not ranked: size is unknown"
-    return "Not ranked: nothing before the current season"
+    return "Not ranked: only the airing and latest seasons are left"
 
 
 def user_names(rows) -> List[str]:
@@ -1536,15 +1603,53 @@ def apply_key_users(entries: List[Dict], names: Optional[List[str]]) -> List[Dic
             entry["rank"] = None
             notes.insert(0, "Watched by a key user in the last 90 days.")
         elif hits and entry.get("status") == "ranked":
-            entry["index"] = reclaim_index(
-                int(entry.get("reclaim_bytes") or 0),
-                float(entry.get("months_idle") or 0),
-                bool(entry.get("favourite")),
-                True,
-            )
+            if entry.get("kind") == "show" and entry.get("index") is not None:
+                entry["index"] = int(round(int(entry["index"]) * 0.5))
+            else:
+                entry["index"] = reclaim_index(
+                    int(entry.get("reclaim_bytes") or 0),
+                    float(entry.get("months_idle") or 0),
+                    bool(entry.get("favourite")),
+                    True,
+                )
             notes.insert(0, "Watched by a key user, so its Deletability is halved.")
         entry["notes"] = notes
     return rank_entries(entries)
+
+
+def season_list(entries: List[Dict]) -> List[Dict]:
+    """Past seasons across shows, ranked later by the page script."""
+    rows = []
+    for entry in entries or []:
+        if entry.get("kind") != "show" or entry.get("kept"):
+            continue
+        for season in entry.get("seasons") or []:
+            if season.get("role") != "past" or not season.get("bytes"):
+                continue
+            rows.append({
+                "id": season["id"],
+                "kind": "season",
+                "show_id": entry["id"],
+                "title": "%s · Season %s" % (entry.get("title"), season.get("number")),
+                "year": entry.get("year"),
+                "status": "ranked" if season.get("index") is not None else "new",
+                "kept": False,
+                "never": season.get("last_watched_ts") is None,
+                "bytes": season.get("bytes"),
+                "reclaim_bytes": season.get("bytes") if season.get("index") is not None else 0,
+                "index": season.get("index"),
+                "last_watched_ts": season.get("last_watched_ts"),
+                "added_ts": season.get("added_ts"),
+                "torrent": season.get("torrent"),
+                "poster_url": entry.get("poster_url"),
+                "air_label": season.get("air_label") or "",
+                "seasons": [],
+                "links": entry.get("links") or [],
+                "status_tip": season.get("note") or "",
+                "notes": [season.get("air_label")] if season.get("air_label") else [],
+            })
+    rows.sort(key=lambda row: (-(row.get("index") or 0), row.get("title") or ""))
+    return rows
 
 
 def slim_reclaim_entry(entry: Dict) -> Dict:
@@ -1561,6 +1666,10 @@ def slim_reclaim_entry(entry: Dict) -> Dict:
             "last_watched_ts": season.get("last_watched_ts"),
             "added_ts": season.get("added_ts"),
             "torrent": season.get("torrent"),
+            "tag": season.get("tag"),
+            "air_label": season.get("air_label"),
+            "index": season.get("index"),
+            "note": season.get("note"),
         })
     return {
         "id": entry.get("id"),
@@ -1582,6 +1691,7 @@ def slim_reclaim_entry(entry: Dict) -> Dict:
         "poster_url": entry.get("poster_url"),
         "size_label": entry.get("size_label"),
         "reclaim_label": entry.get("reclaim_label"),
+        "show_status": entry.get("show_status"),
         "partial": entry.get("partial"),
         "watchers": [{"name": watcher.get("name"), "progress": watcher.get("progress")}
                      for watcher in (entry.get("watchers") or [])[:2]],
@@ -1856,6 +1966,12 @@ def build_tree(entries: Optional[List[Dict]] = None) -> Dict:
     for entry in loose:
         movie_children.append(_leaf(entry))
     movie_children.sort(key=lambda row: -row["bytes"])
+    extras = int((_optional_payload("movie_extras.json", {}) or {}).get("bytes") or 0)
+    if extras > 0:
+        movie_children.append({
+            "key": "extras-movies", "name": "Extras", "bytes": extras,
+            "tip": "Samples, extras and subtitles in the Movies folders.",
+        })
     look = _optional_payload("look.json", {}) or {}
     artists = ((look.get("music") or {}).get("artists") or [])
     music_bytes = cats.get("music") or 0
@@ -1914,6 +2030,7 @@ def balance_chart(node: Dict) -> Dict:
             "key": "unmatched-" + str(node.get("key") or node.get("id") or "node"),
             "name": "Other / unmatched",
             "bytes": parent - total,
+            "tip": "Folder bytes the library list does not name: samples, extras, subtitles, or files the last scan has not classified yet.",
         })
     if "children" in node or balanced:
         node["children"] = balanced
@@ -1929,6 +2046,8 @@ def chart_slice(node: Dict, depth: int = 2) -> Dict:
     }
     if node.get("id"):
         out["id"] = node["id"]
+    if node.get("tip"):
+        out["tip"] = node["tip"]
     if node.get("total") is not None:
         out["total"] = int(node["total"])
     if node.get("free") is not None:
@@ -1965,7 +2084,7 @@ def chart_payload(node_id: str = "") -> Dict:
             data = page_data()
             tree = data.get("chart") or build_tree(data.get("entries") or [])
     if not node_id or node_id == "used":
-        return chart_slice(tree, 2)
+        return chart_slice(tree, 3)
     found = find_chart_node(tree, node_id)
     if found is None:
         return {}
@@ -2043,6 +2162,16 @@ def build_look(entries: Optional[List[Dict]] = None) -> Dict[str, Any]:
             "count": len(never),
             "bytes": sum(int(entry.get("reclaim_bytes") or 0) for entry in never),
         },
+        "duplicates": _duplicate_look(),
+    }
+
+
+def _duplicate_look() -> Dict[str, Any]:
+    rows = list(_optional_payload("movie_copies.json", []) or [])
+    return {
+        "count": len(rows),
+        "bytes": sum(int(row.get("bytes") or 0) for row in rows),
+        "items": rows,
     }
 
 
@@ -2359,13 +2488,14 @@ def page_data(state: str = "ready") -> Dict:
         "oversized": over,
         "summary": build_summary(library["entries"], oversized, empty=empty),
         "chart": chart,
-        "tree": chart_slice(chart, 2),
+        "tree": chart_slice(chart, 3),
         "look": build_look(library["entries"]) if not empty else {
             "incomplete": {"count": 0, "bytes": 0, "items": []},
             "h264": {"count": 0, "bytes": 0, "saving_bytes": 0, "items": []},
             "music": {"count": 0, "bytes": 0, "items": []},
             "uhd": {"count": 0, "bytes": 0, "items": []},
             "never": {"count": 0, "bytes": 0},
+            "duplicates": {"count": 0, "bytes": 0, "items": []},
         },
         "report": build_report(empty=empty),
         "scan": build_scan(),
@@ -2384,6 +2514,15 @@ def art_spec(entry_id: str) -> Optional[Dict]:
             variant = sum(ord(ch) for ch in entry_id) % 4
             return {"title": entry["title"], "year": entry["year"],
                     "hue": hue, "variant": variant, "kind": entry["kind"]}
+    if not _RUNTIME.get("live"):
+        from .. import fixes
+        for group in fixes.fixture_fixes().get("groups") or []:
+            for item in group.get("items") or []:
+                if item.get("poster_id") == entry_id or item.get("id") == entry_id:
+                    hue = user_hue(item["title"]) % 360
+                    variant = sum(ord(ch) for ch in entry_id) % 4
+                    return {"title": item["title"], "year": item.get("year") or "",
+                            "hue": hue, "variant": variant, "kind": "movie"}
     return None
 
 

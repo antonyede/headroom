@@ -6,6 +6,7 @@ without changing anything. Execute repeats that plan against the services.
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -59,7 +60,8 @@ def plan(cfg: Config, selection: List[Dict], store=None) -> Dict:
             raise RemovalError("Unknown item %s" % chosen["id"])
         if entry.get("kept"):
             raise RemovalError("%s is on the keep list" % entry["title"])
-        if entry["kind"] == "movie" and entry.get("manager") == "Plex":
+        if entry["kind"] == "movie" and (
+                entry.get("manager") == "Plex" or str(entry["id"]).startswith(("plex-", "disk-", "copy-"))):
             files = _plex_files(entry, store)
             items.append({
                 "id": entry["id"], "kind": "movie", "title": entry["title"],
@@ -145,6 +147,13 @@ def plan(cfg: Config, selection: List[Dict], store=None) -> Dict:
     }
 
 
+def _sync_after_delete(cfg: Config, store) -> None:
+    try:
+        library.sync(cfg, store, full=False, force=True)
+    except Exception:
+        pass
+
+
 def execute(cfg: Config, selection: List[Dict], store=None) -> Dict:
     planned = plan(cfg, selection, store)
     if library.source_of(cfg) == "fixture":
@@ -166,7 +175,7 @@ def execute(cfg: Config, selection: List[Dict], store=None) -> Dict:
     freed = 0
     for item in planned["items"]:
         try:
-            if item["kind"] == "movie" and str(item["id"]).startswith("plex-"):
+            if item["kind"] == "movie" and str(item["id"]).startswith(("plex-", "disk-", "copy-")):
                 _delete_plex_movie(cfg, store, item)
             elif item["kind"] == "movie":
                 movie_id = int(item["id"].split("-", 1)[1])
@@ -192,10 +201,9 @@ def execute(cfg: Config, selection: List[Dict], store=None) -> Dict:
         except (transmission.TransmissionError, RemovalError) as exc:
             results.append({"id": "", "title": "Transmission", "ok": False, "error": str(exc)})
     library.invalidate()
-    try:
-        library.sync(cfg, store, full=False, force=True)
-    except Exception:
-        pass
+    if store is not None:
+        threading.Thread(target=_sync_after_delete, args=(cfg, store),
+                         name="library-after-delete", daemon=True).start()
     failed = [row for row in results if not row["ok"]]
     return {"ok": not failed, "bytes": freed, "count": len(done),
             "deleted": done, "results": results, "fixture": False}
@@ -225,7 +233,10 @@ def _delete_plex_movie(cfg: Config, store, item: Dict) -> None:
         if os.path.isfile(real):
             os.remove(real)
         folder = os.path.dirname(real)
-        if space.paths_under([folder], roots) and os.path.isdir(folder) and not os.listdir(folder):
+        # Never remove a Movies root, even when the last loose file in it is gone.
+        roots_real = {os.path.realpath(root) for root in roots}
+        if (folder not in roots_real and space.paths_under([folder], roots)
+                and os.path.isdir(folder) and not os.listdir(folder)):
             os.rmdir(folder)
     db_path = localdb.detect_plex(cfg.plex_db_path) or ""
     token = plex.token_near_db(db_path)
@@ -262,7 +273,9 @@ def _torrent_ids(cfg: Config, items: List[Dict], store=None) -> List[int]:
     paths = []
     hashes = set()
     for item in items:
-        if item["kind"] == "movie":
+        if item["kind"] == "movie" and str(item["id"]).startswith(("plex-", "disk-", "copy-")):
+            paths.extend(item.get("files") or [])
+        elif item["kind"] == "movie":
             movie = (index.get("movies") or {}).get(int(item["id"].split("-", 1)[1])) or {}
             paths.extend(library._movie_paths(movie))
             info = ((movie.get("movieFile") or {}).get("downloadId")
@@ -361,10 +374,9 @@ def delete_partials(cfg: Config, raw_ids: Any, store=None) -> Dict:
             os.remove(path)
         deleted.append(item["id"])
     library.invalidate()
-    try:
-        library.sync(cfg, store, full=False, force=True)
-    except Exception:
-        pass
+    if store is not None:
+        threading.Thread(target=_sync_after_delete, args=(cfg, store),
+                         name="library-after-delete", daemon=True).start()
     return {"ok": True, "bytes": planned["bytes"], "count": len(deleted), "fixture": False}
 
 

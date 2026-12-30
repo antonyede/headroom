@@ -394,14 +394,20 @@
       }
       var row = ev.target.closest(".item-main[aria-controls]");
       if (row) {
+        if (ev.target.closest(".tip-btn")) return;
         var open = row.getAttribute("aria-expanded") === "true";
         row.setAttribute("aria-expanded", String(!open));
         var detail = document.getElementById(row.getAttribute("aria-controls"));
         detail.hidden = open;
-        if (!open) ensureDetail(detail).then(function () {
-          loadItemHistory(detail);
+        if (!open && detail.getAttribute("data-detail-url")) {
+          detail.innerHTML = '<div class="row-spinner" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading details</span></div>';
+          ensureDetail(detail).then(function () {
+            loadItemHistory(detail);
+            detail.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          });
+        } else if (!open) {
           detail.scrollIntoView({ block: "nearest", behavior: "smooth" });
-        });
+        }
         return;
       }
       var preset = ev.target.closest("[data-preset]");
@@ -509,9 +515,16 @@
             (w.last_watched_ts ? " · last " + escapeHtml(agoLabel(w.last_watched_ts)) : "") +
             (w.before_history ? " (before history was recorded)" : "");
         }
-        html += "<li><details class=\"watcher\"><summary><span class=\"watcher-name\">" +
-          line + "</span> <span class=\"watcher-far\">" +
-          escapeHtml(rows.length && !w.before_history ? (w.progress || "") : "") + "</span></summary><div class=\"history\"><table><thead><tr>" +
+        var plays = Number(w.count || rows.length || 0);
+        var when = plays ? ("Played " + plays + (plays === 1 ? " time" : " times")) : escapeHtml(w.progress || "Played");
+        if (w.last_watched_ts) when += " · last " + escapeHtml(agoLabel(w.last_watched_ts));
+        var note = w.before_history
+          ? " <button type=\"button\" class=\"tip-btn history-note\" data-tip=\"Before history was recorded\" aria-label=\"Before history was recorded\">i</button>"
+          : "";
+        html += "<li><details class=\"watcher\"><summary><span class=\"avatar\" aria-hidden=\"true\">" +
+          escapeHtml((w.name || "?").slice(0, 1).toUpperCase()) + "</span><span class=\"watcher-name\">" +
+          escapeHtml(w.name) + note + "</span> <span class=\"watcher-when\">" +
+          when + "</span></summary><div class=\"history\"><table><thead><tr>"
           "<th scope=\"col\">Date</th>" + (episode ? "<th scope=\"col\">Episode</th>" : "") +
           "<th scope=\"col\">Watched</th></tr></thead><tbody>";
         rows.forEach(function (h) {
@@ -568,7 +581,7 @@
   }
   function defaultSeasons(e) { return seasonsLeft(e).filter(function (s) { return s["default"]; }); }
   function isRanked(e) {
-    return e.status === "ranked" && !gone(e) && (e.kind === "movie" || !!defaultSeasons(e).length);
+    return e.status === "ranked" && !gone(e) && (e.kind === "movie" || e.kind === "season" || !!defaultSeasons(e).length);
   }
   // The server ranks the untouched library, so tell it what has been kept or deleted here.
   function planUrl(base, gb, entries) {
@@ -604,8 +617,13 @@
     li.setAttribute("data-year", e.year || "");
     if (e.last_watched_ts) li.setAttribute("data-last", e.last_watched_ts);
     var kind = e.kind === "movie" ? "Movie" : "TV Show";
+    var status = e.kind === "show"
+      ? '<span class="show-status tip-btn" data-tip="' + (e.show_status === "continuing" ? "Continuing" : "Ended") +
+        '" aria-label="' + (e.show_status === "continuing" ? "Continuing" : "Ended") + '">' +
+        iconUse(e.show_status === "continuing" ? "continuing" : "ended") + "</span>"
+      : "";
     var meta = '<span class="type-icon" title="' + kind + '">' + iconUse(e.kind === "movie" ? "movie" : "season") +
-      '<span class="sr-only">' + kind + "</span></span>" +
+      '<span class="sr-only">' + kind + "</span></span>" + status +
       (e.kind !== "movie" && e.reclaim_label ? " " + escapeHtml(e.reclaim_label) : "");
     var watch = e.never ? "Never watched" : (e.last_watched_ts ? "Last watched · " + agoLabel(e.last_watched_ts) : "Watched");
     var tip = escapeHtml(e.status_tip || "");
@@ -716,7 +734,7 @@
       $$("[data-season]", li).forEach(function (s) { if (store.removed[s.getAttribute("data-season")]) s.remove(); });
       var score = $("[data-score]", li);
       return { e: e, id: e.id, li: li, order: order, check: $("[data-select]", li), keep: $("[data-keep]", li),
-        score: score, tip: score.getAttribute("data-tip") };
+        score: score, tip: score ? score.getAttribute("data-tip") : "" };
     });
     var byId = {};
     rows.forEach(function (r) { byId[r.id] = r; });
@@ -736,8 +754,8 @@
       return set;
     }
     function units(e) {
-      if (e.kind === "movie") {
-        return store.removed[e.id] ? [] : [{ id: e.id, bytes: e.bytes, kind: "movies", torrent: e.torrent, last: e.last_watched_ts }];
+      if (e.kind === "movie" || e.kind === "season") {
+        return store.removed[e.id] ? [] : [{ id: e.id, bytes: e.bytes, kind: e.kind === "season" ? "tv" : "movies", torrent: e.torrent, last: e.last_watched_ts }];
       }
       var set = picks(e);
       return seasonsLeft(e).filter(function (s) { return set[s.id]; }).map(function (s) {
@@ -759,17 +777,21 @@
       var e = r.e, u = units(e), bytes = sum(u, "bytes"), disk = onDisk(e), ranked = isRanked(e), kept = isKept(e);
       var usual = e.kind === "movie" ? e.bytes : sum(defaultSeasons(e), "bytes");
       var shown = bytes || usual || disk;
-      $("[data-size]", r.li).textContent = (!shown && e.size_label) ? e.size_label : fmtSize(shown);
-      $("[data-size-note]", r.li).textContent = ranked ? "Deletability " + e.index.toLocaleString() : (e.status === "new" ? "protected" : "not ranked");
+      var sizeNode = $("[data-size]", r.li);
+      if (sizeNode) sizeNode.textContent = (!shown && e.size_label) ? e.size_label : fmtSize(shown);
+      var noteNode = $("[data-size-note]", r.li);
+      if (noteNode) noteNode.textContent = ranked ? "Deletability " + e.index.toLocaleString() : (e.status === "new" ? "protected" : "not ranked");
       var tip = e.status_tip || r.tip;
-      if (!ranked && e.status === "ranked") tip = "Not ranked: nothing before the current season";
+      if (!ranked && e.status === "ranked") tip = "Not ranked: only the airing and latest seasons are left";
       if (e.kind === "show" && bytes && bytes !== usual) {
         tip += "\nYour choice: " + fmtSize(bytes) + " of " + fmtSize(disk) + " on disk";
       }
-      setTip(r.score, tip);
+      if (r.score) setTip(r.score, tip);
       r.check.disabled = !u.length || kept;
-      r.keep.setAttribute("aria-pressed", String(kept));
-      setTip(r.keep, kept ? "Kept. Press to put it back on the list." : "Keep: leave it off the list");
+      if (r.keep) {
+        r.keep.setAttribute("aria-pressed", String(kept));
+        setTip(r.keep, kept ? "Kept. Press to put it back on the list." : "Keep: leave it off the list");
+      }
       if (e.kind === "show") paintSeasons(r, u);
     }
 
@@ -796,8 +818,8 @@
       var text = !u.length ? "Tick the seasons to delete." :
         wholeShow(e) ? "Deletes every season and stops Sonarr downloading more." :
         "Deletes " + seasonLabel(numbers) + "." +
-          (inPlay ? " Includes a season still being watched or not yet reached." :
-            stays ? " Current and upcoming seasons stay." : "");
+          (inPlay ? " Includes an airing or latest season." :
+            stays ? " Airing and latest seasons stay." : "");
       var note = $("[data-action-note]", r.li);
       if (note && note.textContent !== text) note.textContent = text;
     }
@@ -819,7 +841,7 @@
         lists[group].appendChild(r.li);
         if (!group) position++;
         paintRow(r);
-        var show = (type === "all" || e.kind === type) && (!neverOnly || e.never) &&
+        var show = (type === "all" ? e.kind !== "season" : e.kind === type) && (!neverOnly || e.never) &&
           (!query || e.title.toLowerCase().indexOf(query) >= 0);
         if (show && !group) {
           matched++;
@@ -914,7 +936,8 @@
     var type = params.get("type");
     var input = type && filters.querySelector('input[name="type"][value="' + CSS.escape(type) + '"]');
     if (input) input.checked = true;
-    filters.elements.never.checked = params.get("view") === "never";
+    filters.elements.never.checked = params.get("view") === "never" || document.body.getAttribute("data-start-never") === "1";
+    if (document.body.getAttribute("data-start-type") === "season") filters.elements.type.value = "season";
 
     filters.addEventListener("change", function () {
       limit = PAGE_SIZE;
@@ -1001,6 +1024,7 @@
           var picked = chosen[r.id] || picks(r.e);
           seasons = Object.keys(picked);
         }
+        if (r.e.kind === "season") return { id: r.e.show_id, seasons: [r.id] };
         return { id: r.id, seasons: seasons };
       });
     }
@@ -1275,7 +1299,8 @@
       var button = ev.target.closest("[data-sort]");
       if (!button) return;
       filters.elements.sort.value = button.getAttribute("data-sort");
-      $("summary", sortMenu).textContent = button.textContent;
+      var sortLabel = $(".sort-label", sortMenu);
+      if (sortLabel) sortLabel.textContent = button.textContent;
       sortMenu.open = false;
       filters.dispatchEvent(new Event("change", { bubbles: true }));
     });
@@ -1466,7 +1491,7 @@
         "L" + p(r0, a1) + "A" + r0 + " " + r0 + " 0 " + large + " 0 " + p(r0, a0) + "Z";
     }
 
-    var RINGS = [[46, 72], [74, 99]];
+    var RINGS = [[40, 60], [62, 82], [84, 99]];
 
     function show(node, note) {
       center.textContent = "";
@@ -1533,7 +1558,7 @@
         var radii = RINGS[depth - 1];
         var p = svgEl("path", { d: sector(angle, angle + span, radii[0], radii[1]) }, svg);
         p.style.fill = color(cat, depth, i);
-        p.setAttribute("data-tip", child.name + " · " + fmtSize(child.bytes));
+        p.setAttribute("data-tip", (child.tip ? child.name + " · " + child.tip : child.name) + " · " + fmtSize(child.bytes));
         var id = idOf(child), childPath = path.concat(child);
         arcs[id] = p;
         p.addEventListener("pointerenter", function () { hot(id, child); });
@@ -1594,6 +1619,7 @@
           color(trail.length ? (trail[0].key || child.key) : (child.key || "other"), 1, i);
         row.appendChild(sw);
         row.appendChild(el("span", "name", child.name));
+        if (child.tip) row.setAttribute("data-tip", child.tip);
         row.appendChild(el("span", "size", fmtSize(child.bytes)));
         if (canZoom(child)) {
           row.type = "button";
@@ -1613,7 +1639,94 @@
     draw();
   }
 
+  function initDuplicates() {
+    var button = $("[data-duplicate-review]");
+    var dock = $("[data-duplicate-dock]");
+    var sheet = $("[data-duplicate-sheet]");
+    if (!button || !dock || !sheet) return;
+    var status = $("[data-duplicate-status]");
+    var pending = [];
+
+    function picked() { return $$("[data-duplicate]:checked"); }
+    function paint() {
+      var rows = picked();
+      dock.hidden = !rows.length;
+      $("[data-duplicate-count]").textContent = rows.length + " selected";
+      keepClearOfDock(dock);
+    }
+    $$("[data-duplicate]").forEach(function (input) {
+      input.addEventListener("change", paint);
+    });
+    var all = $("[data-select-all-duplicates]");
+    if (all) all.addEventListener("change", function () {
+      $$("[data-duplicate]").forEach(function (input) { input.checked = all.checked; });
+      paint();
+    });
+    var clear = $("[data-duplicate-clear]");
+    if (clear) clear.addEventListener("click", function () {
+      $$("[data-duplicate]").forEach(function (input) { input.checked = false; });
+      if (all) all.checked = false;
+      paint();
+    });
+    $$("[data-duplicate-close]").forEach(function (btn) {
+      btn.addEventListener("click", function () { sheet.close(); });
+    });
+    button.addEventListener("click", function () {
+      var ids = picked().map(function (input) { return input.value; });
+      if (!ids.length) {
+        if (status) status.textContent = "Select at least one copy.";
+        return;
+      }
+      if (!canDelete()) {
+        if (status) status.textContent = document.body.getAttribute("data-delete-tip") || "Deletion is off until an admin password is set.";
+        return;
+      }
+      pending = ids.map(function (id) { return { id: id }; });
+      button.disabled = true;
+      postJson(button.getAttribute("data-plan"), { items: pending })
+        .then(function (plan) {
+          button.disabled = false;
+          $("[data-duplicate-heading]").textContent = "Permanently delete " + plural(plan.count, "copy") + "?";
+          $("[data-duplicate-sheet-text]").textContent = "This removes only the selected file and frees " + fmtSize(plan.bytes) + ". The other copy stays.";
+          var names = $("[data-duplicate-names]");
+          names.textContent = "";
+          (plan.items || []).forEach(function (item) {
+            var li = el("li");
+            li.textContent = item.title;
+            names.appendChild(li);
+          });
+          $("[data-duplicate-confirm]").textContent = "Delete " + plural(plan.count, "copy");
+          sheet.showModal();
+        })
+        .catch(function (err) {
+          button.disabled = false;
+          if (status) status.textContent = err.message || "Couldn’t prepare the deletion. Try again.";
+        });
+    });
+    $("[data-duplicate-confirm]").addEventListener("click", function () {
+      var confirmBtn = $("[data-duplicate-confirm]");
+      confirmBtn.disabled = true;
+      postJson(button.getAttribute("data-delete"), { items: pending })
+        .then(function (result) {
+          confirmBtn.disabled = false;
+          sheet.close();
+          pending.forEach(function (item) {
+            var input = document.querySelector('[data-duplicate][value="' + item.id + '"]');
+            if (input) input.closest("li").remove();
+          });
+          paint();
+          if (status) status.textContent = "Deleted " + plural(result.count || pending.length, "copy") +
+            ". Freed " + fmtSize(result.bytes || 0) + ".";
+        })
+        .catch(function (err) {
+          confirmBtn.disabled = false;
+          if (status) status.textContent = err.message || "Couldn’t delete those copies. Try again.";
+        });
+    });
+  }
+
   function initLook() {
+    initDuplicates();
     var button = $("[data-partial-review]");
     var dock = $("[data-partial-dock]");
     var sheet = $("[data-partial-sheet]");
@@ -2384,19 +2497,251 @@
     initOverview();
     initLook();
   }
-  if (page === "reclaim") {
-    initReclaim();
-    document.addEventListener("change", function (event) {
-      var select = event.target.closest("[data-current-season]");
-      if (!select) return;
-      postJson("api/season-current", { id: select.getAttribute("data-show"), season: +select.value })
-        .then(function () { window.location.reload(); })
-        .catch(function () {});
+  var currentTab = $(".reclaim-tabs a[aria-current='page']");
+  if (currentTab && currentTab.scrollIntoView) currentTab.scrollIntoView({ inline: "center", block: "nearest" });
+  if (page === "reclaim") initReclaim();
+  if (page === "fixes") initFixes();
+
+  function initFixes() {
+    var run = $("[data-fix-run]");
+    var dock = $("[data-fix-dock]");
+    if (!run || !dock) return;
+    var sheet = $("[data-fix-sheet]");
+    var chosen = [];
+    function activeGroup() {
+      return $("[data-fix-group]:not([hidden])") || document;
+    }
+    function selected() {
+      return $$("[data-fix-item]:checked", activeGroup()).map(function (box) { return box.value; });
+    }
+    function refresh() {
+      var ids = selected();
+      var bytes = 0;
+      $$("[data-fix-item]:checked", activeGroup()).forEach(function (box) {
+        var row = box.closest("[data-bytes]");
+        bytes += row ? +row.getAttribute("data-bytes") || 0 : 0;
+      });
+      dock.hidden = !ids.length;
+      $("[data-fix-dock-label]").textContent = ids.length
+        ? ("Fix " + ids.length + " item" + (ids.length === 1 ? "" : "s") + " · " + fmtSize(bytes))
+        : "";
+      keepClearOfDock(dock);
+    }
+    $$("[data-fix-tab]").forEach(function (tab) {
+      tab.addEventListener("click", function () {
+        var key = tab.getAttribute("data-fix-tab");
+        $$("[data-fix-tab]").forEach(function (other) {
+          other.setAttribute("aria-selected", other === tab ? "true" : "false");
+        });
+        $$("[data-fix-group]").forEach(function (group) {
+          group.hidden = group.getAttribute("data-fix-group") !== key;
+        });
+        refresh();
+      });
     });
+    $$("[data-fix-item]").forEach(function (box) { box.addEventListener("change", refresh); });
+    $$("[data-fix-all]").forEach(function (box) {
+      box.addEventListener("change", function () {
+        var group = box.closest("[data-fix-group]");
+        $$("[data-fix-item]", group).forEach(function (item) {
+          if (item.hasAttribute("data-ambiguous")) return;
+          item.checked = box.checked;
+        });
+        refresh();
+      });
+    });
+    function send(url, body) {
+      body = body || {};
+      body.csrf = document.body.getAttribute("data-csrf");
+      return fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": body.csrf, "X-Headroom": "1" },
+        credentials: "same-origin",
+        body: JSON.stringify(body)
+      }).then(function (resp) { return resp.json().then(function (data) { data._ok = resp.ok; return data; }); });
+    }
+    run.addEventListener("click", function () {
+      chosen = selected();
+      send(dock.getAttribute("data-plan"), { ids: chosen }).then(function (data) {
+        if (!data._ok) return;
+        $("[data-fix-summary]").textContent = "Fix " + data.count + " item" + (data.count === 1 ? "" : "s") + ".";
+        var list = $("[data-fix-actions]");
+        list.textContent = "";
+        (data.actions || []).forEach(function (action) {
+          var li = document.createElement("li");
+          li.textContent = action;
+          list.appendChild(li);
+        });
+        sheet.showModal();
+      });
+    });
+    $$("[data-fix-close]").forEach(function (btn) {
+      btn.addEventListener("click", function () { sheet.close(); });
+    });
+    $("[data-fix-confirm]").addEventListener("click", function () {
+      sheet.close();
+      var panel = $("[data-fix-progress]");
+      panel.hidden = false;
+      send(dock.getAttribute("data-run"), { ids: chosen }).then(function () { poll(); });
+    });
+    function poll() {
+      fetch(dock.getAttribute("data-status"), { credentials: "same-origin" }).then(function (resp) { return resp.json(); }).then(function (data) {
+        var job = data.job || {};
+        var panel = $("[data-fix-progress]");
+        panel.hidden = false;
+        $("[data-fix-progress-text]").textContent = job.running
+          ? ("Fixing " + (job.current || "") + " · " + (job.done || 0) + " of " + (job.total || 0))
+          : "Finished";
+        var list = $("[data-fix-results]");
+        list.textContent = "";
+        (job.results || []).forEach(function (row) {
+          var li = document.createElement("li");
+          li.className = "row";
+          li.textContent = (row.title || "") + " · " + (row.status || "") + (row.detail ? " · " + row.detail : "");
+          list.appendChild(li);
+        });
+        if (job.running) setTimeout(poll, 400);
+      });
+    }
+    refresh();
   }
   if (page === "oversized") initOversized();
   if (page === "storage") {
     initFolders();
     initRescan();
+  }
+  if (page === "settings") initNotifications();
+
+  function initNotifications() {
+    var root = $("[data-notify]");
+    if (!root) return;
+    var hint = $("[data-notify-hint]", root);
+    var state = $("[data-notify-state]", root);
+    var enable = $("[data-notify-enable]", root);
+    var test = $("[data-notify-test]", root);
+    var list = $("[data-notify-devices]", root);
+    var standalone = window.navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches;
+    var ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    if (ios && !standalone && hint) hint.hidden = false;
+
+    function csrf() { return document.body.getAttribute("data-csrf") || ""; }
+    function post(url, body) {
+      body = body || {};
+      body.csrf = csrf();
+      return fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf(), "X-Headroom": "1" },
+        credentials: "same-origin",
+        body: JSON.stringify(body)
+      }).then(function (resp) { return resp.json().then(function (data) { data._ok = resp.ok; return data; }); });
+    }
+    function label() {
+      var ua = navigator.userAgent || "";
+      if (ua.indexOf("iPhone") !== -1) return "iPhone";
+      if (ua.indexOf("iPad") !== -1) return "iPad";
+      if (ua.indexOf("Android") !== -1) return "Android";
+      return "This device";
+    }
+    function renderDevices(devices, currentId) {
+      if (!list) return;
+      list.innerHTML = "";
+      (devices || []).forEach(function (device) {
+        var item = el("li", "row");
+        var text = el("span", "row-text");
+        text.appendChild(el("span", "row-title", device.label || "This device"));
+        text.appendChild(el("span", "row-sub", device.current || device.id === currentId ? "On · this device" : "On"));
+        var remove = el("button", "btn btn-quiet", "Remove");
+        remove.type = "button";
+        remove.setAttribute("data-notify-remove", String(device.id));
+        item.appendChild(text);
+        item.appendChild(remove);
+        list.appendChild(item);
+      });
+    }
+    function setEnabled(on) {
+      if (state) state.textContent = on ? "Notifications are on for this device." : "Notifications are off on this device.";
+      if (enable) enable.hidden = !!on;
+      if (test) test.hidden = !on;
+    }
+    function subscription() {
+      if (!("serviceWorker" in navigator) || !("PushManager" in window)) return Promise.resolve(null);
+      return navigator.serviceWorker.ready.then(function (reg) { return reg.pushManager.getSubscription(); });
+    }
+    function refresh() {
+      subscription().then(function (sub) {
+        var endpoint = sub ? sub.endpoint : "";
+        return fetch(root.getAttribute("data-push") + (endpoint ? "?endpoint=" + encodeURIComponent(endpoint) : ""), { credentials: "same-origin" })
+          .then(function (resp) { return resp.json(); })
+          .then(function (data) {
+            var current = (data.devices || []).filter(function (device) { return device.current; })[0];
+            setEnabled(!!(sub && current));
+            renderDevices(data.devices || []);
+          });
+      }).catch(function () {});
+    }
+    function urlBase64(value) {
+      var padded = (value + "===".slice((value.length + 3) % 4)).replace(/-/g, "+").replace(/_/g, "/");
+      var raw = atob(padded);
+      var out = new Uint8Array(raw.length);
+      for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+      return out;
+    }
+    if (enable) enable.addEventListener("click", function () {
+      if (ios && !standalone) {
+        if (hint) hint.hidden = false;
+        if (state) state.textContent = "Add Headroom to the Home Screen first.";
+        return;
+      }
+      if (!("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+        if (state) state.textContent = "This browser cannot receive notifications.";
+        return;
+      }
+      Notification.requestPermission().then(function (permission) {
+        if (permission !== "granted") {
+          if (state) state.textContent = "Notifications are blocked for this device.";
+          return;
+        }
+        return fetch(root.getAttribute("data-push"), { credentials: "same-origin" }).then(function (resp) { return resp.json(); }).then(function (info) {
+          return navigator.serviceWorker.ready.then(function (reg) {
+            return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64(info.public_key) });
+          });
+        }).then(function (sub) {
+          var json = sub.toJSON();
+          return post(root.getAttribute("data-subscribe"), { endpoint: json.endpoint, keys: json.keys, label: label() });
+        }).then(function (data) {
+          if (!data._ok) throw new Error(data.error || "Could not save this device.");
+          setEnabled(true);
+          renderDevices(data.devices || []);
+        });
+      }).catch(function () {
+        if (state) state.textContent = "Could not turn on notifications.";
+      });
+    });
+    if (test) test.addEventListener("click", function () {
+      post(root.getAttribute("data-test"), {}).then(function (data) {
+        if (state) state.textContent = data._ok ? "Test notification sent." : (data.error || "The test notification could not be sent.");
+      }).catch(function () {
+        if (state) state.textContent = "The test notification could not be sent.";
+      });
+    });
+    if (list) list.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-notify-remove]");
+      if (!button) return;
+      var id = button.getAttribute("data-notify-remove");
+      subscription().then(function (sub) {
+        return post(root.getAttribute("data-unsubscribe"), { id: Number(id), endpoint: sub ? sub.endpoint : "" });
+      }).then(function () {
+        return subscription();
+      }).then(function (sub) {
+        if (!sub) return null;
+        return fetch(root.getAttribute("data-push") + "?endpoint=" + encodeURIComponent(sub.endpoint), { credentials: "same-origin" })
+          .then(function (resp) { return resp.json(); })
+          .then(function (data) {
+            var still = (data.devices || []).some(function (device) { return device.current; });
+            if (!still) return sub.unsubscribe();
+          });
+      }).then(refresh).catch(function () {});
+    });
+    refresh();
   }
 })();

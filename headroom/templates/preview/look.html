@@ -3,13 +3,16 @@
 {% block title %}{{ look_title }}{% endblock %}
 
 {% block content %}
-<p class="back-link"><a href="{{ url_for('preview.overview') }}">‹ Overview</a></p>
 {{ page_head(look_title) }}
+{% include "preview/_reclaim_tabs.html" %}
+<p class="back-link"><a href="{{ url_for('preview.reclaim') }}">‹ Reclaim</a></p>
 
 {% if look_kind == 'incomplete' %}
 <p class="lede">Partial downloads left behind. Files still downloading in Transmission are not listed. Deleting cannot be undone.</p>
 {% elif look_kind == 'h264' %}
 <p class="lede">H.264 copies. A smaller HEVC or AV1 file might save about {{ look.h264.saving_bytes|size }}. That figure is an estimate. Headroom does not transcode on the seedbox.</p>
+{% elif look_kind == 'duplicates' %}
+<p class="lede">Second copies of films already on the list. Deleting one removes only that file, and its torrent if it has one.</p>
 {% elif look_kind == 'music' %}
 <p class="lede">{{ look.music.count|count }} music files.</p>
 {% else %}
@@ -21,6 +24,35 @@
 <section class="card">
   {{ state_panel('empty', 'Nothing here', 'This list is empty.', glyph='check') }}
 </section>
+{% elif look_kind == 'duplicates' %}
+<div class="list-head">
+  <label class="check">
+    <input type="checkbox" data-select-all-duplicates>
+    <span>Select all</span>
+  </label>
+</div>
+<ul class="group" data-duplicates>
+  {% for item in block['items'] %}
+  <li class="look-item" data-id="{{ item.id }}" data-path="{{ item.path }}">
+    <label class="row partial-row">
+      <input type="checkbox" value="{{ item.id }}" data-duplicate>
+      <span class="row-text"><span class="row-title">{{ item.title }}</span><span class="row-sub file-name" title="{{ item.path }}">{{ item.path }}</span></span>
+      <span class="row-value">{{ item.bytes|size }}</span>
+    </label>
+    {{ row_menu(item.title, [], item.path) }}
+  </li>
+  {% endfor %}
+</ul>
+<div class="dock" data-duplicate-dock role="region" aria-label="Selected copies" hidden>
+  <p aria-live="polite"><strong data-duplicate-count></strong></p>
+  <button type="button" class="btn btn-quiet" data-duplicate-clear>Clear</button>
+  <button type="button" class="btn btn-primary" data-duplicate-review
+          data-plan="{{ url_for('preview.api_remove_plan') }}"
+          data-delete="{{ url_for('preview.api_remove') }}"
+          {% if not can_delete %}disabled{% endif %}>Review deletion…</button>
+  {% if not can_delete %}<p class="dock-reason">{{ delete_tip }}</p>{% endif %}
+</div>
+<p class="footnote" data-duplicate-status></p>
 {% elif look_kind == 'incomplete' %}
 <div class="list-head">
   <label class="check">
@@ -117,6 +149,22 @@
     <div class="sheet-scroll" data-replace-body>
       <p class="card-sub">Searching…</p>
     </div>
+  </div>
+</dialog>
+<dialog class="sheet" data-duplicate-sheet aria-labelledby="duplicate-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <h2 id="duplicate-title" data-duplicate-heading>Review deletion</h2>
+      <button type="button" class="icon-btn" data-duplicate-close aria-label="Cancel">{{ icon('close') }}</button>
+    </header>
+    <div class="sheet-scroll">
+      <p data-duplicate-sheet-text></p>
+      <ul class="confirm-names" data-duplicate-names></ul>
+    </div>
+    <footer class="sheet-actions">
+      <button type="button" class="btn" data-duplicate-close>Cancel</button>
+      <button type="button" class="btn btn-danger" data-duplicate-confirm>Delete</button>
+    </footer>
   </div>
 </dialog>
 <dialog class="sheet" data-partial-sheet aria-labelledby="partial-title">
