@@ -16,7 +16,7 @@ import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import categories, localdb, match, servarr, space, transmission
+from . import categories, fixes, localdb, match, servarr, space, transmission
 from .config import Config
 from .preview import model
 from .radarr import Radarr
@@ -297,6 +297,8 @@ def _build_view(payloads: Dict[str, Any], now: int, store=None, cfg: Optional[Co
             previous = (store.library_meta() or {}).get("view")
         model.set_live(True)
         payloads = _with_disk_movies(cfg, store, dict(payloads or {}))
+        from . import fixes
+        payloads["library_fixes"] = fixes.detect(payloads, getattr(cfg, "library_path_map", None))
         model.use_runtime(payloads, int(now))
         if cfg is not None:
             model._RUNTIME["settings"] = {
@@ -310,6 +312,7 @@ def _build_view(payloads: Dict[str, Any], now: int, store=None, cfg: Optional[Co
         view["inactive_names"] = sorted(model._inactive_names())
         view["known_users"] = model.known_users()
         view["category_events"] = payloads.get("category_events.json") or []
+        view["library_fixes"] = payloads.get("library_fixes") or {"count": 0, "bytes": 0, "groups": []}
         if not view_is_acceptable(view, previous):
             films, shows = _library_counts(view)
             log.error(
@@ -868,6 +871,8 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
             plex_for_show[int(hit["id"])] = row
             hit["_plex_key"] = str(row.get("rating_key") or "")
             hit["_thumb"] = thumb or _plex_thumb(row)
+    for movie in movies:
+        movie["radarrHasFile"] = _movie_file_ok(movie)
     _adopt_plex_files(movies, plex_for_movie)
 
     movie_title = {}
@@ -946,6 +951,7 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
         "directories.json": {"ts": int(time.time()), "total": 0, "root_path": "",
                              "root": {"bytes": 0, "children": {}}},
         "plex_movies.json": _untracked_movies(movies, plex_items, plex_for_movie, plex_sections, mappings),
+        "plex_catalog.json": fixes.catalog_rows(plex_items),
         "movie_copies.json": _movie_copies(movies, plex_items, mappings),
         "season_overrides.json": _season_overrides(cfg),
         "plex_watch.json": _plex_watch_payload(plex_items),

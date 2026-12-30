@@ -65,6 +65,6 @@ def test_replace_search_filters_and_recommends(tmp_path):
         "id": "movie-101", "guid": "fix-hevc", "indexer_id": 1,
     })
     assert denied.status_code == 403
-    h264 = client.get("/headroom/look/h264").data.decode("utf-8")
+    h264 = client.get("/headroom/look/h264", follow_redirects=True).data.decode("utf-8")
     assert "Swap H.264 for smaller HEVC" in h264
     assert "does not transcode" in h264

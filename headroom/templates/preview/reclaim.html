@@ -4,9 +4,10 @@
 
 {% block content %}
 <header class="page-head">
-  <h1>Reclaim</h1>
-  <p class="lede">Biggest and stalest first. {{ info('Deletability = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.\nA show ranks on its stalest past season. Airing and latest seasons stay.', 'How the list is ranked') }}</p>
+  <h1>{% if reclaim_sub == 'never' %}Never watched{% else %}Reclaim{% endif %}</h1>
+  <p class="lede">{% if reclaim_sub == 'never' %}Titles nobody has watched.{% else %}Biggest and stalest first.{% endif %} {{ info('Deletability = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.\nA show ranks on its stalest past season. Airing and latest seasons stay.', 'How the list is ranked') }}</p>
 </header>
+{% include "preview/_reclaim_tabs.html" %}
 
 {% if state == 'loading' %}
   {{ skeleton_rows(7) }}
@@ -32,13 +33,13 @@
       <label><input type="radio" name="type" value="all" checked><span>All</span></label>
       <label><input type="radio" name="type" value="movie"><span>Movies</span></label>
       <label><input type="radio" name="type" value="show"><span>TV Shows</span></label>
-      <label><input type="radio" name="type" value="season"><span>Seasons</span></label>
     </fieldset>
+    <input type="checkbox" name="never" hidden{% if start_never %} checked{% endif %}>
     <label class="search-field">{{ icon('search') }}<span class="sr-only">Search titles</span><input type="search" name="q" placeholder="Search titles" autocomplete="off"></label>
     <div class="sort-field">
       <input type="hidden" name="sort" value="recommended">
       <details class="menu sort-menu" data-menu>
-        <summary class="sort-btn" aria-label="Sort">Recommended</summary>
+        <summary class="sort-btn" aria-label="Sort">{{ icon('sort') }}<span class="sort-label">Recommended</span></summary>
         <div class="menu-panel">
           <button type="button" class="menu-item" data-sort="recommended">Recommended</button>
           <button type="button" class="menu-item" data-sort="largest">Largest first</button>
@@ -47,7 +48,6 @@
         </div>
       </details>
     </div>
-    <label class="toggle"><input type="checkbox" name="never"><span>Never watched</span></label>
   </form>
 
   <div class="list-head">

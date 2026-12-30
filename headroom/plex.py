@@ -29,10 +29,12 @@ def token_near_db(db_path: str) -> str:
     return ""
 
 
-def refresh_section(base_url: str, token: str, section_id: str) -> None:
+def refresh_section(base_url: str, token: str, section_id: str, path: str = "") -> None:
     if not base_url or not token or not section_id:
         raise ServiceError("Plex", "Plex refresh needs a server address, token and section")
     url = base_url.rstrip("/") + "/library/sections/%s/refresh" % urllib.parse.quote(str(section_id))
+    if path:
+        url += "?" + urllib.parse.urlencode({"path": path})
     request_bytes("Plex", url, headers={"X-Plex-Token": token}, timeout=20, secrets=(token,))
 
 

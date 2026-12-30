@@ -606,7 +606,8 @@ def test_theme_defaults_to_system_and_phone_uses_one_more_menu(env):
     assert 'data-theme-choice="dark"' in body
     assert "data-theme-toggle" not in body
     assert "phone-tools" not in body
-    assert 'class="phone-more"' in body
+    assert 'href="/headroom/more"' in body
+    assert "phone-more" not in body
     assert "Settings" in body
     assert 'savedTheme === "light" || savedTheme === "dark"' in body
     assert 'removeAttribute("data-theme")' in body
@@ -740,12 +741,12 @@ def test_incomplete_delete_requires_a_password(env):
     client = _client(env)
     denied = client.post("/headroom/api/look/incomplete/plan", json={"ids": ["partial-1"]})
     assert denied.status_code == 403
-    page = client.get("/headroom/look/incomplete")
+    page = client.get("/headroom/look/incomplete", follow_redirects=True)
     assert page.status_code == 200
     assert b"Star.Wars" in page.data
     assert b"Revenge.of.the.Sith" in page.data
     assert b"mkv.part" in page.data
-    h264 = client.get("/headroom/look/h264")
+    h264 = client.get("/headroom/look/h264", follow_redirects=True)
     assert h264.status_code == 200
     assert b"estimate" in h264.data
     assert b"Radarr" in h264.data or b"Sonarr" in h264.data
@@ -850,11 +851,11 @@ def test_design_review_pages_keep_labels_and_add_structure(env):
     assert "Movies" in reclaim and "TV Shows" in reclaim
     assert "Review deletion" in reclaim
     assert "Kept by you" in reclaim
-    look = client.get("/headroom/look/incomplete").data.decode("utf-8")
+    look = client.get("/headroom/look/incomplete", follow_redirects=True).data.decode("utf-8")
     assert "Incomplete downloads" in look
-    assert "‹ Overview" in look
+    assert "‹ Reclaim" in look
     assert "Review deletion…" in look
-    h264 = client.get("/headroom/look/h264").data.decode("utf-8")
+    h264 = client.get("/headroom/look/h264", follow_redirects=True).data.decode("utf-8")
     assert "data-swap-sheet" in h264
     assert "Swap" in h264
 

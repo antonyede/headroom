@@ -50,6 +50,23 @@ class Radarr(ArrClient):
     def add_movie(self, body: Dict) -> Dict:
         return dict(self.post("/api/v3/movie", body) or {})
 
+    def lookup_tmdb(self, tmdb_id) -> Dict:
+        return dict(self.get("/api/v3/movie/lookup/tmdb", {"tmdbId": int(tmdb_id)}) or {})
+
+    def manual_import(self, folder: str, movie_id: int) -> List[Dict]:
+        return list(self.get("/api/v3/manualimport", {
+            "folder": folder,
+            "movieId": int(movie_id),
+            "filterExistingFiles": "false",
+        }) or [])
+
+    def manual_import_files(self, files: List[Dict]) -> Any:
+        return self.post("/api/v3/command", {
+            "name": "ManualImport",
+            "files": files,
+            "importMode": "move",
+        }, timeout=60)
+
     def delete_movie(self, movie_id: int) -> Any:
         return self.delete("/api/v3/movie/%d" % int(movie_id), {
             "deleteFiles": "true",

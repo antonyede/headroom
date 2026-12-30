@@ -1,0 +1,39 @@
+{% extends "preview/base.html" %}
+{% from "preview/_macros.html" import icon, refresh_control, theme_choices %}
+{% block title %}More{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <h1>More</h1>
+</header>
+<section class="card">
+  <ul class="group">
+    <li>
+      <a class="row" href="{{ url_for('preview.oversized') }}">
+        <span class="tile tile-plain">{{ icon('oversized') }}</span>
+        <span class="row-text"><span class="row-title">Oversized</span></span>
+        {{ icon('chevron', 'row-chevron') }}
+      </a>
+    </li>
+    <li>
+      <a class="row" href="{{ url_for('preview.storage') }}">
+        <span class="tile tile-plain">{{ icon('storage') }}</span>
+        <span class="row-text"><span class="row-title">Files</span></span>
+        {{ icon('chevron', 'row-chevron') }}
+      </a>
+    </li>
+    <li>
+      <a class="row" href="{{ url_for('preview.settings') }}">
+        <span class="tile tile-plain">{{ icon('settings') }}</span>
+        <span class="row-text"><span class="row-title">Settings</span></span>
+        {{ icon('chevron', 'row-chevron') }}
+      </a>
+    </li>
+  </ul>
+</section>
+<section class="card more-tools">
+  {{ refresh_control(sync) }}
+  <p class="phone-more-label">Appearance</p>
+  {{ theme_choices() }}
+</section>
+{% endblock %}

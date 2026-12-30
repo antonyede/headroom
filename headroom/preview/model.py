@@ -2514,6 +2514,15 @@ def art_spec(entry_id: str) -> Optional[Dict]:
             variant = sum(ord(ch) for ch in entry_id) % 4
             return {"title": entry["title"], "year": entry["year"],
                     "hue": hue, "variant": variant, "kind": entry["kind"]}
+    if not _RUNTIME.get("live"):
+        from .. import fixes
+        for group in fixes.fixture_fixes().get("groups") or []:
+            for item in group.get("items") or []:
+                if item.get("poster_id") == entry_id or item.get("id") == entry_id:
+                    hue = user_hue(item["title"]) % 360
+                    variant = sum(ord(ch) for ch in entry_id) % 4
+                    return {"title": item["title"], "year": item.get("year") or "",
+                            "hue": hue, "variant": variant, "kind": "movie"}
     return None
 
 

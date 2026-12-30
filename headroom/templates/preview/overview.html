@@ -135,7 +135,7 @@
   <ul class="group">
     {% if look.never.count %}
     <li>
-      <a class="row" href="{{ url_for('preview.reclaim', view='never') }}">
+      <a class="row" href="{{ url_for('preview.reclaim_never') }}">
         <span class="tile tile-plain">{{ icon('never') }}</span>
         <span class="row-text"><span class="row-title">Never watched</span><span class="row-sub">{{ look.never.count }} titles</span></span>
         <span class="row-value">{{ look.never.bytes|compact }}</span>
@@ -145,7 +145,7 @@
     {% endif %}
     {% if look.duplicates and look.duplicates.count %}
     <li>
-      <a class="row" href="{{ url_for('preview.look', kind='duplicates') }}">
+      <a class="row" href="{{ url_for('preview.reclaim_look', kind='duplicates') }}">
         <span class="tile tile-plain">{{ icon('movie') }}</span>
         <span class="row-text"><span class="row-title">Duplicates</span><span class="row-sub">{{ look.duplicates.count }} extra copies</span></span>
         <span class="row-value">{{ look.duplicates.bytes|compact }}</span>
@@ -155,7 +155,7 @@
     {% endif %}
     {% if look.incomplete.count %}
     <li>
-      <a class="row" href="{{ url_for('preview.look', kind='incomplete') }}">
+      <a class="row" href="{{ url_for('preview.reclaim_look', kind='incomplete') }}">
         <span class="tile tile-plain">{{ icon('other') }}</span>
         <span class="row-text"><span class="row-title">Incomplete downloads</span><span class="row-sub">{{ look.incomplete.count }} files</span></span>
         <span class="row-value">{{ look.incomplete.bytes|compact }}</span>
@@ -165,7 +165,7 @@
     {% endif %}
     {% if look.h264.count %}
     <li>
-      <a class="row" href="{{ url_for('preview.look', kind='h264') }}">
+      <a class="row" href="{{ url_for('preview.reclaim_look', kind='older') }}">
         <span class="tile tile-plain">{{ icon('movie') }}</span>
         <span class="row-text"><span class="row-title">Older format</span><span class="row-sub">{{ look.h264.count }} titles · estimate</span></span>
         <span class="row-value">{{ look.h264.saving_bytes|compact }}</span>
@@ -175,7 +175,7 @@
     {% endif %}
     {% if look.music.bytes %}
     <li>
-      <a class="row" href="{{ url_for('preview.look', kind='music') }}">
+      <a class="row" href="{{ url_for('preview.reclaim_look', kind='music') }}">
         <span class="tile tile-plain">{{ icon('music') }}</span>
         <span class="row-text"><span class="row-title">Music</span><span class="row-sub">{{ look.music.count }} files</span></span>
         <span class="row-value">{{ look.music.bytes|compact }}</span>
@@ -185,7 +185,7 @@
     {% endif %}
     {% if look.uhd.count %}
     <li>
-      <a class="row" href="{{ url_for('preview.look', kind='uhd') }}">
+      <a class="row" href="{{ url_for('preview.reclaim_look', kind='4k') }}">
         <span class="tile tile-plain">{{ icon('oversized') }}</span>
         <span class="row-text"><span class="row-title">4K</span><span class="row-sub">{{ look.uhd.count }} titles</span></span>
         <span class="row-value">{{ look.uhd.bytes|compact }}</span>
@@ -195,7 +195,7 @@
     {% endif %}
     {% if summary.oversized_count %}
     <li>
-      <a class="row" href="{{ url_for('preview.oversized') }}">
+      <a class="row" href="{{ url_for('preview.reclaim_large') }}">
         <span class="tile tile-plain">{{ icon('oversized') }}</span>
         <span class="row-text"><span class="row-title">Large versions</span></span>
         <span class="row-value">{{ summary.oversized_bytes|compact }}</span>
@@ -208,5 +208,25 @@
 {% endif %}
 </aside>
 </div>
+{% if state == 'ready' %}
+<section class="card also fixes-tile" aria-labelledby="fixes-title">
+  <div class="card-head">
+    <h2 id="fixes-title" class="card-title">Library fixes</h2>
+    <a class="more" href="{{ url_for('preview.fixes_page') }}">Library fixes</a>
+  </div>
+  {% if library_fixes.count %}
+  <a class="row" href="{{ url_for('preview.fixes_page') }}">
+    <span class="tile tile-plain">{{ icon('alert') }}</span>
+    <span class="row-text">
+      <span class="row-title">{% for group in library_fixes.groups %}{{ group.count }} {{ {'missing_plex': 'missing in Plex', 'missing_radarr': 'missing in Radarr', 'not_in_radarr': 'not in Radarr'}[group.key] }}{% if not loop.last %} · {% endif %}{% endfor %}</span>
+      <span class="row-sub">{{ library_fixes.bytes|size }}</span>
+    </span>
+    {{ icon('chevron', 'row-chevron') }}
+  </a>
+  {% else %}
+  {{ state_panel('empty', 'Everything is tracked', 'Plex and Radarr agree with the files on disk.', glyph='check') }}
+  {% endif %}
+</section>
+{% endif %}
 <script type="application/json" id="entries-data">{{ entries|tojson }}</script>
 {% endblock %}

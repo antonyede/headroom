@@ -394,16 +394,19 @@
       }
       var row = ev.target.closest(".item-main[aria-controls]");
       if (row) {
+        if (ev.target.closest(".tip-btn")) return;
         var open = row.getAttribute("aria-expanded") === "true";
         row.setAttribute("aria-expanded", String(!open));
         var detail = document.getElementById(row.getAttribute("aria-controls"));
         detail.hidden = open;
-        if (!open) {
+        if (!open && detail.getAttribute("data-detail-url")) {
           detail.innerHTML = '<div class="row-spinner" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading details</span></div>';
           ensureDetail(detail).then(function () {
             loadItemHistory(detail);
             detail.scrollIntoView({ block: "nearest", behavior: "smooth" });
           });
+        } else if (!open) {
+          detail.scrollIntoView({ block: "nearest", behavior: "smooth" });
         }
         return;
       }
@@ -933,7 +936,8 @@
     var type = params.get("type");
     var input = type && filters.querySelector('input[name="type"][value="' + CSS.escape(type) + '"]');
     if (input) input.checked = true;
-    filters.elements.never.checked = params.get("view") === "never";
+    filters.elements.never.checked = params.get("view") === "never" || document.body.getAttribute("data-start-never") === "1";
+    if (document.body.getAttribute("data-start-type") === "season") filters.elements.type.value = "season";
 
     filters.addEventListener("change", function () {
       limit = PAGE_SIZE;
@@ -1295,7 +1299,8 @@
       var button = ev.target.closest("[data-sort]");
       if (!button) return;
       filters.elements.sort.value = button.getAttribute("data-sort");
-      $("summary", sortMenu).textContent = button.textContent;
+      var sortLabel = $(".sort-label", sortMenu);
+      if (sortLabel) sortLabel.textContent = button.textContent;
       sortMenu.open = false;
       filters.dispatchEvent(new Event("change", { bubbles: true }));
     });
@@ -2492,8 +2497,113 @@
     initOverview();
     initLook();
   }
-  if (page === "reclaim") {
-    initReclaim();
+  var currentTab = $(".reclaim-tabs a[aria-current='page']");
+  if (currentTab && currentTab.scrollIntoView) currentTab.scrollIntoView({ inline: "center", block: "nearest" });
+  if (page === "reclaim") initReclaim();
+  if (page === "fixes") initFixes();
+
+  function initFixes() {
+    var run = $("[data-fix-run]");
+    var dock = $("[data-fix-dock]");
+    if (!run || !dock) return;
+    var sheet = $("[data-fix-sheet]");
+    var chosen = [];
+    function activeGroup() {
+      return $("[data-fix-group]:not([hidden])") || document;
+    }
+    function selected() {
+      return $$("[data-fix-item]:checked", activeGroup()).map(function (box) { return box.value; });
+    }
+    function refresh() {
+      var ids = selected();
+      var bytes = 0;
+      $$("[data-fix-item]:checked", activeGroup()).forEach(function (box) {
+        var row = box.closest("[data-bytes]");
+        bytes += row ? +row.getAttribute("data-bytes") || 0 : 0;
+      });
+      dock.hidden = !ids.length;
+      $("[data-fix-dock-label]").textContent = ids.length
+        ? ("Fix " + ids.length + " item" + (ids.length === 1 ? "" : "s") + " · " + fmtSize(bytes))
+        : "";
+      keepClearOfDock(dock);
+    }
+    $$("[data-fix-tab]").forEach(function (tab) {
+      tab.addEventListener("click", function () {
+        var key = tab.getAttribute("data-fix-tab");
+        $$("[data-fix-tab]").forEach(function (other) {
+          other.setAttribute("aria-selected", other === tab ? "true" : "false");
+        });
+        $$("[data-fix-group]").forEach(function (group) {
+          group.hidden = group.getAttribute("data-fix-group") !== key;
+        });
+        refresh();
+      });
+    });
+    $$("[data-fix-item]").forEach(function (box) { box.addEventListener("change", refresh); });
+    $$("[data-fix-all]").forEach(function (box) {
+      box.addEventListener("change", function () {
+        var group = box.closest("[data-fix-group]");
+        $$("[data-fix-item]", group).forEach(function (item) {
+          if (item.hasAttribute("data-ambiguous")) return;
+          item.checked = box.checked;
+        });
+        refresh();
+      });
+    });
+    function send(url, body) {
+      body = body || {};
+      body.csrf = document.body.getAttribute("data-csrf");
+      return fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": body.csrf, "X-Headroom": "1" },
+        credentials: "same-origin",
+        body: JSON.stringify(body)
+      }).then(function (resp) { return resp.json().then(function (data) { data._ok = resp.ok; return data; }); });
+    }
+    run.addEventListener("click", function () {
+      chosen = selected();
+      send(dock.getAttribute("data-plan"), { ids: chosen }).then(function (data) {
+        if (!data._ok) return;
+        $("[data-fix-summary]").textContent = "Fix " + data.count + " item" + (data.count === 1 ? "" : "s") + ".";
+        var list = $("[data-fix-actions]");
+        list.textContent = "";
+        (data.actions || []).forEach(function (action) {
+          var li = document.createElement("li");
+          li.textContent = action;
+          list.appendChild(li);
+        });
+        sheet.showModal();
+      });
+    });
+    $$("[data-fix-close]").forEach(function (btn) {
+      btn.addEventListener("click", function () { sheet.close(); });
+    });
+    $("[data-fix-confirm]").addEventListener("click", function () {
+      sheet.close();
+      var panel = $("[data-fix-progress]");
+      panel.hidden = false;
+      send(dock.getAttribute("data-run"), { ids: chosen }).then(function () { poll(); });
+    });
+    function poll() {
+      fetch(dock.getAttribute("data-status"), { credentials: "same-origin" }).then(function (resp) { return resp.json(); }).then(function (data) {
+        var job = data.job || {};
+        var panel = $("[data-fix-progress]");
+        panel.hidden = false;
+        $("[data-fix-progress-text]").textContent = job.running
+          ? ("Fixing " + (job.current || "") + " · " + (job.done || 0) + " of " + (job.total || 0))
+          : "Finished";
+        var list = $("[data-fix-results]");
+        list.textContent = "";
+        (job.results || []).forEach(function (row) {
+          var li = document.createElement("li");
+          li.className = "row";
+          li.textContent = (row.title || "") + " · " + (row.status || "") + (row.detail ? " · " + row.detail : "");
+          list.appendChild(li);
+        });
+        if (job.running) setTimeout(poll, 400);
+      });
+    }
+    refresh();
   }
   if (page === "oversized") initOversized();
   if (page === "storage") {

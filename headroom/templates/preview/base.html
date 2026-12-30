@@ -1,4 +1,4 @@
-{% from "preview/_macros.html" import icon, preview_menu, nav_controls, phone_more %}
+{% from "preview/_macros.html" import icon, preview_menu, nav_controls %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -24,7 +24,7 @@
     } catch (err) {}
   </script>
 </head>
-<body data-page="{{ active }}" data-state="{{ state }}"
+<body data-page="{{ active }}" data-reclaim-sub="{{ reclaim_sub or '' }}" data-start-never="{{ '1' if start_never else '' }}" data-start-type="{{ start_type or '' }}" data-state="{{ state }}"
       data-source="{{ source }}" data-can-delete="{{ '1' if can_delete else '0' }}"
       data-csrf="{{ csrf_token }}" data-delete-tip="{{ delete_tip }}"
       data-sw="{{ url_for('service_worker') }}" data-sw-scope="{{ request.script_root }}/">
@@ -33,24 +33,64 @@
 
   <div class="topbar" data-topbar>
     <span class="topbar-title" data-topbar-title></span>
-    {{ phone_more(sync, active) }}
   </div>
 
   <div class="app">
     <nav class="nav" aria-label="Sections">
       <p class="brand">Headroom</p>
       <ul class="nav-list">
-        {% for key, label, endpoint in [
-            ('overview', 'Overview', 'preview.overview'),
-            ('reclaim', 'Reclaim', 'preview.reclaim'),
-            ('oversized', 'Oversized', 'preview.oversized'),
-            ('storage', 'Files', 'preview.storage')] %}
         <li>
-          <a href="{{ url_for(endpoint) }}"{% if active == key %} aria-current="page"{% endif %}>
-            {{ icon(key) }}<span>{{ label }}</span>
+          <a href="{{ url_for('preview.overview') }}"{% if active == 'overview' %} aria-current="page"{% endif %}>
+            {{ icon('overview') }}<span>Overview</span>
           </a>
         </li>
-        {% endfor %}
+        <li class="nav-reclaim{% if active == 'reclaim' or reclaim_sub %} is-open{% endif %}">
+          <a href="{{ url_for('preview.reclaim') }}"{% if active == 'reclaim' and not reclaim_sub %} aria-current="page"{% endif %}>
+            {{ icon('reclaim') }}<span>Reclaim</span>
+          </a>
+          {% if active == 'reclaim' or reclaim_sub %}
+          <ul class="nav-sub">
+            {% for key, label, endpoint in [
+                ('ranked', 'Ranked', 'preview.reclaim'),
+                ('never', 'Never watched', 'preview.reclaim_never'),
+                ('duplicates', 'Duplicates', 'preview.reclaim_look'),
+                ('incomplete', 'Incomplete', 'preview.reclaim_look'),
+                ('older', 'Older format', 'preview.reclaim_look'),
+                ('large', 'Large versions', 'preview.reclaim_large'),
+                ('4k', '4K', 'preview.reclaim_look'),
+                ('music', 'Music', 'preview.reclaim_look')] %}
+            <li>
+              {% if key in ('duplicates', 'incomplete', 'older', '4k', 'music') %}
+              <a href="{{ url_for(endpoint, kind=key) }}"{% if reclaim_sub == key %} aria-current="page"{% endif %}>{{ label }}</a>
+              {% else %}
+              <a href="{{ url_for(endpoint) }}"{% if reclaim_sub == key or (key == 'ranked' and active == 'reclaim' and not reclaim_sub) %} aria-current="page"{% endif %}>{{ label }}</a>
+              {% endif %}
+            </li>
+            {% endfor %}
+          </ul>
+          {% endif %}
+        </li>
+        <li>
+          <a href="{{ url_for('preview.fixes_page') }}"{% if active == 'fixes' %} aria-current="page"{% endif %}>
+            {{ icon('alert') }}<span class="nav-label-full">Library fixes</span><span class="nav-label-short">Fixes</span>
+            {% if library_fixes.fixable %}<span class="nav-count">{{ library_fixes.fixable }}</span>{% endif %}
+          </a>
+        </li>
+        <li class="nav-desktop-only">
+          <a href="{{ url_for('preview.oversized') }}"{% if active == 'oversized' %} aria-current="page"{% endif %}>
+            {{ icon('oversized') }}<span>Oversized</span>
+          </a>
+        </li>
+        <li class="nav-desktop-only">
+          <a href="{{ url_for('preview.storage') }}"{% if active == 'storage' %} aria-current="page"{% endif %}>
+            {{ icon('storage') }}<span>Files</span>
+          </a>
+        </li>
+        <li class="nav-phone-only">
+          <a href="{{ url_for('preview.more') }}"{% if active in ('more', 'oversized', 'storage', 'settings') %} aria-current="page"{% endif %}>
+            {{ icon('more') }}<span>More</span>
+          </a>
+        </li>
       </ul>
       <div class="nav-foot">
         <div class="nav-controls">{{ nav_controls(sync, fixture_mode, active) }}</div>

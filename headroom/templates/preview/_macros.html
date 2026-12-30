@@ -44,20 +44,6 @@
 {{ theme_choices() }}
 {% endmacro %}
 
-{% macro phone_more(sync, active) %}
-<details class="phone-more" data-menu>
-  <summary aria-label="More">{{ icon('more') }}</summary>
-  <div class="menu-panel phone-more-panel">
-    <a class="nav-control" href="{{ url_for('preview.settings') }}"{% if active == 'settings' %} aria-current="page"{% endif %}>
-      {{ icon('settings') }}<span>Settings</span>
-    </a>
-    {{ refresh_control(sync) }}
-    <p class="phone-more-label">Appearance</p>
-    {{ theme_choices() }}
-  </div>
-</details>
-{% endmacro %}
-
 {% macro preview_menu(active, state) %}
 <details class="preview-menu">
   <summary><span class="preview-dot" aria-hidden="true"></span>Sample data</summary>
