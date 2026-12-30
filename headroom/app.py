@@ -71,6 +71,12 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
     def require_auth():
         if not cfg.auth_enabled or request.endpoint in ("healthz", "hook_sonarr", "hook_radarr", "hook_tautulli"):
             return None
+        # iOS and Android fetch the home-screen icon and manifest without credentials,
+        # so a 401 here makes the installed app fall back to a letter icon.
+        if request.endpoint == "manifest" or (
+                request.endpoint == "static"
+                and str((request.view_args or {}).get("filename", "")).startswith("preview/icons/")):
+            return None
         auth = request.authorization
         if (auth and auth.username is not None and auth.password is not None
                 and hmac.compare_digest(auth.username, cfg.username)
