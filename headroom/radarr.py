@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from .servarr import ArrClient
 
@@ -56,12 +56,14 @@ class Radarr(ArrClient):
     def downloaded_movies_scan(self) -> Any:
         return self.post("/api/v3/command", {"name": "DownloadedMoviesScan"}, timeout=60)
 
-    def manual_import(self, folder: str, movie_id: int) -> List[Dict]:
-        return list(self.get("/api/v3/manualimport", {
+    def manual_import(self, folder: str, movie_id: Optional[int] = None) -> List[Dict]:
+        query: Dict[str, Any] = {
             "folder": folder,
-            "movieId": int(movie_id),
             "filterExistingFiles": "false",
-        }) or [])
+        }
+        if movie_id is not None:
+            query["movieId"] = int(movie_id)
+        return list(self.get("/api/v3/manualimport", query) or [])
 
     def manual_import_files(self, files: List[Dict]) -> Any:
         return self.post("/api/v3/command", {

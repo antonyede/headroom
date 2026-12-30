@@ -6,6 +6,7 @@ lookups happen only when someone fixes an item. These flows never delete a file.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import threading
 import time
@@ -356,14 +357,12 @@ def _run_job(cfg, store, items, fixture):
         with _JOB_LOCK:
             _JOB["current"] = item.get("title") or item.get("id")
         if fixture:
-            result = {"id": item["id"], "title": item.get("title"), "status": "Fixed",
-                      "detail": "Sample data. Nothing was changed."}
+            result = _result(item, "Fixed", "Sample data. Nothing was changed.")
         else:
             try:
                 result = apply_fix(cfg, store, item)
             except Exception as exc:
-                result = {"id": item.get("id"), "title": item.get("title"),
-                          "status": "Failed", "detail": str(exc)}
+                result = _result(item, "Failed", str(exc))
         results.append(result)
         if store is not None:
             store.add_fix_log(result)
@@ -409,11 +408,16 @@ def _detect_tv(payloads, mappings, items, seen, torrents) -> None:
     if not files:
         return
     plex_paths = {match.norm_path(path) for path in (inventory.get("plex_paths") or []) if path}
-    sonarr_paths = {
-        match.norm_path(row.get("path") or "")
-        for row in (payloads.get("sonarr_files.json") or [])
-        if row.get("path")
-    }
+    sonarr_paths = set()
+    sonarr_paths_by_series: Dict[int, set] = {}
+    for row in (payloads.get("sonarr_files.json") or []):
+        norm = match.norm_path(row.get("path") or "")
+        if not norm:
+            continue
+        sonarr_paths.add(norm)
+        if row.get("series_id") is not None:
+            sonarr_paths_by_series.setdefault(int(row["series_id"]), set()).add(norm)
+    episode_cache = payloads.get("sonarr_episodes.json") or {}
     series = list(payloads.get("sonarr_series.json") or [])
     series_by_id = {int(row["id"]): row for row in series if row.get("id") is not None}
     shows = {match.norm_path(row.get("folder") or ""): row for row in (inventory.get("shows") or [])}
@@ -461,7 +465,15 @@ def _detect_tv(payloads, mappings, items, seen, torrents) -> None:
         folder = match.norm_path(item.get("folder") or "")
         show = shows.get(folder) or {}
         series_row = series_by_id.get(int(show.get("series_id") or 0)) if show.get("series_id") else None
-        if series_row and path not in sonarr_paths:
+        meta_missing = False
+        if series_row:
+            sid = int(series_row.get("id") or 0)
+            stats = series_row.get("statistics") or {}
+            claims_files = int(stats.get("episodeFileCount") or 0) > 0 or int(stats.get("sizeOnDisk") or 0) > 0
+            has_tracked = bool(sonarr_paths_by_series.get(sid))
+            if (claims_files and not has_tracked) or (bool(episode_cache) and str(sid) not in episode_cache):
+                meta_missing = True
+        if series_row and not meta_missing and path not in sonarr_paths:
             row = _row(
                 "missing_radarr", path, _size(path),
                 show.get("title") or series_row.get("title"),
@@ -552,6 +564,7 @@ def _import_episode(cfg, item, path) -> Dict[str, Any]:
     if rejections:
         reason = rejections[0].get("reason") if isinstance(rejections[0], dict) else str(rejections[0])
         return _result(item, "Needs attention", reason or "Sonarr rejected this file.")
+    _drop_torrent_keep_file(cfg, path)
     sonarr.manual_import_files([{
         "path": chosen.get("path") or path,
         "seriesId": series_id,
@@ -627,23 +640,66 @@ def _sonarr_root(cfg, sonarr: Sonarr) -> str:
     raise RuntimeError("Sonarr has no root folder.")
 
 
+def _radarr_root_paths(radarr: Radarr) -> set:
+    if not hasattr(radarr, "root_folders"):
+        return set()
+    try:
+        rows = radarr.root_folders() or []
+    except ServiceError:
+        return set()
+    return {match.norm_path(row.get("path") or "") for row in rows if isinstance(row, dict) and row.get("path")}
+
+
+def _fallback_movie_candidate(path: str) -> Dict[str, Any]:
+    lower = os.path.basename(path).lower()
+    if "2160p" in lower or "4k" in lower:
+        quality = {"id": 19, "name": "Bluray-2160p", "source": "bluray", "resolution": 2160}
+    elif "1080p" in lower:
+        quality = {"id": 7, "name": "Bluray-1080p", "source": "bluray", "resolution": 1080}
+    elif "720p" in lower:
+        quality = {"id": 6, "name": "Bluray-720p", "source": "bluray", "resolution": 720}
+    else:
+        quality = {"id": 0, "name": "Unknown", "source": "unknown", "resolution": 0}
+    return {
+        "path": path,
+        "quality": {"quality": quality, "revision": {"version": 1, "real": 0}},
+        "languages": [{"id": 1, "name": "English"}],
+        "releaseGroup": "",
+        "downloadId": "",
+        "indexerFlags": 0,
+        "rejections": [],
+    }
+
+
 def _import_existing(cfg, item, path, movie_id: int) -> Dict[str, Any]:
     if movie_id <= 0:
         return _result(item, "Needs attention", "No Radarr movie is selected for this file.")
-    _drop_torrent_keep_file(cfg, path)
     radarr = Radarr(cfg.radarr_url, cfg.radarr_api_key)
-    folder = os.path.dirname(path)
-    candidates = radarr.manual_import(folder, movie_id)
-    chosen = _pick_candidate(candidates, path)
-    if chosen is None:
-        candidates = radarr.manual_import(path, movie_id)
+    folder = match.norm_path(os.path.dirname(path))
+    roots = _radarr_root_paths(radarr)
+    chosen = None
+    if folder in roots:
+        # Loose file in a shared Movies root: avoid scanning the entire root folder.
+        try:
+            candidates = radarr.manual_import(path)
+            chosen = _pick_candidate(candidates, path)
+        except ServiceError:
+            chosen = None
+        if chosen is None:
+            chosen = _fallback_movie_candidate(path)
+    else:
+        candidates = radarr.manual_import(folder)
         chosen = _pick_candidate(candidates, path)
+        if chosen is None:
+            candidates = radarr.manual_import(path)
+            chosen = _pick_candidate(candidates, path)
     if chosen is None:
         return _result(item, "Needs attention", "Radarr did not offer this file for import.")
     rejections = chosen.get("rejections") or []
     if rejections:
         reason = rejections[0].get("reason") if isinstance(rejections[0], dict) else str(rejections[0])
         return _result(item, "Needs attention", reason or "Radarr rejected this file.")
+    _drop_torrent_keep_file(cfg, path)
     radarr.manual_import_files([_import_body(chosen, movie_id)])
     movie = radarr.movie(movie_id)
     new_path = ((movie.get("movieFile") or {}).get("path")) or ""
@@ -806,7 +862,7 @@ def _row(group, path, size, title, year, problem, action, torrents, warning="",
          tmdb_id=None, dest="") -> Dict[str, Any]:
     path = match.norm_path(path)
     return {
-        "id": "fix-%s-%s" % (group, match.norm_path(path).replace("/", "_")[-40:]),
+        "id": "fix-%s-%s" % (group, hashlib.sha1(path.encode("utf-8")).hexdigest()[:16]),
         "group": group,
         "title": title or os.path.basename(path),
         "year": int(year or 0) if str(year or "").isdigit() or isinstance(year, int) else 0,

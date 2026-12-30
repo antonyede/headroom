@@ -36,7 +36,7 @@ INACTIVE_DAYS = 182
 ABANDON_DAYS = 90
 PLAN_CAP_GB = 2000
 FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-WATCH_VERSION = 11
+WATCH_VERSION = 12
 FAVOURITE_MAX_AGE = 3 * 365 * DAY
 INCOMPLETE_MIN_BYTES = 10 * 1024 * 1024
 DEFAULT_TV_MIN = 45
@@ -629,7 +629,9 @@ def strip_play_history(view: Dict[str, Any]) -> Dict[str, Any]:
     for item in view.get("oversized") or []:
         if item.get("watchers"):
             item["watchers"] = slim(item["watchers"])
+    from .. import __version__
     view["watch_version"] = WATCH_VERSION
+    view["app_version"] = __version__
     return view
 
 

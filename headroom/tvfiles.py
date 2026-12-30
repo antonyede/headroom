@@ -7,6 +7,7 @@ Sizes come from files that exist now.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -204,7 +205,7 @@ def _duplicates(shows: List[Dict]) -> List[Dict]:
             kept = ordered[0]
             for extra in ordered[1:]:
                 copies.append({
-                    "id": "tvcopy-" + match.norm_path(extra["path"]).replace("/", "_")[-40:],
+                    "id": "tvcopy-" + hashlib.sha1(match.norm_path(extra["path"]).encode("utf-8")).hexdigest()[:16],
                     "title": "%s · S%02dE%02d" % (show.get("title") or "Show", season, episode),
                     "path": extra["path"],
                     "bytes": int(extra["bytes"]),

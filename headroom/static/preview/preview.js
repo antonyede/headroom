@@ -1508,7 +1508,7 @@
       center.textContent = "";
       center.appendChild(el("b", "", fmtSize(node === tree ? tree.bytes : node.bytes)));
       center.appendChild(el("span", "", node === tree
-        ? (tree.total ? "used of " + fmtSize(tree.total) : "quota unknown")
+        ? (tree.total ? "of " + fmtSize(tree.total) : "quota unknown")
         : node.name));
       if (note) center.appendChild(el("small", "", note));
     }

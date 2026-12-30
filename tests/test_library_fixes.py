@@ -100,7 +100,7 @@ def test_radarr_import_removes_the_torrent_and_keeps_the_file(tmp_path, monkeypa
         def __init__(self, url, key):
             pass
 
-        def manual_import(self, folder, movie_id):
+        def manual_import(self, folder, movie_id=None):
             calls.append(("lookup", folder, movie_id))
             return [{"path": path, "quality": {"quality": {"name": "Bluray"}}, "languages": [],
                      "rejections": []}]
@@ -126,8 +126,8 @@ def test_radarr_import_removes_the_torrent_and_keeps_the_file(tmp_path, monkeypa
         "path": path, "radarr_id": 7, "section_id": "1",
     })
     assert result["status"] == "Fixed"
-    assert calls[0][0] == "torrent"
-    assert calls[1][0] == "lookup"
+    assert calls[0] == ("lookup", str(movie.parent), None)
+    assert calls[1][0] == "torrent"
     assert calls[2][0] == "import"
     assert os.path.isfile(path)
 

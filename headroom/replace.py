@@ -18,7 +18,7 @@ from .config import Config
 from .preview import model
 from .radarr import Radarr
 from .servarr import ServiceError
-from .sonarr import Sonarr
+from .sonarr import Sonarr, attach_episode_files
 
 # A candidate must be clearly smaller, and not a big resolution drop.
 MIN_SAVE_RATIO = 0.15
@@ -288,8 +288,10 @@ def _episode_bundle(sonarr: Sonarr, series_id: int, season: int, current: int, c
                     efficient: bool, target: Optional[int], expected: Optional[int] = None,
                     hdr: bool = False, swap: bool = False, basis: Optional[Dict] = None) -> List[Dict]:
     wanted = {match.norm_path(path) for path in (basis or {}).get("flagged_paths") or [] if path}
+    raw_episodes = attach_episode_files(
+        sonarr, series_id, sonarr.episodes(series_id, include_file=True))
     episodes = [
-        ep for ep in sonarr.episodes(series_id, include_file=True)
+        ep for ep in raw_episodes
         if int(ep.get("seasonNumber") or -1) == season and ep.get("hasFile") and ep.get("id")
     ]
     if wanted:
