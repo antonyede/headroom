@@ -1,0 +1,99 @@
+{% extends "preview/base.html" %}
+{% from "preview/_macros.html" import icon, poster, state_panel %}
+{% block title %}Library fixes{% endblock %}
+
+{% block content %}
+{% include "preview/_reclaim_tabs.html" %}
+<header class="page-head">
+  <h1>Library fixes</h1>
+  <p class="lede">Films Plex or Radarr has lost track of. A fix never deletes a file, and it cannot be undone.</p>
+</header>
+
+{% if not library_fixes.count %}
+<section class="card">
+  {{ state_panel('empty', 'Nothing to fix', 'Plex and Radarr agree with the files on disk.', glyph='check') }}
+</section>
+{% else %}
+<div class="fix-toolbar">
+  <button type="button" class="btn btn-primary" data-fix-run disabled
+          data-plan="{{ url_for('preview.api_fixes_plan') }}"
+          data-run="{{ url_for('preview.api_fixes_run') }}"
+          data-status="{{ url_for('preview.api_fixes_status') }}">Fix 0 items</button>
+</div>
+{% for group in library_fixes.groups %}
+{% if group.count %}
+<section class="card fix-group" data-fix-group="{{ group.key }}">
+  <div class="card-head">
+    <h2 class="card-title">{{ group.label }}</h2>
+    <span class="card-sub">{{ group.count }} · {{ group.bytes|size }}</span>
+  </div>
+  <label class="check fix-all">
+    <input type="checkbox" data-fix-all="{{ group.key }}">
+    <span>Select all</span>
+  </label>
+  <ul class="group">
+    {% for item in group['items'] %}
+    <li class="fix-row" data-id="{{ item.id }}" data-selectable="{{ '1' if item.selectable else '0' }}">
+      <label class="check">
+        <input type="checkbox" data-fix-item value="{{ item.id }}"{% if not item.selectable %} data-ambiguous{% endif %}>
+        <span class="sr-only">Select {{ item.title }}</span>
+      </label>
+      <span class="art">{{ poster('movie', url_for('preview.art', entry_id=item.poster_id) if item.poster_id else '') }}</span>
+      <span class="fix-text">
+        <span class="row-title">{{ item.title }}{% if item.year %} ({{ item.year }}){% endif %}</span>
+        <span class="row-sub fix-path" title="{{ item.path }}">{{ item.path_label }}</span>
+        <span class="row-sub">{{ item.problem }}</span>
+        <span class="fix-action">{{ item.action }}</span>
+        {% if item.warning %}<span class="fix-warn">{{ item.warning }}</span>{% endif %}
+      </span>
+      <span class="row-value">{{ item.bytes|size }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endfor %}
+{% endif %}
+
+<section class="card" data-fix-progress hidden>
+  <h2 class="card-title">Fixing</h2>
+  <p class="lede" data-fix-progress-text></p>
+  <ul class="group" data-fix-results></ul>
+</section>
+
+{% if fix_log %}
+<section class="card">
+  <h2 class="card-title">History</h2>
+  <ul class="group">
+    {% for row in fix_log %}
+    <li class="row">
+      <span class="row-text">
+        <span class="row-title">{{ row.title }}</span>
+        <span class="row-sub">{{ row.status }}{% if row.detail %} · {{ row.detail }}{% endif %}</span>
+      </span>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block overlays %}
+<dialog class="sheet" data-fix-sheet aria-labelledby="fix-sheet-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <h2 id="fix-sheet-title">Confirm fixes</h2>
+      <button type="button" class="icon-btn" data-fix-close aria-label="Cancel">{{ icon('close') }}</button>
+    </header>
+    <div class="sheet-scroll">
+      <p data-fix-summary></p>
+      <p class="warn-line">These fixes cannot be undone. No files are deleted.</p>
+      <ul class="notes" data-fix-actions></ul>
+    </div>
+    <footer class="sheet-actions">
+      <button type="button" class="btn" data-fix-close>Cancel</button>
+      <button type="button" class="btn btn-primary" data-fix-confirm>Fix</button>
+    </footer>
+  </div>
+</dialog>
+{% endblock %}

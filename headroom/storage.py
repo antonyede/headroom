@@ -133,6 +133,11 @@ CREATE TABLE IF NOT EXISTS replace_jobs (
     item_id TEXT PRIMARY KEY,
     json    TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS library_fix_log (
+    id   INTEGER PRIMARY KEY,
+    ts   INTEGER NOT NULL,
+    json TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS plex_history_ts ON plex_history(ts);
 
 -- One row per UTC day after hourly rows pass 30 days. The values are the
@@ -206,6 +211,10 @@ class Store:
                     if name not in cols:
                         db.execute("ALTER TABLE %s ADD COLUMN %s INTEGER NOT NULL DEFAULT 0" % (table, name))
             self._migrate_library_blobs(db)
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS library_fix_log ("
+                "id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, json TEXT NOT NULL)"
+            )
             db.execute(
                 "CREATE TABLE IF NOT EXISTS push_subscriptions ("
                 "id INTEGER PRIMARY KEY, "
@@ -668,6 +677,21 @@ class Store:
         with self._connect() as db:
             rows = db.execute("SELECT item_id, json FROM replace_jobs").fetchall()
         return {row[0]: json.loads(row[1]) for row in rows}
+
+    def add_fix_log(self, row: Dict) -> None:
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT INTO library_fix_log (ts, json) VALUES (?, ?)",
+                (int(row.get("ts") or 0), json.dumps(row)),
+            )
+
+    def fix_log(self, limit: int = 40) -> List[Dict]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT json FROM library_fix_log ORDER BY id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [json.loads(row[0]) for row in rows]
 
     def save_replace_job(self, item_id: str, job: Dict) -> None:
         with self._lock, self._connect() as db:

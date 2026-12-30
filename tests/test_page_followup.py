@@ -166,8 +166,8 @@ def test_incomplete_files_under_10_mb_are_left_out(tmp_path):
 
 def test_look_pages_offer_select_all(env):
     client = _client(env)
-    incomplete = client.get("/headroom/look/incomplete").data.decode("utf-8")
-    h264 = client.get("/headroom/look/h264").data.decode("utf-8")
+    incomplete = client.get("/headroom/look/incomplete", follow_redirects=True).data.decode("utf-8")
+    h264 = client.get("/headroom/look/h264", follow_redirects=True).data.decode("utf-8")
     assert "Select all" in incomplete
     assert "Select all" in h264
     assert "data-file-sheet" in incomplete

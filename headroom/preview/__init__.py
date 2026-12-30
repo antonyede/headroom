@@ -10,7 +10,7 @@ from flask import (Blueprint, abort, current_app, jsonify, redirect, render_temp
                    request, session, url_for)
 from markupsafe import Markup, escape
 
-from .. import __version__, alerts, library, push, removal, replace, snapshots
+from .. import __version__, alerts, fixes, library, push, removal, replace, snapshots
 from ..servarr import ServiceError
 from . import model
 
@@ -198,6 +198,22 @@ def _key_users():
     return [str(name) for name in names if str(name).strip()]
 
 
+def _library_fixes(mode, data):
+    if mode != "live":
+        return fixes.fixture_fixes()
+    found = data.get("library_fixes")
+    if found:
+        return found
+    store = _store()
+    payloads = None
+    if store is not None:
+        payloads = (store.library_state() or {}).get("payloads")
+    if not payloads:
+        return {"count": 0, "bytes": 0, "groups": []}
+    payloads = library._with_disk_movies(_cfg(), store, dict(payloads))
+    return fixes.detect(payloads, _cfg().library_path_map)
+
+
 def _context(active):
     mode, error = _prepare()
     state = _state()
@@ -274,6 +290,8 @@ def _context(active):
         "summary": data["summary"],
         "tree": data["tree"],
         "look": _decorate_look(data.get("look") or model.build_look([]), links),
+        "library_fixes": _library_fixes(mode, data),
+        "reclaim_sub": "",
         "report": data["report"],
         "scan": data["scan"],
         "source": mode,
@@ -292,9 +310,9 @@ def overview():
     return render_template(PAGES["overview"], **_context("overview"))
 
 
-@bp.route("/reclaim")
-def reclaim():
+def _reclaim_page(sub="ranked"):
     context = _context("reclaim")
+    context["reclaim_sub"] = sub
     context["entry_total"] = len(context["entries"])
     season_entries = model.season_list(context["entries"])
     if context["state"] == "ready":
@@ -302,7 +320,39 @@ def reclaim():
     context["season_entries"] = season_entries
     context["page_entries"] = [model.slim_reclaim_entry(row) for row in context["entries"]]
     context["page_entries"].extend(season_entries)
+    if sub == "seasons":
+        context["start_type"] = "season"
+    elif sub == "never" or request.args.get("view") == "never":
+        context["start_never"] = True
+        context["reclaim_sub"] = "never"
     return render_template(PAGES["reclaim"], **context)
+
+
+@bp.route("/reclaim")
+def reclaim():
+    if request.args.get("view") == "never":
+        return redirect(url_for("preview.reclaim_never"), code=302)
+    return _reclaim_page("ranked")
+
+
+@bp.route("/reclaim/seasons")
+def reclaim_seasons():
+    return _reclaim_page("seasons")
+
+
+@bp.route("/reclaim/never")
+def reclaim_never():
+    return _reclaim_page("never")
+
+
+@bp.route("/reclaim/fixes")
+def reclaim_fixes():
+    context = _context("reclaim")
+    context["reclaim_sub"] = "fixes"
+    store = _store()
+    context["fix_log"] = store.fix_log() if store is not None else []
+    context["fix_job"] = fixes.job_status()
+    return render_template("preview/fixes.html", **context)
 
 
 @bp.route("/api/reclaim/entries")
@@ -438,7 +488,15 @@ def api_push_prefs():
 
 @bp.route("/oversized")
 def oversized():
-    return render_template(PAGES["oversized"], **_context("oversized"))
+    context = _context("oversized")
+    return render_template(PAGES["oversized"], **context)
+
+
+@bp.route("/reclaim/large")
+def reclaim_large():
+    context = _context("reclaim")
+    context["reclaim_sub"] = "large"
+    return render_template(PAGES["oversized"], **context)
 
 
 @bp.route("/storage")
@@ -455,13 +513,33 @@ LOOK_VIEWS = {
 }
 
 
+LOOK_SUB = {
+    "incomplete": "incomplete",
+    "h264": "older",
+    "music": "music",
+    "uhd": "4k",
+    "duplicates": "duplicates",
+}
+
+
 @bp.route("/look/<kind>")
 def look(kind):
-    if kind not in LOOK_VIEWS:
+    mapped = LOOK_SUB.get(kind)
+    if not mapped:
         abort(404)
-    context = _context("overview")
-    context["look_kind"] = kind
-    context["look_title"] = LOOK_VIEWS[kind]
+    return redirect(url_for("preview.reclaim_look", kind=mapped), code=302)
+
+
+@bp.route("/reclaim/<kind>")
+def reclaim_look(kind):
+    mapped = {value: key for key, value in LOOK_SUB.items()}
+    look_kind = kind if kind in LOOK_VIEWS else mapped.get(kind)
+    if look_kind not in LOOK_VIEWS:
+        abort(404)
+    context = _context("reclaim")
+    context["look_kind"] = look_kind
+    context["look_title"] = LOOK_VIEWS[look_kind]
+    context["reclaim_sub"] = LOOK_SUB[look_kind]
     return render_template("preview/look.html", **context)
 
 
@@ -713,6 +791,60 @@ def api_season_current():
         return jsonify({"error": "Pick a show and a season."}), 400
     library.save_season_override(_cfg(), show_id, season)
     return jsonify({"ok": True, "id": show_id, "season": season})
+
+
+def _fix_items(ids):
+    mode, error = _prepare()
+    if error and mode == "live":
+        raise RuntimeError(error)
+    data = model.page_data()
+    found_fixes = _library_fixes(mode, data)
+    wanted = set(ids or [])
+    found = []
+    for group in found_fixes.get("groups") or []:
+        for item in group.get("items") or []:
+            if item.get("id") in wanted:
+                found.append(item)
+    return found
+
+
+@bp.route("/api/fixes/plan", methods=["POST"])
+def api_fixes_plan():
+    if not _check_csrf():
+        return jsonify({"error": "missing CSRF token"}), 400
+    ids = (request.get_json(silent=True) or {}).get("ids") or []
+    try:
+        items = _fix_items(ids)
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 502
+    if not items:
+        return jsonify({"error": "Select at least one item."}), 400
+    return jsonify(fixes.confirm_summary(items))
+
+
+@bp.route("/api/fixes/run", methods=["POST"])
+def api_fixes_run():
+    if not _check_csrf():
+        return jsonify({"error": "missing CSRF token"}), 400
+    ids = (request.get_json(silent=True) or {}).get("ids") or []
+    mode = library.source_of(_cfg())
+    try:
+        items = _fix_items(ids)
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 502
+    if not items:
+        return jsonify({"error": "Select at least one item."}), 400
+    try:
+        job = fixes.start_job(_cfg(), _store(), items, fixture=(mode != "live"))
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 409
+    return jsonify(job)
+
+
+@bp.route("/api/fixes/status")
+def api_fixes_status():
+    store = _store()
+    return jsonify({"job": fixes.job_status(), "log": store.fix_log() if store is not None else []})
 
 
 def _require_delete():

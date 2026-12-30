@@ -3,6 +3,7 @@
 {% block title %}Oversized{% endblock %}
 
 {% block content %}
+{% if reclaim_sub == 'large' %}{% include "preview/_reclaim_tabs.html" %}{% endif %}
 <header class="page-head">
   <h1>Oversized</h1>
   {% if state == 'ready' and oversized %}

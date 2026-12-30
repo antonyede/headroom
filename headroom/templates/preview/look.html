@@ -3,7 +3,8 @@
 {% block title %}{{ look_title }}{% endblock %}
 
 {% block content %}
-<p class="back-link"><a href="{{ url_for('preview.overview') }}">‹ Overview</a></p>
+{% include "preview/_reclaim_tabs.html" %}
+<p class="back-link"><a href="{{ url_for('preview.reclaim') }}">‹ Reclaim</a></p>
 {{ page_head(look_title) }}
 
 {% if look_kind == 'incomplete' %}

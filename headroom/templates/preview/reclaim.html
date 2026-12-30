@@ -3,6 +3,7 @@
 {% block title %}Reclaim{% endblock %}
 
 {% block content %}
+{% include "preview/_reclaim_tabs.html" %}
 <header class="page-head">
   <h1>Reclaim</h1>
   <p class="lede">Biggest and stalest first. {{ info('Deletability = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.\nA show ranks on its stalest past season. Airing and latest seasons stay.', 'How the list is ranked') }}</p>
@@ -32,7 +33,7 @@
       <label><input type="radio" name="type" value="all" checked><span>All</span></label>
       <label><input type="radio" name="type" value="movie"><span>Movies</span></label>
       <label><input type="radio" name="type" value="show"><span>TV Shows</span></label>
-      <label><input type="radio" name="type" value="season"><span>Seasons</span></label>
+      <label><input type="radio" name="type" value="season"{% if start_type == 'season' %} checked{% endif %}><span>Seasons</span></label>
     </fieldset>
     <label class="search-field">{{ icon('search') }}<span class="sr-only">Search titles</span><input type="search" name="q" placeholder="Search titles" autocomplete="off"></label>
     <div class="sort-field">
@@ -47,7 +48,7 @@
         </div>
       </details>
     </div>
-    <label class="toggle"><input type="checkbox" name="never"><span>Never watched</span></label>
+    <label class="toggle"><input type="checkbox" name="never"{% if start_never %} checked{% endif %}><span>Never watched</span></label>
   </form>
 
   <div class="list-head">

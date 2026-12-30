@@ -933,7 +933,8 @@
     var type = params.get("type");
     var input = type && filters.querySelector('input[name="type"][value="' + CSS.escape(type) + '"]');
     if (input) input.checked = true;
-    filters.elements.never.checked = params.get("view") === "never";
+    filters.elements.never.checked = params.get("view") === "never" || document.body.getAttribute("data-start-never") === "1";
+    if (document.body.getAttribute("data-start-type") === "season") filters.elements.type.value = "season";
 
     filters.addEventListener("change", function () {
       limit = PAGE_SIZE;
@@ -2492,8 +2493,91 @@
     initOverview();
     initLook();
   }
+  var currentTab = $(".reclaim-tabs a[aria-current='page']");
+  if (currentTab && currentTab.scrollIntoView) currentTab.scrollIntoView({ inline: "center", block: "nearest" });
   if (page === "reclaim") {
     initReclaim();
+    initFixes();
+  }
+
+  function initFixes() {
+    var run = $("[data-fix-run]");
+    if (!run) return;
+    var sheet = $("[data-fix-sheet]");
+    var chosen = [];
+    function selected() {
+      return $$("[data-fix-item]:checked").map(function (box) { return box.value; });
+    }
+    function refresh() {
+      var ids = selected();
+      run.disabled = !ids.length;
+      run.textContent = "Fix " + ids.length + " item" + (ids.length === 1 ? "" : "s");
+    }
+    $$("[data-fix-item]").forEach(function (box) { box.addEventListener("change", refresh); });
+    $$("[data-fix-all]").forEach(function (box) {
+      box.addEventListener("change", function () {
+        var group = box.closest("[data-fix-group]");
+        $$("[data-fix-item]", group).forEach(function (item) {
+          if (item.hasAttribute("data-ambiguous")) return;
+          item.checked = box.checked;
+        });
+        refresh();
+      });
+    });
+    function send(url, body) {
+      body = body || {};
+      body.csrf = document.body.getAttribute("data-csrf");
+      return fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": body.csrf, "X-Headroom": "1" },
+        credentials: "same-origin",
+        body: JSON.stringify(body)
+      }).then(function (resp) { return resp.json().then(function (data) { data._ok = resp.ok; return data; }); });
+    }
+    run.addEventListener("click", function () {
+      chosen = selected();
+      send(run.getAttribute("data-plan"), { ids: chosen }).then(function (data) {
+        if (!data._ok) return;
+        $("[data-fix-summary]").textContent = "Fix " + data.count + " item" + (data.count === 1 ? "" : "s") + ".";
+        var list = $("[data-fix-actions]");
+        list.textContent = "";
+        (data.actions || []).forEach(function (action) {
+          var li = document.createElement("li");
+          li.textContent = action;
+          list.appendChild(li);
+        });
+        sheet.showModal();
+      });
+    });
+    $$("[data-fix-close]").forEach(function (btn) {
+      btn.addEventListener("click", function () { sheet.close(); });
+    });
+    $("[data-fix-confirm]").addEventListener("click", function () {
+      sheet.close();
+      var panel = $("[data-fix-progress]");
+      panel.hidden = false;
+      send(run.getAttribute("data-run"), { ids: chosen }).then(function () { poll(); });
+    });
+    function poll() {
+      fetch(run.getAttribute("data-status"), { credentials: "same-origin" }).then(function (resp) { return resp.json(); }).then(function (data) {
+        var job = data.job || {};
+        var panel = $("[data-fix-progress]");
+        panel.hidden = false;
+        $("[data-fix-progress-text]").textContent = job.running
+          ? ("Fixing " + (job.current || "") + " · " + (job.done || 0) + " of " + (job.total || 0))
+          : "Finished";
+        var list = $("[data-fix-results]");
+        list.textContent = "";
+        (job.results || []).forEach(function (row) {
+          var li = document.createElement("li");
+          li.className = "row";
+          li.textContent = (row.title || "") + " · " + (row.status || "") + (row.detail ? " · " + row.detail : "");
+          list.appendChild(li);
+        });
+        if (job.running) setTimeout(poll, 400);
+      });
+    }
+    refresh();
   }
   if (page === "oversized") initOversized();
   if (page === "storage") {

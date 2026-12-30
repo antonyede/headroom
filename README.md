@@ -88,6 +88,7 @@ service after changing it: `systemctl --user restart headroom`.
 | `plex` | `db_path` | empty | Optional path to `com.plexapp.plugins.library.db`. Empty auto-detects common locations. The file is opened read-only. |
 | `sonarr` | `url` / `api_key` | empty | Sonarr v4 base URL and API key. The key is sent as `X-Api-Key`. |
 | `radarr` | `url` / `api_key` | empty | Radarr 7 base URL and API key. The key is sent as `X-Api-Key`. |
+| | `root_folder` / `quality_profile` | empty | Used when Library fixes adds a film. Empty uses the root folder and quality profile most Radarr movies already use. |
 | `library` | `source` | `auto` | `live` reads those services, `fixture` uses sample data, `auto` picks live only when all three are configured. |
 | | `hourly_interval` | `3600` | Seconds between hourly jobs (at least 300). Each job reads Radarr movies and Sonarr series, then writes the snapshot. History comes from the Tautulli database when that file is readable, otherwise from one API page after the night backfill. |
 | | `ui_refresh_seconds` | `900` | If a page is opened and the last library refresh is older than this, metadata refreshes in the background. The page shows the cached library immediately. |
@@ -107,6 +108,7 @@ service after changing it: `systemctl --user restart headroom`.
 | | `download_dirs` | empty | Extra comma-separated folders to check for leftovers. |
 | `storage` | `data_dir` | `~/.local/share/headroom` | Location of the SQLite database and log files. |
 | `auth` | `username` / `password_hash` | empty | HTTP Basic auth. Deletion stays disabled until `password_hash` is set. Generate the hash with `--hash-password`. |
+| `plex` | `token` / `server_url` | empty | Used when Library fixes asks Plex to scan a folder. The token is read from Preferences.xml beside the Plex database when that file is readable. `server_url` is the Plex server, for example `http://127.0.0.1:32400`. Empty uses `[links] plex_url` when that address is the server itself. |
 | `links` | `plex_url` / `transmission_url` | empty | Optional addresses for the Open in menu. Radarr, Sonarr and Tautulli links use the service URLs above. |
 | | `plex_server_id` | empty | Plex server id used in Plex links. |
 
@@ -135,6 +137,7 @@ tail -f ~/.local/share/headroom/headroom.log
 |---|---|
 | `/` | Overview: quota, the ranked list and usage over time |
 | `/reclaim` | The full ranked list, keep list and removal |
+| `/reclaim/fixes` | Films that Plex or Radarr has lost track of |
 | `/oversized` | Files that are large for their length and rarely watched |
 | `/storage` | Folder sizes and the scan report |
 | `/api/status` | Latest reading, warning level, 24h and 7d change |
