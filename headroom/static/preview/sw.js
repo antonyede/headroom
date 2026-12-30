@@ -1,10 +1,12 @@
 /* App shell only. Pages stay network-first and library data is never cached. */
-var CACHE = "headroom-shell-v9";
+var CACHE = "headroom-shell-v10";
 var SHELL = [
   "static/preview/preview.css",
   "static/preview/preview.js",
+  "static/preview/icons/icon-180.png",
   "static/preview/icons/icon-192.png",
   "static/preview/icons/icon-512.png",
+  "static/preview/icons/icon-maskable-192.png",
   "static/preview/icons/icon-maskable-512.png",
   "static/preview/icons/apple-touch-icon.png"
 ];

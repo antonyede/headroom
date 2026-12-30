@@ -488,6 +488,8 @@ def _detect_tv(payloads, mappings, items, seen, torrents) -> None:
             )
             row["media"] = "tv"
             row["app"] = "Plex"
+            if series_row:
+                row["series_id"] = series_row.get("id")
             add(row)
 
 
@@ -804,7 +806,7 @@ def _row(group, path, size, title, year, problem, action, torrents, warning="",
          tmdb_id=None, dest="") -> Dict[str, Any]:
     path = match.norm_path(path)
     return {
-        "id": "fix-" + match.norm_path(path).replace("/", "_")[-48:],
+        "id": "fix-%s-%s" % (group, match.norm_path(path).replace("/", "_")[-40:]),
         "group": group,
         "title": title or os.path.basename(path),
         "year": int(year or 0) if str(year or "").isdigit() or isinstance(year, int) else 0,
@@ -823,7 +825,7 @@ def _row(group, path, size, title, year, problem, action, torrents, warning="",
         "tmdb_id": tmdb_id,
         "dest": dest,
         "torrent": bool(_torrent_ids(path, torrents)),
-        "poster_id": ("plex-%s" % rating_key) if rating_key else (("movie-%s" % radarr_id) if radarr_id else ""),
+        "poster_id": (("movie-%s" % radarr_id) if radarr_id else (("plex-%s" % rating_key) if rating_key else "")),
         "media": "movie",
         "app": "Plex" if group == "missing_plex" else "Radarr",
         "added_ts": None,
@@ -968,9 +970,28 @@ def _torrent_ids(path, torrents) -> List[int]:
 
 
 def confirm_summary(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    grouped = []
+    order = []
+    titles_for = {}
+    for item in items:
+        action = str(item.get("action") or "").strip()
+        title = str(item.get("title") or "Item")
+        if action not in titles_for:
+            titles_for[action] = []
+            order.append(action)
+        if title not in titles_for[action]:
+            titles_for[action].append(title)
+    for action in order:
+        titles = titles_for[action]
+        if not action:
+            grouped.extend(titles)
+        elif len(titles) == 1:
+            grouped.append("%s: %s" % (titles[0], action))
+        else:
+            grouped.append("%s — %s" % (action.rstrip("."), ", ".join(titles)))
     return {
         "count": len(items),
         "bytes": sum(int(item.get("bytes") or 0) for item in items),
-        "actions": [item.get("action") for item in items],
+        "actions": grouped,
         "undo": "These fixes cannot be undone. No files are deleted.",
     }

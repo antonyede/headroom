@@ -60,8 +60,11 @@ def test_key_user_lowers_deletability_and_recent_watch_is_protected():
     model.apply_key_users(entries, [name])
     updated = next(entry for entry in entries if entry["id"] == ranked["id"])
     assert updated["status"] == "ranked"
-    assert updated["index"] == model.reclaim_index(
-        updated["reclaim_bytes"], updated["months_idle"], updated["favourite"], True)
+    if updated["kind"] == "show":
+        assert updated["index"] == int(round(before * 0.5))
+    else:
+        assert updated["index"] == model.reclaim_index(
+            updated["reclaim_bytes"], updated["months_idle"], updated["favourite"], True)
     assert updated["index"] < before or updated["favourite"]
     assert any("key user" in note for note in updated["notes"])
     tip = model.status_tip(updated)

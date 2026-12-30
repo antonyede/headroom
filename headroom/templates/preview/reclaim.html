@@ -5,7 +5,7 @@
 {% block content %}
 <header class="page-head">
   <h1>{% if reclaim_sub == 'never' %}Never watched{% else %}Reclaim{% endif %}</h1>
-  <p class="lede">{% if reclaim_sub == 'never' %}Titles nobody has watched.{% else %}Biggest and stalest first.{% endif %} {{ info('Deletability = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.\nA show ranks on its stalest past season. Airing and latest seasons stay.', 'How the list is ranked') }}</p>
+  <p class="lede">{% if reclaim_sub == 'never' %}Titles nobody has watched.{% else %}Biggest and stalest first.{% endif %} {{ info('Deletability = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.\nA show adds the Deletability of each past season. Airing and latest seasons stay.', 'How the list is ranked') }}</p>
 </header>
 {% include "preview/_reclaim_tabs.html" %}
 
@@ -59,7 +59,7 @@
 
   <h2 class="sr-only">Ranked list</h2>
   <ol class="group items" data-items data-used="{{ quota.used }}" data-total="{{ quota.total }}" data-now="{{ now }}"
-      data-plan="{{ url_for('preview.api_plan') }}" data-history-url="{{ url_for('preview.api_item_history') }}"
+      data-plan="{{ url_for('preview.api_plan') }}" data-keep-url="{{ url_for('preview.api_keep') }}" data-history-url="{{ url_for('preview.api_item_history') }}"
       data-entries-url="{{ url_for('preview.api_reclaim_entries') }}"
       data-detail-base="{{ url_for('preview.api_item_detail') }}"
       data-entry-total="{{ entry_total }}">

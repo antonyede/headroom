@@ -233,7 +233,10 @@
     hideTip = hide;
 
     function trigger(node) { return node && node.closest ? node.closest("[data-tip]") : null; }
-    function hasOwnAction(node) { return node.matches("a, button:not(.tip-btn)"); }
+    function hasOwnAction(node) {
+      if (node.matches("a, button[data-keep], button[data-refresh]")) return true;
+      return node.matches("button:not(.tip-btn)");
+    }
 
     document.addEventListener("pointerover", function (ev) {
       if (ev.pointerType !== "mouse") return;
@@ -322,19 +325,7 @@
     toastTimer = setTimeout(function () { toast.hidden = true; }, 4000);
   }
   function showKeepToast(row, kept) {
-    toast.textContent = "";
-    toast.appendChild(document.createTextNode(kept ? "“" + row.e.title + "” will be kept." : row.e.title + " is back on the list."));
-    if (kept) {
-      var undo = el("button", "link-btn", "Undo");
-      undo.type = "button";
-      undo.addEventListener("click", function () {
-        store.kept[row.id] = false;
-        save();
-        postJson("api/keep", { id: row.id, kept: false }).catch(function () {});
-        if (page === "reclaim") location.reload();
-      });
-      toast.appendChild(undo);
-    }
+    toast.textContent = kept ? "“" + row.e.title + "” will be kept." : row.e.title + " is back on the list.";
     toast.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { toast.hidden = true; }, 6000);
@@ -1002,7 +993,7 @@
       save();
       hideTip();
       render();
-      postJson("api/keep", { id: r.id, kept: value }).then(function () {
+      postJson(list.getAttribute("data-keep-url") || "api/keep", { id: r.id, kept: value }).then(function () {
         showKeepToast(r, value);
       }).catch(function () {
         if (value) delete store.kept[r.id]; else store.kept[r.id] = true;
@@ -1653,7 +1644,11 @@
     function paint() {
       var rows = picked();
       dock.hidden = !rows.length;
-      $("[data-duplicate-count]").textContent = rows.length + " selected";
+      var bytes = rows.reduce(function (sum, input) {
+        var row = input.closest("[data-bytes]");
+        return sum + (row ? +row.getAttribute("data-bytes") || 0 : 0);
+      }, 0);
+      $("[data-duplicate-count]").textContent = rows.length + " selected · " + fmtSize(bytes);
       keepClearOfDock(dock);
     }
     $$("[data-duplicate]").forEach(function (input) {
@@ -1689,12 +1684,15 @@
         .then(function (plan) {
           button.disabled = false;
           $("[data-duplicate-heading]").textContent = "Permanently delete " + plural(plan.count, "copy") + "?";
-          $("[data-duplicate-sheet-text]").textContent = "This removes only the selected file and frees " + fmtSize(plan.bytes) + ". The other copy stays.";
+          $("[data-duplicate-sheet-text]").textContent = "This deletes only the selected copy and frees " + fmtSize(plan.bytes) + ". The copy Plex, Sonarr, or Radarr already uses stays.";
           var names = $("[data-duplicate-names]");
           names.textContent = "";
           (plan.items || []).forEach(function (item) {
             var li = el("li");
-            li.textContent = item.title;
+            var kept = item.kept_label || item.kept_path || "";
+            li.textContent = kept
+              ? ("Delete " + (item.title || "this copy") + ". Keep " + kept + ".")
+              : ("Delete " + (item.title || "this copy") + ". The other copy stays.");
             names.appendChild(li);
           });
           $("[data-duplicate-confirm]").textContent = "Delete " + plural(plan.count, "copy");
@@ -1743,13 +1741,11 @@
       var picked = selectedPartials();
       dock.hidden = !picked.length;
       var bytes = picked.reduce(function (sum, input) {
-        var row = input.closest("li");
-        var size = row && $(".row-value", row);
-        return sum + (size ? 0 : 0);
+        var row = input.closest("[data-bytes]");
+        return sum + (row ? +row.getAttribute("data-bytes") || 0 : 0);
       }, 0);
-      $("[data-partial-count]").textContent = picked.length + " selected";
+      $("[data-partial-count]").textContent = picked.length + " selected · " + fmtSize(bytes);
       $("[data-partial-bytes]").textContent = "";
-      void bytes;
       keepClearOfDock(dock);
     }
     $$("[data-partial]").forEach(function (input) {
@@ -2501,7 +2497,10 @@
   }
   var currentTab = $(".reclaim-tabs a[aria-current='page']");
   if (currentTab && currentTab.scrollIntoView) currentTab.scrollIntoView({ inline: "center", block: "nearest" });
-  if (page === "reclaim") initReclaim();
+  if (page === "reclaim") {
+    initReclaim();
+    initLook();
+  }
   if (page === "fixes") initFixes();
 
   function initFixes() {
@@ -2510,11 +2509,20 @@
     if (!run || !dock) return;
     var sheet = $("[data-fix-sheet]");
     var chosen = [];
+    var chosenGroup = "";
     function activeGroup() {
       return $("[data-fix-group]:not([hidden])") || document;
     }
+    function activeKey() {
+      var group = activeGroup();
+      return group && group.getAttribute ? (group.getAttribute("data-fix-group") || "") : "";
+    }
     function selected() {
       return $$("[data-fix-item]:checked", activeGroup()).map(function (box) { return box.value; });
+    }
+    function clearSelection() {
+      $$("[data-fix-item]").forEach(function (box) { box.checked = false; });
+      $$("[data-fix-all]").forEach(function (box) { box.checked = false; });
     }
     function refresh() {
       var ids = selected();
@@ -2538,6 +2546,7 @@
         $$("[data-fix-group]").forEach(function (group) {
           group.hidden = group.getAttribute("data-fix-group") !== key;
         });
+        clearSelection();
         refresh();
       });
     });
@@ -2564,8 +2573,12 @@
     }
     run.addEventListener("click", function () {
       chosen = selected();
-      send(dock.getAttribute("data-plan"), { ids: chosen }).then(function (data) {
-        if (!data._ok) return;
+      chosenGroup = activeKey();
+      send(dock.getAttribute("data-plan"), { ids: chosen, group: chosenGroup }).then(function (data) {
+        if (!data._ok) {
+          showToast(data.error || "Couldn’t prepare those fixes. Try again.");
+          return;
+        }
         $("[data-fix-summary]").textContent = "Fix " + data.count + " item" + (data.count === 1 ? "" : "s") + ".";
         var list = $("[data-fix-actions]");
         list.textContent = "";
@@ -2584,7 +2597,13 @@
       sheet.close();
       var panel = $("[data-fix-progress]");
       panel.hidden = false;
-      send(dock.getAttribute("data-run"), { ids: chosen }).then(function () { poll(); });
+      send(dock.getAttribute("data-run"), { ids: chosen, group: chosenGroup }).then(function (data) {
+        if (!data._ok) {
+          showToast(data.error || "Couldn’t start those fixes. Try again.");
+          return;
+        }
+        poll();
+      });
     });
     function poll() {
       fetch(dock.getAttribute("data-status"), { credentials: "same-origin" }).then(function (resp) { return resp.json(); }).then(function (data) {

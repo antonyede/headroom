@@ -10,7 +10,9 @@
       "bytes": 1840000000,
       "files": ["/home/preview/files/TV/The Lantern District/Season 1/The.Lantern.District.S01E02.1080p.mkv"],
       "kind": "copy",
-      "media": "tv"
+      "media": "tv",
+      "kept_path": "/home/preview/files/TV/The Lantern District/Season 1/The.Lantern.District.S01E02.2160p.mkv",
+      "kept_label": "The.Lantern.District.S01E02.2160p.mkv"
     }
   ],
   "shows": [

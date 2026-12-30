@@ -183,21 +183,11 @@
       </a>
     </li>
     {% endif %}
-    {% if look.uhd.count %}
-    <li>
-      <a class="row" href="{{ url_for('preview.reclaim_look', kind='4k') }}">
-        <span class="tile tile-plain">{{ icon('oversized') }}</span>
-        <span class="row-text"><span class="row-title">4K</span><span class="row-sub">{{ look.uhd.count }} titles</span></span>
-        <span class="row-value">{{ look.uhd.bytes|compact }}</span>
-        {{ icon('chevron', 'row-chevron') }}
-      </a>
-    </li>
-    {% endif %}
     {% if summary.oversized_count %}
     <li>
-      <a class="row" href="{{ url_for('preview.reclaim_large') }}">
+      <a class="row" href="{{ url_for('preview.oversized') }}">
         <span class="tile tile-plain">{{ icon('oversized') }}</span>
-        <span class="row-text"><span class="row-title">Large versions</span></span>
+        <span class="row-text"><span class="row-title">Oversized</span></span>
         <span class="row-value">{{ summary.oversized_bytes|compact }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>

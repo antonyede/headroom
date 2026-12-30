@@ -207,6 +207,14 @@ def _decorate_fixes(found):
         for item in group.get("items") or []:
             row = dict(item)
             poster_id = row.get("poster_id") or ""
+            if row.get("series_id") and (not poster_id or str(poster_id).startswith("plex-")):
+                poster_id = "show-%s" % row["series_id"]
+            elif row.get("radarr_id") and (not poster_id or str(poster_id).startswith("plex-")):
+                poster_id = "movie-%s" % row["radarr_id"]
+            # A Plex item that no longer points at the file cannot serve its poster.
+            elif row.get("group") == "missing_plex" and str(poster_id).startswith("plex-"):
+                poster_id = ""
+            row["poster_id"] = poster_id
             row["poster_url"] = _poster_url(poster_id) if poster_id else ""
             row["links"] = model.entry_links({
                 "kind": "movie",
@@ -534,9 +542,7 @@ def oversized():
 
 @bp.route("/reclaim/large")
 def reclaim_large():
-    context = _context("reclaim")
-    context["reclaim_sub"] = "large"
-    return render_template(PAGES["oversized"], **context)
+    return redirect(url_for("preview.oversized"), code=302)
 
 
 @bp.route("/storage")
@@ -548,7 +554,6 @@ LOOK_VIEWS = {
     "incomplete": "Incomplete downloads",
     "h264": "Older format",
     "music": "Music",
-    "uhd": "4K",
     "duplicates": "Duplicates",
 }
 
@@ -557,7 +562,6 @@ LOOK_SUB = {
     "incomplete": "incomplete",
     "h264": "older",
     "music": "music",
-    "uhd": "4k",
     "duplicates": "duplicates",
 }
 
@@ -833,7 +837,7 @@ def api_season_current():
     return jsonify({"ok": True, "id": show_id, "season": season})
 
 
-def _fix_items(ids):
+def _fix_items(ids, group=""):
     mode, error = _prepare()
     if error and mode == "live":
         raise RuntimeError(error)
@@ -841,10 +845,16 @@ def _fix_items(ids):
     found_fixes = _library_fixes(mode, data)
     wanted = set(ids or [])
     found = []
-    for group in found_fixes.get("groups") or []:
-        for item in group.get("items") or []:
-            if item.get("id") in wanted:
-                found.append(item)
+    seen = set()
+    for block in found_fixes.get("groups") or []:
+        if group and block.get("key") != group:
+            continue
+        for item in block.get("items") or []:
+            item_id = item.get("id")
+            if item_id not in wanted or item_id in seen:
+                continue
+            seen.add(item_id)
+            found.append(item)
     return found
 
 
@@ -852,9 +862,10 @@ def _fix_items(ids):
 def api_fixes_plan():
     if not _check_csrf():
         return jsonify({"error": "missing CSRF token"}), 400
-    ids = (request.get_json(silent=True) or {}).get("ids") or []
+    body = request.get_json(silent=True) or {}
+    ids = body.get("ids") or []
     try:
-        items = _fix_items(ids)
+        items = _fix_items(ids, str(body.get("group") or ""))
     except RuntimeError as exc:
         return jsonify({"error": str(exc)}), 502
     if not items:
@@ -866,10 +877,11 @@ def api_fixes_plan():
 def api_fixes_run():
     if not _check_csrf():
         return jsonify({"error": "missing CSRF token"}), 400
-    ids = (request.get_json(silent=True) or {}).get("ids") or []
+    body = request.get_json(silent=True) or {}
+    ids = body.get("ids") or []
     mode = library.source_of(_cfg())
     try:
-        items = _fix_items(ids)
+        items = _fix_items(ids, str(body.get("group") or ""))
     except RuntimeError as exc:
         return jsonify({"error": str(exc)}), 502
     if not items:
@@ -980,7 +992,7 @@ def art(entry_id):
             return _cached_art(body, content_type)
     spec = model.art_spec(entry_id)
     if spec is None:
-        abort(404)
+        spec = {"title": "Poster", "year": "", "hue": 210, "variant": 0, "kind": "movie"}
     body = render_template("preview/poster.svg", **spec)
     return _cached_art(body, "image/svg+xml")
 

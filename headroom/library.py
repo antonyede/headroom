@@ -1743,6 +1743,8 @@ def _movie_copies(movies, plex_items, mappings) -> List[Dict]:
                 "bytes": size,
                 "files": [path],
                 "kind": "copy",
+                "kept_path": primary,
+                "kept_label": os.path.basename(primary) or title,
             })
     return copies
 

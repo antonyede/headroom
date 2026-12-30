@@ -92,7 +92,8 @@ def test_overview_side_column_links_to_reclaim(env):
     assert "Incomplete downloads" in side
     assert "Older format" in side
     assert "Music" in side
-    assert ">4K<" in side or "4K" in side
+    assert ">4K<" not in side
+    assert "Large versions" not in side
 
 
 def test_preview_pages_render(env):
@@ -207,7 +208,7 @@ def test_index_math():
     assert show["basis_ts"] == max(watched)
     ranked = [s for s in show["seasons"] if s.get("index") is not None]
     assert ranked
-    assert show["index"] == max(s["index"] for s in ranked)
+    assert show["index"] == sum(s["index"] for s in ranked)
 
 
 def test_favourite_halves_the_index():
@@ -219,7 +220,7 @@ def test_favourite_halves_the_index():
     assert show["favourite"] is True
     assert show["status"] == "ranked"
     ranked = [season for season in show["seasons"] if season.get("index") is not None]
-    assert show["index"] == max(season["index"] for season in ranked)
+    assert show["index"] == sum(season["index"] for season in ranked)
     assert "Favourite, so its Deletability is halved." in show["notes"]
     once = _entries()["movie-101"]
     assert once["favourite"] is False
@@ -252,8 +253,8 @@ def test_never_watched_ranks_by_age_and_size():
     assert show["basis_ts"] == max(s["added_ts"] for s in defaults)
     assert movie["index"] == model.reclaim_index(
         movie["reclaim_bytes"], movie["months_idle"], False)
-    assert show["index"] == model.reclaim_index(
-        show["reclaim_bytes"], show["months_idle"], False)
+    ranked = [s for s in show["seasons"] if s.get("index") is not None]
+    assert show["index"] == sum(s["index"] for s in ranked)
     # Same formula as a watched title: only size and idle time enter the index.
     assert movie["months_idle"] == model.months_idle(movie["added_ts"])
 
@@ -274,7 +275,7 @@ def test_ratings_have_no_effect():
                 entry["reclaim_bytes"], entry["months_idle"], entry["favourite"])
         elif entry["status"] == "ranked" and entry["kind"] == "show":
             ranked = [season["index"] for season in entry["seasons"] if season.get("index") is not None]
-            assert ranked and entry["index"] == max(ranked)
+            assert ranked and entry["index"] == sum(ranked)
     movie = _entries()["movie-103"]
     assert movie["never"] and movie["status"] == "ranked"
 
@@ -570,7 +571,11 @@ def test_poster_art_route(env):
     season = client.get("/headroom/art/season-301-1")
     assert season.status_code == 200
     missing = client.get("/headroom/art/movie-999")
-    assert missing.status_code == 404
+    assert missing.status_code == 200
+    assert missing.mimetype == "image/svg+xml"
+    gone = client.get("/headroom/art/plex-999999")
+    assert gone.status_code == 200
+    assert b"<svg" in gone.data
     spec = model.art_spec("movie-101")
     assert 0 <= spec["hue"] <= 359
     assert spec["variant"] in (0, 1, 2, 3)

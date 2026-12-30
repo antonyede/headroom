@@ -201,6 +201,7 @@ def _duplicates(shows: List[Dict]) -> List[Dict]:
             if len(rows) < 2:
                 continue
             ordered = sorted(rows, key=lambda row: (-int(row["bytes"]), row["path"]))
+            kept = ordered[0]
             for extra in ordered[1:]:
                 copies.append({
                     "id": "tvcopy-" + match.norm_path(extra["path"]).replace("/", "_")[-40:],
@@ -210,6 +211,8 @@ def _duplicates(shows: List[Dict]) -> List[Dict]:
                     "files": [extra["path"]],
                     "kind": "copy",
                     "media": "tv",
+                    "kept_path": kept["path"],
+                    "kept_label": os.path.basename(kept["path"]),
                 })
     copies.sort(key=lambda row: -int(row["bytes"]))
     return copies

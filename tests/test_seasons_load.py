@@ -78,11 +78,11 @@ def test_pages_return_while_hourly_locks_are_held(page_env):
     assert elapsed < 1.0
 
 
-def test_show_ranks_on_its_stalest_past_season():
+def test_show_ranks_on_the_sum_of_its_past_seasons():
     show = next(entry for entry in model.build_library()["entries"] if entry["id"] == "show-301")
     past = [season for season in show["seasons"] if season["role"] == "past" and season.get("index") is not None]
     assert past
-    assert show["index"] == max(season["index"] for season in past)
+    assert show["index"] == sum(season["index"] for season in past)
     latest = next(season for season in show["seasons"] if season["role"] == "latest")
     assert latest["default"] is False
     assert latest["tag"] == "Latest"

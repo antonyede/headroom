@@ -38,6 +38,8 @@ def _entries() -> Dict[str, Dict]:
             "bytes": int(item.get("bytes") or 0),
             "files": list(item.get("files") or ([item.get("path")] if item.get("path") else [])),
             "manager": "Plex", "kept": False, "media": item.get("media") or "",
+            "kept_path": item.get("kept_path") or "",
+            "kept_label": item.get("kept_label") or "",
         }
     return rows
 
@@ -95,6 +97,8 @@ def plan(cfg: Config, selection: List[Dict], store=None) -> Dict:
                 "bytes": entry["bytes"], "seasons": [],
                 "whole": True, "torrent": False, "files": files,
                 "section_id": entry.get("section_id") or "",
+                "kept_path": entry.get("kept_path") or "",
+                "kept_label": entry.get("kept_label") or "",
             })
             bytes_total += int(entry["bytes"])
             actions.append({
@@ -243,7 +247,14 @@ def _plex_files(entry: Dict, store=None) -> List[str]:
     roots = _movie_roots(store)
     if str(entry.get("id") or "").startswith("tvcopy-") or entry.get("media") == "tv":
         roots = roots + _tv_roots(store)
-    if not files or not roots or not space.paths_under(files, roots):
+    if not files:
+        raise RemovalError("%s is listed, but its files are outside the library folders" % entry["title"])
+    # Sample data has no library roots. Live deletes still refuse a path outside them.
+    if not roots:
+        if model._RUNTIME.get("live"):
+            raise RemovalError("%s is listed, but its files are outside the library folders" % entry["title"])
+        return files
+    if not space.paths_under(files, roots):
         raise RemovalError("%s is listed, but its files are outside the library folders" % entry["title"])
     return files
 

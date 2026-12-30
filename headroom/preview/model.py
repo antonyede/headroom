@@ -782,7 +782,7 @@ def _add_unmanaged_shows(entries, kept, no_poster, torrents) -> None:
             "reclaim_bytes": sum(season["bytes"] for season in seasons if season.get("default")),
             "status": "ranked" if ranked else "protected",
             "rank": None,
-            "index": max((season["index"] for season in ranked), default=None),
+            "index": sum(season["index"] for season in ranked) if ranked else None,
             "months_idle": months_idle(added), "basis": "added", "basis_ts": added,
             "favourite": False, "kept": show_id in kept, "never": True,
             "history_incomplete": False, "history_pending": False,
@@ -1427,8 +1427,10 @@ def build_library() -> Dict:
         else:
             basis, basis_ts = "watched", int(last)
         idle = months_idle(basis_ts)
-        # A show ranks on its stalest deletable season, not on the protected ones.
-        index = max(s["index"] for s in ranked_seasons) if status == "ranked" and ranked_seasons else None
+        # A show scores the past seasons it would free. Airing and latest stay out.
+        # Each season uses the same GB × months formula as a movie, so a season
+        # and a movie of similar size and staleness land on the same number.
+        index = sum(s["index"] for s in ranked_seasons) if status == "ranked" and ranked_seasons else None
         torrent = any(s["torrent"] for s in seasons)
         grace_note = False
         if status == "new":
@@ -1732,11 +1734,14 @@ def _public_season(season: Dict) -> Dict:
 def status_tip(entry: Dict) -> str:
     """One sentence for both the row status and its tooltip."""
     if entry.get("status") == "ranked" and entry.get("index") is not None:
-        text = "%s × %.1f months since it was %s" % (
-            format_size(entry.get("reclaim_bytes")),
-            float(entry.get("months_idle") or 0),
-            "watched" if entry.get("basis") == "watched" else "added",
-        )
+        if entry.get("kind") == "show":
+            text = "Past seasons, each scored like a movie of that size"
+        else:
+            text = "%s × %.1f months since it was %s" % (
+                format_size(entry.get("reclaim_bytes")),
+                float(entry.get("months_idle") or 0),
+                "watched" if entry.get("basis") == "watched" else "added",
+            )
         if entry.get("favourite"):
             text += ", halved for a favourite"
         if entry.get("key_user"):
