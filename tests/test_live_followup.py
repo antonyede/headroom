@@ -134,7 +134,13 @@ def test_oversized_uses_runtime_fallbacks_when_sonarr_runtime_is_zero():
         source = next(item for item in library_view["oversized_src"] if item["id"] == season_id)
         assert source["_runtime_min"] > 0
         oversized = model.build_oversized(library_view)
-        assert any(item["id"] == season_id for item in oversized)
+        # Rule D does not invent a runtime. A zero Sonarr runtime with no file
+        # runtime leaves the season off the list.
+        source_runtime = model.oversized_runtime_min(source.get("_fallback_runtime"))
+        if source_runtime <= 0:
+            assert all(item["id"] != season_id for item in oversized)
+        else:
+            assert any(item["id"] == season_id for item in oversized)
     finally:
         model.clear_runtime()
 

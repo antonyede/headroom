@@ -64,7 +64,7 @@ def normalise_selection(raw: Any) -> List[Dict]:
 
 def plan(cfg: Config, selection: List[Dict], store=None) -> Dict:
     entries = _entries()
-    library.apply_keeps(list(entries.values()), library.load_keeps(cfg))
+    library.apply_keeps(list(entries.values()), library.load_keeps(cfg) or [])
     items = []
     bytes_total = 0
     actions = []

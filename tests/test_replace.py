@@ -54,6 +54,7 @@ def test_replace_search_filters_and_recommends(tmp_path):
     client = _client(tmp_path)
     page = client.get("/headroom/oversized").data.decode("utf-8")
     assert "data-replace" in page
+    assert "Swap for a smaller version" in page
     found = client.get("/headroom/api/replace/search?id=movie-101").get_json()
     assert found["releases"]
     assert found["releases"][0]["recommended"] is True

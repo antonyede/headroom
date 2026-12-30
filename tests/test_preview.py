@@ -475,26 +475,46 @@ def test_plan_is_a_prefix_of_the_ranking(env):
     assert short["bytes"] == short["available_bytes"]
 
 
-def test_oversized_skips_favourites_and_rewatches():
+def test_oversized_rule_ignores_watch_history():
+    expected = model.oversized_expected("movie", 173, "1080p")
+    assert expected == int(173 * 60 * 3.5 * 1000000 / 8)
+    size = int(round(20.80 * model.GiB))
+    assert model.is_oversized("movie", size, expected)
+    assert size - expected == size - int(173 * 60 * 3.5 * 1000000 / 8)
+    assert not model.is_oversized("movie", expected * 2 - 1, expected)
+    assert model.oversized_resolution(None, 1920, 800, "") == "1080p"
+    assert model.oversized_resolution(576, None, None, "") == "480p"
+
     library = model.build_library()
     oversized = model.build_oversized(library)
-    assert 6 <= len(oversized) <= 12
     ids = {row["id"] for row in oversized}
-    assert "movie-102" not in ids  # favourite remux
-    assert "movie-101" in ids      # watched once
-    assert "movie-103" in ids      # never watched
+    assert "movie-101" in ids
+    assert "movie-103" in ids
+    # A favourite remux stays on the list. Watch history does not exclude it.
+    favourite = next(row for row in library["oversized_src"] if row["id"] == "movie-102")
+    expected = model.oversized_expected(
+        "movie",
+        model.oversized_runtime_min(favourite.get("_file_runtime"), favourite.get("_manager_runtime")),
+        model.oversized_resolution(favourite.get("_quality_resolution"), None, None, favourite.get("_file_path") or ""),
+    )
+    if model.is_oversized("movie", int(favourite["bytes"]), expected):
+        assert "movie-102" in ids
+    rewatched = [entry for entry in library["entries"]
+                 if entry["kind"] == "movie" and int(entry.get("_plays") or 0) > 1]
+    assert any(entry["id"] in ids for entry in rewatched)
     for row in oversized:
-        assert row["savings_bytes"] >= 5 * model.GiB
-        assert row["ratio"] >= 2.0
+        kind = "tv" if row["kind"] == "season" else "movie"
+        if row["kind"] == "season" and not row.get("fallback"):
+            assert row["bytes"] >= row["typical_bytes"]
+            assert row["savings_bytes"] >= 2 * model.GiB
+        else:
+            assert model.is_oversized(kind, row["bytes"], row["typical_bytes"]) or (
+                row["kind"] == "season" and row["savings_bytes"] >= 2 * model.GiB)
         assert row["summary"]
         assert "watchers" in row
         assert "viewers" not in row
         assert "seeding" not in row
         assert "torrent" in row
-    for entry in library["entries"]:
-        if entry["kind"] == "movie" and entry["id"] in ids:
-            assert entry["never"] or entry["_plays"] == 1
-            assert not entry["_favourite"]
 
 
 def test_entries_contract_and_links(env):

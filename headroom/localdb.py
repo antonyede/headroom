@@ -474,16 +474,20 @@ def _attach_files(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
     size_col = _pick(part_cols, "size")
     media_deleted = _pick(media_cols, "deleted_at", "deletedAt")
     part_deleted = _pick(part_cols, "deleted_at", "deletedAt")
+    width_col = _pick(media_cols, "width")
+    height_col = _pick(media_cols, "height")
     if not (media_id and meta_id and part_media and file_col):
         return
     size_sql = (", p.%s AS size" % _ident(size_col)) if size_col else ", 0 AS size"
+    width_sql = (", m.%s AS width" % _ident(width_col)) if width_col else ", NULL AS width"
+    height_sql = (", m.%s AS height" % _ident(height_col)) if height_col else ", NULL AS height"
     media_deleted_sql = (", m.%s AS media_deleted" % _ident(media_deleted)) if media_deleted else ", NULL AS media_deleted"
     part_deleted_sql = (", p.%s AS part_deleted" % _ident(part_deleted)) if part_deleted else ", NULL AS part_deleted"
     sql = (
-        "SELECT m.%s AS rating_key, p.%s AS file%s%s%s "
+        "SELECT m.%s AS rating_key, p.%s AS file%s%s%s%s%s "
         "FROM media_items m JOIN media_parts p ON p.%s = m.%s"
         % (_ident(meta_id), _ident(file_col), size_sql, media_deleted_sql, part_deleted_sql,
-           _ident(part_media), _ident(media_id))
+           width_sql, height_sql, _ident(part_media), _ident(media_id))
     )
     for raw in conn.execute(sql):
         item = items.get(str(raw["rating_key"]))
@@ -507,6 +511,10 @@ def _attach_files(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
             continue
         if path:
             item["files"].append(path)
+        if raw["width"] and not item.get("width"):
+            item["width"] = raw["width"]
+        if raw["height"] and not item.get("height"):
+            item["height"] = raw["height"]
         disk = disk_file_bytes(path)
         if disk is not None:
             item["size"] += disk

@@ -19,8 +19,17 @@ MONTH_DAYS = 30.44
 TYPICAL_BITRATE_MBPS = {
     "480p": 4.0, "576p": 5.0, "720p": 6.0, "1080p": 8.0, "2160p": 22.0,
 }
+# Oversized targets. TYPICAL_BITRATE_MBPS stays in use elsewhere.
+OVERSIZED_TARGET_MBPS = {
+    "movie": {"480p": 1.5, "720p": 2.5, "1080p": 3.5, "2160p": 12.0},
+    "tv": {"480p": 1.25, "720p": 2.5, "1080p": 4.5, "2160p": 12.0},
+}
 OVERSIZED_RATIO = 2.0
-OVERSIZED_MIN_SAVINGS = 5 * GiB
+OVERSIZED_MOVIE_MIN_SAVING = 2 * GiB
+OVERSIZED_TV_FILE_MIN_SAVING = int(0.15 * GiB)
+OVERSIZED_TV_SEASON_MIN_SAVING = 2 * GiB
+_RUNTIME_CLOCK = re.compile(r"^(?:(\d+):)?(\d{1,2}):(\d{2})(?:\.\d+)?$")
+_RES_TOKEN = re.compile(r"(2160|1080|720|576|480)\s*[pi]?", re.I)
 GRACE_DAYS = 90
 ACTIVE_DAYS = 365
 INACTIVE_DAYS = 182
@@ -302,6 +311,113 @@ def typical_bytes(runtime_min: int, resolution: str) -> int:
 
 def bitrate_mbps(size: int, runtime_min: int) -> float:
     return round(size * 8 / (max(int(runtime_min), 1) * 60) / 1000000.0, 1)
+
+
+def oversized_resolution(quality_resolution=None, width=None, height=None, filename="") -> str:
+    """Map a file to an Oversized resolution. SD and 576p become 480p.
+
+    Width counts as well as height, so a cropped 1920-wide picture stays 1080p.
+    """
+    label = ""
+    raw = quality_resolution
+    if raw not in (None, "", 0, "0"):
+        label = _oversized_bucket(raw, None)
+    if not label and (width or height):
+        label = _oversized_bucket(height, width)
+    if not label and filename:
+        hit = _RES_TOKEN.search(os.path.basename(str(filename)))
+        if hit:
+            label = _oversized_bucket(hit.group(1), None)
+    return label
+
+
+def _oversized_bucket(height_value, width_value) -> str:
+    height = _dimension(height_value)
+    width = _dimension(width_value)
+    if height <= 0 and width <= 0:
+        text = str(height_value or "").lower()
+        if "2160" in text or "4k" in text:
+            return "2160p"
+        if "1080" in text:
+            return "1080p"
+        if "720" in text:
+            return "720p"
+        if "576" in text or "480" in text or text in ("sd", "ntsc", "pal"):
+            return "480p"
+        return ""
+    if width >= 3000 or height >= 2000:
+        return "2160p"
+    if width >= 1600 or height >= 1000:
+        return "1080p"
+    if width >= 1100 or height >= 700:
+        return "720p"
+    return "480p"
+
+
+def _dimension(value) -> int:
+    try:
+        number = int(float(value or 0))
+    except (TypeError, ValueError):
+        digits = "".join(ch for ch in str(value or "") if ch.isdigit())
+        number = int(digits) if digits else 0
+    return number if number > 0 else 0
+
+
+def oversized_runtime_min(*values) -> int:
+    """First positive runtime, in minutes. Unknown stays 0."""
+    for value in values:
+        minutes = _runtime_minutes(value)
+        if minutes > 0:
+            return minutes
+    return 0
+
+
+def _runtime_minutes(value) -> int:
+    if value in (None, "", 0, "0"):
+        return 0
+    if isinstance(value, str):
+        text = value.strip()
+        hit = _RUNTIME_CLOCK.match(text)
+        if hit:
+            hours = int(hit.group(1) or 0)
+            return hours * 60 + int(hit.group(2))
+        try:
+            value = float(text)
+        except ValueError:
+            return 0
+    try:
+        amount = float(value)
+    except (TypeError, ValueError):
+        return 0
+    if amount <= 0:
+        return 0
+    if amount >= 1000:
+        return max(1, int(round(amount / 60000.0)))
+    return max(1, int(round(amount)))
+
+
+def oversized_expected(kind: str, runtime_min: int, resolution: str) -> int:
+    table = OVERSIZED_TARGET_MBPS["tv" if kind in ("tv", "season") else "movie"]
+    mbps = table.get(resolution)
+    if not mbps or int(runtime_min or 0) <= 0:
+        return 0
+    return int(int(runtime_min) * 60 * mbps * 1000000 / 8)
+
+
+def is_oversized(kind: str, size: int, expected: int) -> bool:
+    """Rule D. A file is oversized at twice its target size, with a minimum saving.
+
+    Movies must also be at least 2 GB over the target. A TV episode must be at
+    least 0.15 GB over. Watch history and favourite status are ignored.
+    """
+    size = int(size or 0)
+    expected = int(expected or 0)
+    if expected <= 0 or size < OVERSIZED_RATIO * expected:
+        return False
+    saving = size - expected
+    if kind in ("tv", "season"):
+        return saving >= OVERSIZED_TV_FILE_MIN_SAVING
+    return saving >= OVERSIZED_MOVIE_MIN_SAVING
 
 
 def _norm(title: str) -> str:
@@ -1193,6 +1309,15 @@ def build_library() -> Dict:
             "_runtime_min": runtime, "_resolution": res,
             "_plays": play_count, "_favourite": favourite,
             "_inactive_only": inactive_only,
+            "_file_path": movie_path,
+            "_file_runtime": media_info.get("runTime"),
+            "_plex_duration": media.get("duration"),
+            "_manager_runtime": movie.get("runtime"),
+            "_quality_resolution": quality.get("resolution"),
+            "_plex_width": media.get("width") or file_info.get("width"),
+            "_plex_height": media.get("height") or quality.get("resolution"),
+            "_hdr": _hdr_label(media_info),
+            "_sample": _sample_path(movie_path),
         }
         entries.append(entry)
         oversized_src.append(entry)
@@ -1232,6 +1357,7 @@ def build_library() -> Dict:
             media = (season_media_by_key.get(plex_key + "|" + str(number))
                      or season_media.get(_norm(title) + "|" + str(number))
                      or season_media.get(_play_title(title) + "|" + str(number)) or {})
+            plex_season_duration = media.get("duration")
             if size <= 0:
                 size = int(media.get("file_size") or media.get("size") or 0)
             if files <= 0 and size > 0:
@@ -1395,6 +1521,15 @@ def build_library() -> Dict:
                 },
                 "_runtime_min": season["_runtime_min"],
                 "_resolution": season["_resolution"],
+                "_fallback_runtime": (
+                    runtime * int(season.get("episodes") or 0)
+                    if runtime > 0 and int(season.get("episodes") or 0) > 0
+                    else oversized_runtime_min(plex_season_duration)
+                ),
+                "_fallback_resolution": oversized_resolution(
+                    (season_quality.get(season["id"]) or {}).get("resolution")
+                    or media.get("video_resolution"),
+                    media.get("width"), media.get("height"), ""),
                 "summary": "",
                 "codec": (season_quality.get(season["id"]) or {}).get("codec") or "",
                 "episodes": season["episodes"],
@@ -1946,62 +2081,198 @@ def public_entry(entry: Dict) -> Dict:
 def build_oversized(library: Optional[Dict] = None) -> List[Dict]:
     if library is None:
         library = build_library()
+    skip_paths = _oversized_skip_paths()
+    file_meta = _episode_file_meta()
     out = []
+    seasons = {}
     for item in library["oversized_src"]:
-        if item.get("_favourite"):
+        if item.get("kind") == "movie":
+            row = _oversized_movie(item, skip_paths)
+            if row:
+                out.append(row)
             continue
-        if item.get("kind") == "season":
-            if not item.get("never") and not item.get("_once"):
-                continue
+        if item.get("kind") != "season":
+            continue
+        season_id = str(item.get("id") or "")
+        parts = season_id.split("-")
+        number = int(parts[2]) if len(parts) == 3 and parts[2].isdigit() else 0
+        if number <= 0:
+            continue
+        seasons[season_id] = item
+    for season_id, item in seasons.items():
+        parts = season_id.split("-")
+        series_id = parts[1]
+        number = int(parts[2])
+        files = [
+            row for row in file_meta.get(str(series_id), [])
+            if int(row.get("season") or 0) == number
+        ]
+        if files:
+            row = _oversized_season_files(item, files, skip_paths)
         else:
-            plays = int(item.get("_plays") or 0)
-            if not item.get("never") and plays != 1:
-                continue
-        if item.get("kind") == "season" and len(item.get("watchers") or []) > 1:
-            continue
-        runtime = int(item.get("_runtime_min") or 0)
-        if runtime <= 0:
-            runtime = estimate_runtime(
-                "movie" if item.get("kind") == "movie" else "season",
-                0, item.get("_duration"), item.get("episodes") or 1)
-        resolution = item.get("_resolution") or ""
-        if not resolution and int(item.get("bytes") or 0) > 0:
-            resolution = resolution_label(item.get("quality") or "1080")
-        typical = typical_bytes(runtime, resolution)
-        size = int(item["bytes"])
-        savings = size - typical
-        # Hide only when length or resolution still cannot be estimated.
-        reliable = typical > 0 and runtime > 0 and bool(resolution) and savings < size * 0.9
-        if reliable and size >= OVERSIZED_RATIO * typical and savings >= OVERSIZED_MIN_SAVINGS:
-            row = {
-                "id": item["id"], "kind": item["kind"], "title": item["title"],
-                "subtitle": item.get("subtitle") or (str(item.get("year")) if item.get("year") else ""),
-                "year": item.get("year"), "bytes": size,
-                "quality": item.get("quality"), "never": item.get("never"),
-                "typical_bytes": typical, "ratio": round(size / float(typical), 2),
-                "savings_bytes": savings, "resolution": resolution,
-                "bitrate_mbps": bitrate_mbps(size, runtime), "runtime_min": runtime,
-                "poster_key": item.get("poster_key"),
-                "links_src": item.get("links_src") or {},
-                "summary": _oversized_summary(item, savings),
-                "codec": item.get("codec") or "",
-                "episodes": item.get("episodes"),
-                "last_watched_ts": item.get("last_watched_ts"),
-                "watchers": item.get("watchers") or [],
-                "history_pending": not (item.get("watchers") or []) and not item.get("never"),
-                "torrent": bool(item.get("torrent")),
-            }
+            row = _oversized_season_fallback(item)
+        if row:
             out.append(row)
     out.sort(key=lambda it: it["savings_bytes"], reverse=True)
     return out
 
 
+def _hdr_label(media_info: Dict) -> str:
+    text = str((media_info or {}).get("videoDynamicRangeType")
+               or (media_info or {}).get("videoDynamicRange") or "")
+    upper = text.upper()
+    if "HDR" in upper or "DV" in upper or "DOVI" in upper:
+        return text or "HDR"
+    return ""
+
+
+def _sample_path(path: str) -> bool:
+    lower = str(path or "").lower()
+    return "sample" in os.path.basename(lower) or "/sample" in lower or lower.endswith(".part")
+
+
+def _oversized_skip_paths() -> set:
+    skip = set()
+    inventory = _tv_inventory() or {}
+    for row in inventory.get("duplicates") or []:
+        path = match.norm_path(row.get("path") or "")
+        if path:
+            skip.add(path)
+    for row in _optional_rows("movie_copies.json"):
+        for path in row.get("files") or []:
+            skip.add(match.norm_path(path))
+    return skip
+
+
+def _episode_file_meta() -> Dict[str, List[Dict]]:
+    cache = _optional_payload("sonarr_episodes.json", {}) or {}
+    found = {}
+    for series_id, item in cache.items():
+        rows = (item or {}).get("file_meta")
+        if rows:
+            found[str(series_id)] = list(rows)
+    return found
+
+
+def _oversized_movie(item: Dict, skip_paths: set) -> Optional[Dict]:
+    path = item.get("_file_path") or ""
+    if item.get("_sample") or (path and match.norm_path(path) in skip_paths):
+        return None
+    if path and not localdb_file_present(path):
+        return None
+    runtime = oversized_runtime_min(
+        item.get("_file_runtime"), item.get("_plex_duration"), item.get("_manager_runtime"))
+    resolution = oversized_resolution(
+        item.get("_quality_resolution"), item.get("_plex_width"), item.get("_plex_height"), path)
+    expected = oversized_expected("movie", runtime, resolution)
+    size = int(item.get("bytes") or 0)
+    if size < INCOMPLETE_MIN_BYTES or not is_oversized("movie", size, expected):
+        return None
+    return _oversized_row(item, size, expected, runtime, resolution, item.get("codec") or "", item.get("_hdr") or "")
+
+
+def _oversized_season_files(item: Dict, files: List[Dict], skip_paths: set) -> Optional[Dict]:
+    flagged = []
+    seen = set()
+    for raw in files:
+        path = match.norm_path(raw.get("path") or "")
+        if not path or path in seen or path in skip_paths or _sample_path(path):
+            continue
+        seen.add(path)
+        if not localdb_file_present(path):
+            continue
+        size = int(raw.get("bytes") or 0)
+        if size < INCOMPLETE_MIN_BYTES:
+            continue
+        runtime = oversized_runtime_min(
+            raw.get("runtime"), raw.get("plex_duration"), raw.get("episode_runtime"))
+        resolution = oversized_resolution(
+            raw.get("resolution"), raw.get("width"), raw.get("height"), path)
+        expected = oversized_expected("tv", runtime, resolution)
+        if not is_oversized("tv", size, expected):
+            continue
+        flagged.append({
+            "bytes": size, "expected": expected, "runtime": runtime,
+            "resolution": resolution, "codec": raw.get("codec") or "",
+            "hdr": raw.get("hdr") or "", "path": path,
+            "episode": int(raw.get("episode") or 0),
+        })
+    if not flagged:
+        return None
+    size = sum(row["bytes"] for row in flagged)
+    expected = sum(row["expected"] for row in flagged)
+    saving = size - expected
+    if saving < OVERSIZED_TV_SEASON_MIN_SAVING:
+        return None
+    runtime = sum(row["runtime"] for row in flagged)
+    row = _oversized_row(
+        item, size, expected, runtime,
+        _dominant(item["resolution"] for item in flagged),
+        _dominant(item["codec"] for item in flagged),
+        _dominant(item["hdr"] for item in flagged if item["hdr"]),
+        episodes=len(flagged),
+    )
+    row["flagged_paths"] = [item["path"] for item in flagged]
+    row["partial_season"] = len(flagged) < len(seen)
+    return row
+
+
+def _oversized_season_fallback(item: Dict) -> Optional[Dict]:
+    """Season totals, used only until per-episode file metadata is cached."""
+    runtime = int(item.get("_fallback_runtime") or 0)
+    resolution = item.get("_fallback_resolution") or ""
+    expected = oversized_expected("tv", runtime, resolution)
+    size = int(item.get("bytes") or 0)
+    if expected <= 0 or size < OVERSIZED_RATIO * expected:
+        return None
+    saving = size - expected
+    if saving < OVERSIZED_TV_SEASON_MIN_SAVING:
+        return None
+    row = _oversized_row(item, size, expected, runtime, resolution, item.get("codec") or "", "")
+    row["fallback"] = True
+    return row
+
+
+def _dominant(values) -> str:
+    counts = {}
+    for value in values:
+        text = str(value or "").strip()
+        if not text:
+            continue
+        counts[text] = counts.get(text, 0) + 1
+    if not counts:
+        return ""
+    if len(counts) > 1:
+        return "Mixed"
+    return next(iter(counts))
+
+
+def _oversized_row(item, size, expected, runtime, resolution, codec, hdr, episodes=None) -> Dict:
+    saving = size - expected
+    row = {
+        "id": item["id"], "kind": item["kind"], "title": item["title"],
+        "subtitle": item.get("subtitle") or (str(item.get("year")) if item.get("year") else ""),
+        "year": item.get("year"), "bytes": size,
+        "quality": item.get("quality"), "never": item.get("never"),
+        "typical_bytes": expected, "ratio": round(size / float(expected), 2) if expected else 0,
+        "savings_bytes": saving, "resolution": resolution,
+        "bitrate_mbps": bitrate_mbps(size, runtime), "runtime_min": runtime,
+        "poster_key": item.get("poster_key"),
+        "links_src": item.get("links_src") or {},
+        "summary": _oversized_summary(item, saving),
+        "codec": codec or item.get("codec") or "",
+        "hdr": hdr or "",
+        "episodes": item.get("episodes") if episodes is None else episodes,
+        "last_watched_ts": item.get("last_watched_ts"),
+        "watchers": item.get("watchers") or [],
+        "history_pending": not (item.get("watchers") or []) and not item.get("never"),
+        "torrent": bool(item.get("torrent")),
+    }
+    return row
+
+
 def _oversized_summary(item: Dict, savings: int) -> str:
-    if item.get("never"):
-        watch = "Never watched"
-    else:
-        watch = "Watched once"
-    return "%s, about %s over a typical copy" % (watch, format_size(savings))
+    return "About %s over a typical copy" % format_size(savings)
 
 
 def build_summary(entries: Optional[List[Dict]] = None,

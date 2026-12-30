@@ -554,8 +554,8 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
                 (payloads or {}).get("_torrents"),
                 plex_items, plex_sections,
             )
-            payloads["sonarr_episodes.json"] = episode_cache
-            payloads["sonarr_files.json"] = _sonarr_files_from_cache(episode_cache)
+            payloads["sonarr_episodes.json"] = _attach_plex_file_meta(episode_cache, plex_items, cfg.library_path_map)
+            payloads["sonarr_files.json"] = _sonarr_files_from_cache(payloads["sonarr_episodes.json"])
             state["payloads"] = payloads
         elif page and payloads and payloads.get("get_history.json"):
             payloads = dict(payloads)
@@ -765,8 +765,8 @@ def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], L
         cfg, store, tautulli, movies, series, movies_media, shows_media,
         users, libraries, history_done, torrents, torrent_rows, plex_items,
         plex_sections)
-    payloads["sonarr_episodes.json"] = episode_cache
-    payloads["sonarr_files.json"] = _sonarr_files_from_cache(episode_cache)
+    payloads["sonarr_episodes.json"] = _attach_plex_file_meta(episode_cache, plex_items, cfg.library_path_map)
+    payloads["sonarr_files.json"] = _sonarr_files_from_cache(payloads["sonarr_episodes.json"])
     return payloads, movies, series
 
 
@@ -782,7 +782,7 @@ def _series_fingerprint(show: Dict) -> List:
     return [show.get("status"), seasons]
 
 
-def _summarise_episodes(episodes: List[Dict], fingerprint, now: int) -> Dict[str, Any]:
+def _summarise_episodes(episodes: List[Dict], fingerprint, now: int, series_runtime=0) -> Dict[str, Any]:
     seasons = {}
     for episode in episodes or []:
         number = int(episode.get("seasonNumber") or 0)
@@ -800,12 +800,32 @@ def _summarise_episodes(episodes: List[Dict], fingerprint, now: int) -> Dict[str
             slot["unaired"] += 1
             slot["more_due"] = True
     paths = []
+    file_meta = []
     for episode in episodes or []:
         info = episode.get("episodeFile") or {}
         path = match.norm_path(info.get("path") or "")
-        if path:
-            paths.append(path)
-    return {"fingerprint": fingerprint, "fetched_at": now, "seasons": seasons, "files": paths}
+        if not path:
+            continue
+        paths.append(path)
+        media = info.get("mediaInfo") or {}
+        quality = ((info.get("quality") or {}).get("quality")) or {}
+        hdr = media.get("videoDynamicRangeType") or media.get("videoDynamicRange") or ""
+        file_meta.append({
+            "path": path,
+            "bytes": int(info.get("size") or 0),
+            "season": int(episode.get("seasonNumber") or 0),
+            "episode": int(episode.get("episodeNumber") or 0),
+            "resolution": quality.get("resolution") or "",
+            "runtime": media.get("runTime") or "",
+            "episode_runtime": episode.get("runtime") or series_runtime or 0,
+            "codec": media.get("videoCodec") or "",
+            "hdr": hdr,
+            "quality": quality.get("name") or "",
+        })
+    return {
+        "fingerprint": fingerprint, "fetched_at": now, "seasons": seasons,
+        "files": paths, "file_meta": file_meta,
+    }
 
 
 def _refresh_episode_cache(sonarr: Sonarr, series: List[Dict], previous: Dict, full: bool) -> Dict:
@@ -826,14 +846,16 @@ def _refresh_episode_cache(sonarr: Sonarr, series: List[Dict], previous: Dict, f
         old = cache.get(sid) or {}
         stale = now - int(old.get("fetched_at") or 0) >= 86400
         if (old.get("fingerprint") == fingerprint and old.get("seasons") is not None
-                and old.get("files") is not None and not (full and stale)):
+                and old.get("files") is not None and old.get("file_meta") is not None
+                and not (full and stale)):
             continue
         try:
             episodes = sonarr.episodes(int(show["id"]), include_file=True)
         except ServiceError as exc:
             log.warning("Sonarr episodes for %s failed: %s", sid, exc)
             continue
-        cache[sid] = _summarise_episodes(episodes, fingerprint, now)
+        cache[sid] = _summarise_episodes(episodes, fingerprint, now, show.get("runtime") or 0)
+        _copy_plex_fields(old, cache[sid])
     for sid in list(cache):
         if sid not in keep:
             cache.pop(sid, None)
@@ -981,6 +1003,41 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
     payloads["category_events.json"] = _category_events(
         movies, series, payloads["plex_movies.json"], space_view, int(quota.get("junk_bytes") or 0))
     return payloads, movies, series
+
+
+def _copy_plex_fields(previous, current) -> None:
+    old = {match.norm_path(row.get("path") or ""): row for row in (previous or {}).get("file_meta") or []}
+    for row in (current or {}).get("file_meta") or []:
+        prior = old.get(match.norm_path(row.get("path") or "")) or {}
+        for key in ("plex_duration", "width", "height"):
+            if prior.get(key) and not row.get(key):
+                row[key] = prior.get(key)
+
+
+def _attach_plex_file_meta(cache, plex_items, mappings) -> Dict:
+    """Copy Plex duration and picture size onto cached episode files. No service calls."""
+    if not cache or not plex_items:
+        return cache
+    by_path = {}
+    for item in plex_items.values():
+        if item.get("metadata_type") not in (1, "1", 4, "4"):
+            continue
+        for path in item.get("files") or []:
+            rewritten = match.norm_path(match.rewrite_path(path, mappings))
+            if rewritten:
+                by_path[rewritten] = item
+    for item in cache.values():
+        for row in (item or {}).get("file_meta") or []:
+            plex = by_path.get(match.norm_path(row.get("path") or ""))
+            if not plex:
+                continue
+            if plex.get("duration"):
+                row["plex_duration"] = plex.get("duration")
+            if plex.get("width"):
+                row["width"] = plex.get("width")
+            if plex.get("height"):
+                row["height"] = plex.get("height")
+    return cache
 
 
 def _sonarr_files_from_cache(cache) -> List[Dict[str, Any]]:
@@ -2638,27 +2695,114 @@ def keeps_path(cfg: Config) -> str:
     return os.path.join(cfg.data_dir, "keeps.json")
 
 
-def load_keeps(cfg: Config) -> Optional[List[str]]:
+def _keeps_store(cfg: Config, store=None):
+    if store is not None:
+        return store
+    from .storage import Store
+    return Store(cfg.db_path)
+
+
+def _legacy_keep_rows(cfg: Config) -> List[Dict]:
     path = keeps_path(cfg)
     if not os.path.isfile(path):
-        return None
+        return []
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
+        return []
+    rows = []
+    if not isinstance(data, list):
+        return rows
+    for item in data:
+        if isinstance(item, dict) and item.get("id"):
+            rows.append({
+                "id": str(item["id"]),
+                "kept_at": item.get("kept_at"),
+                "kept_by": item.get("kept_by") or None,
+            })
+        elif item:
+            rows.append({"id": str(item), "kept_at": None, "kept_by": None})
+    return rows
+
+
+def load_keep_records(cfg: Config, store=None) -> List[Dict]:
+    """Kept items with kept_at and kept_by. Old id-only rows read back with both empty.
+
+    Reading does not write. The first keep or unkeep copies those rows into the table.
+    """
+    store = _keeps_store(cfg, store)
+    if store.setting("keeps_migrated"):
+        return store.keep_rows()
+    rows = store.keep_rows()
+    if rows:
+        return rows
+    return _legacy_keep_rows(cfg)
+
+
+def load_keeps(cfg: Config, store=None) -> Optional[List[str]]:
+    records = load_keep_records(cfg, store)
+    if not records and not os.path.isfile(keeps_path(cfg)) and not _keeps_store(cfg, store).setting("keeps_migrated"):
         return None
-    if isinstance(data, list):
-        return [str(item) for item in data]
-    return None
+    return [row["id"] for row in records]
 
 
-def save_keeps(cfg: Config, ids: List[str]) -> None:
+def _write_keeps_json(cfg: Config, rows: List[Dict]) -> None:
     os.makedirs(cfg.data_dir, exist_ok=True)
     path = keeps_path(cfg)
     tmp = path + ".tmp"
+    payload = [{
+        "id": row["id"],
+        "kept_at": row.get("kept_at"),
+        "kept_by": row.get("kept_by"),
+    } for row in sorted(rows, key=lambda row: row["id"])]
     with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(sorted(set(ids)), fh)
+        json.dump(payload, fh)
     os.replace(tmp, path)
+
+
+def save_keeps(cfg: Config, ids: List[str], store=None) -> None:
+    """Replace the keep list. Existing kept_at and kept_by stay on ids that remain."""
+    store = _keeps_store(cfg, store)
+    previous = {row["id"]: row for row in load_keep_records(cfg, store)}
+    rows = []
+    for item_id in sorted(set(ids)):
+        old = previous.get(item_id)
+        if old:
+            rows.append(old)
+        else:
+            rows.append({"id": item_id, "kept_at": int(time.time()), "kept_by": None})
+    store.replace_keeps(rows)
+    store.save_setting("keeps_migrated", True)
+    _write_keeps_json(cfg, rows)
+
+
+def _persist_keeps(cfg: Config, store, rows: List[Dict]) -> None:
+    store.replace_keeps(rows)
+    store.save_setting("keeps_migrated", True)
+    _write_keeps_json(cfg, rows)
+
+
+def set_keep(cfg: Config, item_id: str, kept: bool, kept_by: Optional[str] = None, store=None) -> List[str]:
+    store = _keeps_store(cfg, store)
+    records = {row["id"]: row for row in load_keep_records(cfg, store)}
+    if kept:
+        if item_id not in records:
+            name = (kept_by or "").strip() or None
+            records[item_id] = {"id": item_id, "kept_at": int(time.time()), "kept_by": name}
+    else:
+        records.pop(item_id, None)
+    rows = list(records.values())
+    _persist_keeps(cfg, store, rows)
+    return [row["id"] for row in rows]
+
+
+def unkeep_many(cfg: Config, ids: List[str], store=None) -> List[str]:
+    store = _keeps_store(cfg, store)
+    drop = set(ids)
+    rows = [row for row in load_keep_records(cfg, store) if row["id"] not in drop]
+    _persist_keeps(cfg, store, rows)
+    return [row["id"] for row in rows]
 
 
 def _season_overrides(cfg: Config) -> Dict[str, int]:

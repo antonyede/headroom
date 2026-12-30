@@ -36,7 +36,7 @@ class Radarr(ArrClient):
         return self.delete("/api/v3/moviefile/%d" % int(file_id))
 
     def queue(self) -> List[Dict]:
-        data = self.get("/api/v3/queue", {"pageSize": 50}) or {}
+        data = self.get("/api/v3/queue", {"pageSize": 200}) or {}
         if isinstance(data, dict):
             return list(data.get("records") or [])
         return list(data or [])
@@ -52,6 +52,9 @@ class Radarr(ArrClient):
 
     def lookup_tmdb(self, tmdb_id) -> Dict:
         return dict(self.get("/api/v3/movie/lookup/tmdb", {"tmdbId": int(tmdb_id)}) or {})
+
+    def downloaded_movies_scan(self) -> Any:
+        return self.post("/api/v3/command", {"name": "DownloadedMoviesScan"}, timeout=60)
 
     def manual_import(self, folder: str, movie_id: int) -> List[Dict]:
         return list(self.get("/api/v3/manualimport", {

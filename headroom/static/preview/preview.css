@@ -734,7 +734,21 @@ a[data-tip], button[data-tip], .shares { -webkit-user-select: none; user-select:
 
 /* ---------- oversized ---------- */
 
-.big-item .item-main { width: 100%; padding: var(--space-3) var(--space-4) var(--space-1); min-height: 0; }
+.big-item { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; }
+.big-item .swap-check { padding: 18px 0 0 12px; }
+.big-item .item-main { width: 100%; padding: var(--space-3) var(--space-4) var(--space-1) var(--space-2); min-height: 0; }
+.big-item .compare, .big-item .item-detail { grid-column: 1 / -1; }
+.look-item .btn-small { margin: 0 var(--space-4) var(--space-3); }
+.kept-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.kept-item .btn-small { margin: 0 var(--space-4) 0 0; }
+.kept-row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: center;
+  min-width: 0;
+}
+.kept-row .row-value { white-space: nowrap; }
 .big-item + .big-item::before { left: 68px; }
 .big-item .row-chevron { transition: transform var(--medium) var(--ease); }
 .big-item .item-main[aria-expanded="true"] .row-chevron { transform: rotate(90deg); }
@@ -1057,6 +1071,17 @@ button.dir:hover .dir-name { color: var(--accent); }
   .search-field, .sort-field, .search-field input, .sort-field select, .sort-btn { min-height: 44px; height: 44px; }
   .btn, .btn-small { min-height: 44px; }
   .look-item { grid-template-columns: minmax(0, 1fr) 44px; align-items: center; }
+  .kept-item { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .kept-item .btn-small { margin: 0 8px 0 0; }
+  .kept-row {
+    grid-template-columns: 44px 40px minmax(0, 1fr);
+    gap: 2px 8px;
+    align-items: center;
+  }
+  .kept-row .poster { width: 40px; height: 60px; }
+  .kept-row .row-text { min-width: 0; }
+  .kept-row .row-title { overflow-wrap: anywhere; }
+  .kept-row .row-value { grid-column: 3; justify-self: start; white-space: nowrap; }
   .look-item > .row { min-width: 0; }
   .partial-row, .look-row {
     display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 4px 8px;

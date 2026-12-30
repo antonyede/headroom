@@ -2262,7 +2262,7 @@
       body.textContent = "";
       meta = meta || {};
       var heading = $("[data-replace-heading]");
-      if (heading) heading.textContent = meta.title ? "Replace " + meta.title : "Replace with smaller";
+      if (heading) heading.textContent = meta.title ? "Swap " + meta.title : "Swap for a smaller version";
       if (meta.bytes) {
         body.appendChild(el("p", "card-sub", "Current: " + fmtSize(meta.bytes) + (meta.quality ? " · " + meta.quality : "")));
       }
@@ -2283,7 +2283,7 @@
       }
       var releases = data.releases || [];
       if (!releases.length) {
-        body.appendChild(el("p", "", "No smaller version found"));
+        body.appendChild(el("p", "", "No smaller release found"));
         body.appendChild(el("p", "card-sub", "The current file hasn’t changed."));
         var again = el("button", "btn", "Try again");
         again.type = "button";
@@ -2295,7 +2295,7 @@
         body.appendChild(done);
         return;
       }
-      body.appendChild(el("p", "card-sub", "The current file will be deleted once the new download starts. This title won’t be available in Plex until the new file has downloaded. This can’t be undone."));
+      body.appendChild(el("p", "card-sub", "The current file stays until the smaller version is imported. If the grab fails, nothing is removed."));
       var list = el("ul", "group replace-list");
       list.setAttribute("role", "radiogroup");
       releases.forEach(function (release, index) {
@@ -2305,7 +2305,7 @@
         button.setAttribute("role", "radio");
         button.setAttribute("aria-checked", index === 0 ? "true" : "false");
         button.appendChild(el("span", "row-title", (release.recommended ? "Recommended · " : "") + fmtSize(release.bytes)));
-        button.appendChild(el("span", "row-sub", [release.resolution, release.codec, "Saves " + fmtSize(release.saved_bytes)].filter(Boolean).join(" · ")));
+        button.appendChild(el("span", "row-sub", [fmtSize(meta.bytes) + " → " + fmtSize(release.bytes), release.quality, release.resolution, release.codec, "Saves " + fmtSize(release.saved_bytes)].filter(Boolean).join(" · ")));
         var details = el("details", "file-details");
         details.appendChild(el("summary", "", "Download details"));
         details.appendChild(el("p", "row-sub", [release.seeders + " seeders", release.indexer].filter(Boolean).join(" · ")));
@@ -2334,19 +2334,22 @@
       cancel.addEventListener("click", closeSheet);
       var confirmBtn = el("button", "btn btn-primary", "Swap");
       confirmBtn.type = "button";
-      confirmBtn.addEventListener("click", function () {
+        confirmBtn.addEventListener("click", function () {
         if (!chosen) return;
+        if (meta.swap && chosen.saved_bytes < 2 * GiB && !window.confirm("This swap saves less than 2 GB. Swap anyway?")) return;
         if (!canDelete()) {
           body.appendChild(el("p", "footnote", document.body.getAttribute("data-delete-tip") || "Deletion is off until an admin password is set."));
           return;
         }
         confirmBtn.disabled = true;
-        postJson(sheet.getAttribute("data-grab"), { id: data.id, guid: chosen.guid, indexer_id: chosen.indexer_id })
+        postJson(sheet.getAttribute("data-grab"), { id: data.id, guid: chosen.guid, indexer_id: chosen.indexer_id, episodes: chosen.episodes || null })
           .then(function (result) {
             body.textContent = "";
-            body.appendChild(el("p", "", result.message || "Downloading smaller version."));
+            body.appendChild(el("p", "", result.message || "Grabbed."));
             var mark = document.querySelector('[data-id="' + data.id + '"] [data-replace-pending]');
-            if (mark) { mark.hidden = false; mark.textContent = "Downloading smaller version"; }
+            if (mark) { mark.hidden = false; mark.textContent = result.state === "grabbed" ? "Grabbed" : "Downloading smaller version"; }
+            var resultLine = $("[data-swap-result]");
+            if (resultLine) resultLine.textContent = result.message || "Grabbed.";
           })
           .catch(function (err) {
             confirmBtn.disabled = false;
@@ -2364,7 +2367,7 @@
       body.textContent = "";
       body.appendChild(el("p", "card-sub", "Looking for smaller versions of " + (meta.title || "this title") + "…"));
       var url = sheet.getAttribute("data-search") + "?id=" + encodeURIComponent(meta.id) +
-        (meta.efficient ? "&efficient=1" : "");
+        (meta.efficient ? "&efficient=1" : "") + (meta.swap ? "&swap=1" : "");
       fetch(url, { credentials: "same-origin" }).then(function (resp) { return resp.json(); })
         .then(function (data) { paintReleases(data, meta); })
         .catch(function () {
@@ -2386,7 +2389,8 @@
         title: button.getAttribute("data-title") || "",
         bytes: +button.getAttribute("data-bytes") || 0,
         quality: button.getAttribute("data-quality") || "",
-        efficient: button.getAttribute("data-efficient") === "1"
+        efficient: button.getAttribute("data-efficient") === "1",
+        swap: button.getAttribute("data-swap-one") === "1"
       });
     });
 
@@ -2425,8 +2429,9 @@
         var list = $("[data-swap-list]");
         list.textContent = "";
         swapSheet.showModal();
+        var swapQuery = bulk.getAttribute("data-swap-oversized") === "1" ? "&swap=1" : "&efficient=1";
         Promise.all(picked.map(function (input) {
-          return fetch(sheet.getAttribute("data-search") + "?id=" + encodeURIComponent(input.value) + "&efficient=1", { credentials: "same-origin" })
+          return fetch(sheet.getAttribute("data-search") + "?id=" + encodeURIComponent(input.value) + swapQuery, { credentials: "same-origin" })
             .then(function (resp) { return resp.json(); })
             .then(function (data) {
               var best = (data.releases || [])[0] || null;
@@ -2452,14 +2457,18 @@
             }
             var name = el("span", "name", row.title);
             name.appendChild(el("span", "tag", row.release
-              ? fmtSize(row.bytes) + " → " + fmtSize(row.release.bytes) + " · " + (row.release.resolution || "") + " · " + (row.release.codec || "") + " · Saves " + fmtSize(row.release.saved_bytes)
-              : "No smaller version found — current file kept"));
+              ? fmtSize(row.bytes) + " → " + fmtSize(row.release.bytes) + " · " + (row.release.quality || row.release.resolution || "") + " · " + (row.release.codec || "") + " · Saves " + fmtSize(row.release.saved_bytes)
+              : "No smaller release found — current file kept"));
             li.appendChild(name);
             list.appendChild(li);
           });
-          var ready = rows.filter(function (row) { return row.release; }).length;
-          $("[data-swap-confirm]").textContent = "Swap " + plural(ready, "file");
-          $("[data-swap-confirm]").disabled = !ready;
+          var readyRows = rows.filter(function (row) { return row.release; });
+          var saving = readyRows.reduce(function (sum, row) { return sum + (row.release.saved_bytes || 0); }, 0);
+          var heading = $("[data-swap-heading]");
+          var label = "Swap " + readyRows.length + " item" + (readyRows.length === 1 ? "" : "s") + " · saves ~" + fmtSize(saving);
+          if (heading) heading.textContent = label;
+          $("[data-swap-confirm]").textContent = label;
+          $("[data-swap-confirm]").disabled = !readyRows.length;
         });
       });
       $("[data-swap-confirm]").addEventListener("click", function () {
@@ -2467,6 +2476,9 @@
           var box = document.querySelector('[data-swap-pick="' + row.id + '"]');
           return row.release && box && box.checked;
         });
+        var chosenSave = chosenRows.reduce(function (sum, row) { return sum + (row.release.saved_bytes || 0); }, 0);
+        if (bulk.getAttribute("data-swap-oversized") === "1" && chosenSave < 2 * GiB &&
+            !window.confirm("These swaps save less than 2 GB. Swap anyway?")) return;
         var confirmBtn = $("[data-swap-confirm]");
         confirmBtn.disabled = true;
         var started = 0, skipped = bulkPlan.length - chosenRows.length, failed = 0;
@@ -2474,17 +2486,18 @@
         chosenRows.forEach(function (row, index) {
           chain = chain.then(function () {
             $("[data-swap-progress]").textContent = "Replacing " + (index + 1) + " of " + chosenRows.length + "…";
-            return postJson(sheet.getAttribute("data-grab"), { id: row.id, guid: row.release.guid, indexer_id: row.release.indexer_id })
+            return postJson(sheet.getAttribute("data-grab"), { id: row.id, guid: row.release.guid, indexer_id: row.release.indexer_id, episodes: row.release.episodes || null })
               .then(function () { started++; })
               .catch(function () { failed++; });
           });
         });
         chain.then(function () {
           confirmBtn.disabled = false;
-          $("[data-swap-progress]").textContent = started + " replacements started. " +
-            (skipped ? skipped + " title" + (skipped === 1 ? "" : "s") + " skipped. " : "") +
-            (failed ? failed + " couldn’t be replaced." : "");
-          $("[data-swap-status]").textContent = $("[data-swap-progress]").textContent;
+          var summary = started + " grabbed. " +
+            (skipped ? skipped + " had no smaller release found. " : "") +
+            (failed ? failed + " failed. The current file was left in place." : "");
+          $("[data-swap-progress]").textContent = summary;
+          $("[data-swap-status]").textContent = summary;
         });
       });
     }
@@ -2496,7 +2509,21 @@
           var jobs = data.jobs || {};
           Object.keys(jobs).forEach(function (id) {
             var mark = document.querySelector('[data-id="' + id + '"] [data-replace-pending]');
-            if (mark && jobs[id].state !== "done") mark.hidden = false;
+            if (!mark) return;
+            var state = jobs[id].state;
+            if (state === "grabbed") {
+              mark.hidden = false;
+              mark.textContent = "Grabbed";
+            } else if (state === "failed") {
+              mark.hidden = false;
+              mark.textContent = jobs[id].message || "Failed";
+            } else if (state === "no_release") {
+              mark.hidden = false;
+              mark.textContent = "No smaller release found";
+            } else if (state !== "done") {
+              mark.hidden = false;
+              mark.textContent = "Downloading smaller version";
+            }
           });
         }).catch(function () {});
     }
@@ -2645,6 +2672,57 @@
     refresh();
   }
   if (page === "oversized") initOversized();
+  if (document.body.getAttribute("data-reclaim-sub") === "kept") initKept();
+
+  function initKept() {
+    var list = $("[data-kept-list]");
+    if (!list) return;
+    var dock = $("[data-kept-dock]");
+    function picked() { return $$("[data-kept-pick]:checked", list); }
+    function paint() {
+      var rows = picked();
+      if (dock) dock.hidden = !rows.length;
+      var count = $("[data-kept-count]");
+      if (count) count.textContent = rows.length + " selected";
+    }
+    $$("[data-kept-pick]", list).forEach(function (input) { input.addEventListener("change", paint); });
+    var all = $("[data-select-all-kept]");
+    if (all) all.addEventListener("change", function () {
+      $$("[data-kept-pick]", list).forEach(function (input) { input.checked = all.checked; });
+      paint();
+    });
+    var clear = $("[data-kept-clear]");
+    if (clear) clear.addEventListener("click", function () {
+      $$("[data-kept-pick]", list).forEach(function (input) { input.checked = false; });
+      if (all) all.checked = false;
+      paint();
+    });
+    function unkeep(ids) {
+      if (!ids.length) return;
+      postJson(list.getAttribute("data-unkeep-url"), { ids: ids }).then(function () {
+        ids.forEach(function (id) {
+          var row = list.querySelector('[data-id="' + id + '"]');
+          if (row) row.remove();
+        });
+        paint();
+        var status = $("[data-kept-status]");
+        if (status) status.textContent = ids.length === 1 ? "Unkept." : ids.length + " titles unkept.";
+        if (!list.querySelector("[data-id]")) location.reload();
+      }).catch(function (err) {
+        var status = $("[data-kept-status]");
+        if (status) status.textContent = err.message || "Couldn’t unkeep.";
+      });
+    }
+    list.addEventListener("click", function (ev) {
+      var button = ev.target.closest("[data-unkeep]");
+      if (!button) return;
+      unkeep([button.getAttribute("data-id")]);
+    });
+    var bulk = $("[data-kept-unkeep]");
+    if (bulk) bulk.addEventListener("click", function () {
+      unkeep(picked().map(function (input) { return input.value; }));
+    });
+  }
   if (page === "storage") {
     initFolders();
     initRescan();

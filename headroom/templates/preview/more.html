@@ -9,6 +9,13 @@
 <section class="card">
   <ul class="group">
     <li>
+      <a class="row" href="{{ url_for('preview.reclaim_kept') }}">
+        <span class="tile tile-plain">{{ icon('reclaim') }}</span>
+        <span class="row-text"><span class="row-title">Kept</span></span>
+        {{ icon('chevron', 'row-chevron') }}
+      </a>
+    </li>
+    <li>
       <a class="row" href="{{ url_for('preview.oversized') }}">
         <span class="tile tile-plain">{{ icon('oversized') }}</span>
         <span class="row-text"><span class="row-title">Oversized</span></span>

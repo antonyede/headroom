@@ -102,7 +102,7 @@ def json_copy(value):
 
 
 def _apply_keeps(entries):
-    stored = library.load_keeps(_cfg())
+    stored = library.load_keeps(_cfg(), _store())
     library.apply_keeps(entries, stored)
     if library.source_of(_cfg()) == "fixture":
         gone = removal.fixture_removed()
@@ -110,6 +110,26 @@ def _apply_keeps(entries):
         for entry in entries:
             if entry.get("seasons"):
                 entry["seasons"] = [s for s in entry["seasons"] if s["id"] not in gone]
+
+
+def _without_kept(oversized, entries):
+    kept = {entry["id"] for entry in entries if entry.get("kept")}
+    for entry in entries:
+        if entry.get("kept"):
+            for season in entry.get("seasons") or []:
+                kept.add(season.get("id"))
+    kept.update(library.load_keeps(_cfg(), _store()) or [])
+    out = []
+    for row in oversized:
+        item_id = str(row.get("id") or "")
+        if item_id in kept:
+            continue
+        if item_id.startswith("season-"):
+            parts = item_id.split("-")
+            if len(parts) == 3 and ("show-%s" % parts[1]) in kept:
+                continue
+        out.append(row)
+    return out
 
 
 def _align_disk_totals(data):
@@ -315,6 +335,10 @@ def _context(active):
     entries, oversized = model.decorate(
         data["entries"], data["oversized"], links, _poster_url)
     _apply_keeps(entries)
+    oversized = _without_kept(oversized, entries)
+    data["summary"] = dict(data.get("summary") or {})
+    data["summary"]["oversized_count"] = len(oversized)
+    data["summary"]["oversized_bytes"] = sum(int(row.get("savings_bytes") or 0) for row in oversized)
     quota = dict(data["quota_raw"])
     quota["level"] = _level(data["percent_raw"])
     cfg = _cfg()
@@ -681,13 +705,91 @@ def _history_entry(item_id):
     return entry, show
 
 
+@bp.route("/reclaim/kept")
+def reclaim_kept():
+    context = _context("reclaim")
+    context["reclaim_sub"] = "kept"
+    context["kept_items"] = _kept_items(context["entries"])
+    return render_template("preview/kept.html", **context)
+
+
+def _kept_items(entries):
+    records = {row["id"]: row for row in library.load_keep_records(_cfg(), _store())}
+    found = []
+    seen = set()
+
+    def add(item, kind):
+        item_id = item.get("id")
+        if not item_id or item_id in seen or item_id not in records:
+            return
+        record = records[item_id]
+        seen.add(item_id)
+        kept_at = record.get("kept_at")
+        found.append({
+            "id": item_id,
+            "kind": kind,
+            "title": item.get("title") or item_id,
+            "subtitle": item.get("subtitle") or "",
+            "bytes": int(item.get("bytes") or 0),
+            "poster_url": item.get("poster_url"),
+            "kept_at": kept_at,
+            "kept_when": "Kept earlier" if not kept_at else model.format_day(int(kept_at)),
+            "kept_by": record.get("kept_by") or "",
+        })
+
+    for entry in entries:
+        if entry.get("kind") == "movie":
+            add(entry, "movie")
+        elif entry.get("kind") == "show":
+            add(entry, "show")
+            for season in entry.get("seasons") or []:
+                season_row = dict(season)
+                season_row["title"] = entry.get("title")
+                season_row["subtitle"] = season.get("label") or season.get("subtitle") or ""
+                season_row["poster_url"] = entry.get("poster_url")
+                add(season_row, "season")
+    for item_id, record in records.items():
+        if item_id in seen:
+            continue
+        kept_at = record.get("kept_at")
+        found.append({
+            "id": item_id,
+            "kind": "season" if item_id.startswith("season-") else ("show" if item_id.startswith("show-") else "movie"),
+            "title": item_id,
+            "subtitle": "",
+            "bytes": 0,
+            "poster_url": None,
+            "kept_at": kept_at,
+            "kept_when": "Kept earlier" if not kept_at else model.format_day(int(kept_at)),
+            "kept_by": record.get("kept_by") or "",
+        })
+    found.sort(key=lambda row: (-(row.get("kept_at") or 0), row.get("title") or ""))
+    return found
+
+
+@bp.route("/api/unkeep", methods=["POST"])
+def api_unkeep():
+    if not _check_csrf():
+        return jsonify({"error": "missing CSRF token"}), 400
+    body = request.get_json(silent=True) or {}
+    ids = body.get("ids") or []
+    if body.get("id"):
+        ids = list(ids) + [body.get("id")]
+    ids = [str(item) for item in ids if item]
+    if not ids:
+        return jsonify({"error": "id is required"}), 400
+    kept = library.unkeep_many(_cfg(), ids, _store())
+    return jsonify({"ok": True, "kept": kept})
+
+
 @bp.route("/api/replace/search")
 def api_replace_search():
     _prepare()
     item_id = str(request.args.get("id") or "")
     efficient = request.args.get("efficient") == "1"
+    swap = request.args.get("swap") == "1"
     try:
-        return jsonify(replace.search(_cfg(), item_id, efficient=efficient))
+        return jsonify(replace.search(_cfg(), item_id, efficient=efficient, swap=swap))
     except replace.ReplaceError as exc:
         return jsonify({"error": str(exc)}), exc.status
 
@@ -700,9 +802,11 @@ def api_replace_grab():
     _prepare()
     body = request.get_json(silent=True) or {}
     try:
+        episodes = body.get("episodes") if isinstance(body.get("episodes"), list) else None
         return jsonify(replace.grab(
             _cfg(), _store(), str(body.get("id") or ""),
-            str(body.get("guid") or ""), int(body.get("indexer_id") or 0)))
+            str(body.get("guid") or ""), int(body.get("indexer_id") or 0),
+            episodes=episodes))
     except replace.ReplaceError as exc:
         return jsonify({"error": str(exc)}), exc.status
     except (TypeError, ValueError):
@@ -836,13 +940,9 @@ def api_keep():
     _prepare()
     entries = model.library_entries()
     _apply_keeps(entries)
-    kept = [entry["id"] for entry in entries if entry.get("kept")]
-    if body.get("kept"):
-        if item_id not in kept:
-            kept.append(item_id)
-    else:
-        kept = [item for item in kept if item != item_id]
-    library.save_keeps(_cfg(), kept)
+    auth = request.authorization
+    username = auth.username if auth is not None and auth.username else None
+    kept = library.set_keep(_cfg(), item_id, bool(body.get("kept")), username, _store())
     return jsonify({"ok": True, "kept": kept})
 
 
