@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import hmac
 import secrets
 
@@ -15,6 +16,7 @@ from ..servarr import ServiceError
 from . import model
 
 bp = Blueprint("preview", __name__)
+log = logging.getLogger("headroom.preview")
 
 STATES = ("ready", "loading", "empty", "error")
 PAGES = {
@@ -1048,8 +1050,10 @@ def api_remove_plan():
         # plan() rebuilds the library; kept flags from the file must already be saved.
         planned = removal.plan(_cfg(), selection, _store())
     except removal.RemovalError as exc:
+        log.warning("Removal plan rejected (%d): %s", exc.status, exc)
         return jsonify({"error": str(exc)}), exc.status
     except library.LibraryError as exc:
+        log.warning("Removal plan failed (502): %s", exc)
         return jsonify({"error": str(exc)}), 502
     return jsonify(planned)
 

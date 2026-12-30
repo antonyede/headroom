@@ -23,7 +23,10 @@ from .radarr import Radarr
 from .servarr import ServiceError
 from . import snapshots
 from .snapshots import movie_bytes as radarr_bytes, split_other, tv_bytes as sonarr_bytes
-from .sonarr import Sonarr
+from . import __version__
+from .sonarr import Sonarr, attach_episode_files
+
+EPISODE_CACHE_VERSION = 2
 from .tautulli import Tautulli, _history_key
 
 log = logging.getLogger("headroom.library")
@@ -194,6 +197,9 @@ def _view_ready(view: Optional[Dict[str, Any]]) -> bool:
 
 
 def _view_fresh(view: Optional[Dict[str, Any]]) -> bool:
+    saved_app = (view or {}).get("app_version")
+    if saved_app and saved_app != __version__:
+        return False
     return (_view_ready(view) and (view or {}).get("watch_version") == model.WATCH_VERSION
             and not view_looks_like_fixture(view))
 
@@ -823,6 +829,7 @@ def _summarise_episodes(episodes: List[Dict], fingerprint, now: int, series_runt
             "quality": quality.get("name") or "",
         })
     return {
+        "version": EPISODE_CACHE_VERSION,
         "fingerprint": fingerprint, "fetched_at": now, "seasons": seasons,
         "files": paths, "file_meta": file_meta,
     }
@@ -845,12 +852,14 @@ def _refresh_episode_cache(sonarr: Sonarr, series: List[Dict], previous: Dict, f
         fingerprint = _series_fingerprint(show)
         old = cache.get(sid) or {}
         stale = now - int(old.get("fetched_at") or 0) >= 86400
-        if (old.get("fingerprint") == fingerprint and old.get("seasons") is not None
+        if (old.get("version") == EPISODE_CACHE_VERSION
+                and old.get("fingerprint") == fingerprint and old.get("seasons") is not None
                 and old.get("files") is not None and old.get("file_meta") is not None
                 and not (full and stale)):
             continue
         try:
             episodes = sonarr.episodes(int(show["id"]), include_file=True)
+            episodes = attach_episode_files(sonarr, int(show["id"]), episodes)
         except ServiceError as exc:
             log.warning("Sonarr episodes for %s failed: %s", sid, exc)
             continue

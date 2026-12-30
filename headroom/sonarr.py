@@ -1,4 +1,4 @@
-"""Sonarr v4 client. Sonarr v4 still serves the v3 API under /api/v3."""
+"""Sonarr v3/v4 client. Both serve the API under /api/v3."""
 
 from __future__ import annotations
 
@@ -44,7 +44,10 @@ class Sonarr(ArrClient):
         query = {"seriesId": int(series_id)}
         if include_file:
             query["includeEpisodeFile"] = "true"
-        return list(self.get("/api/v3/episode", query) or [])
+        rows = list(self.get("/api/v3/episode", query) or [])
+        if include_file:
+            return attach_episode_files(self, series_id, rows)
+        return rows
 
     def queue(self) -> List[Dict]:
         data = self.get("/api/v3/queue", {"pageSize": 200}) or {}
@@ -92,3 +95,30 @@ class Sonarr(ArrClient):
             "files": files,
             "importMode": "move",
         }, timeout=60)
+
+
+def attach_episode_files(sonarr: Any, series_id: int, episodes: List[Dict]) -> List[Dict]:
+    """Attach episodeFile dicts on Sonarr v3 where includeEpisodeFile is ignored."""
+    needs_join = any(
+        int(ep.get("episodeFileId") or 0) > 0 and not ep.get("episodeFile")
+        for ep in episodes or []
+    )
+    if not needs_join or not hasattr(sonarr, "episode_files"):
+        return list(episodes or [])
+    files = sonarr.episode_files(int(series_id)) or []
+    by_id = {
+        int(row["id"]): row
+        for row in files
+        if isinstance(row, dict) and row.get("id") is not None
+    }
+    if not by_id:
+        return list(episodes or [])
+    out = []
+    for ep in episodes or []:
+        if not ep.get("episodeFile"):
+            fid = int(ep.get("episodeFileId") or 0)
+            if fid and fid in by_id:
+                ep = dict(ep)
+                ep["episodeFile"] = by_id[fid]
+        out.append(ep)
+    return out

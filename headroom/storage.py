@@ -684,10 +684,13 @@ class Store:
         return {row[0]: json.loads(row[1]) for row in rows}
 
     def add_fix_log(self, row: Dict) -> None:
+        entry = dict(row or {})
+        ts = int(entry.get("ts") or 0) or int(time.time())
+        entry["ts"] = ts
         with self._lock, self._connect() as db:
             db.execute(
                 "INSERT INTO library_fix_log (ts, json) VALUES (?, ?)",
-                (int(row.get("ts") or 0), json.dumps(row)),
+                (ts, json.dumps(entry)),
             )
 
     def fix_log(self, limit: int = 40) -> List[Dict]:

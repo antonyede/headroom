@@ -43,6 +43,45 @@ def _join(base: str, path: str) -> str:
     return base.rstrip("/") + "/" + path.lstrip("/")
 
 
+def _http_error_detail(exc: urllib.error.HTTPError, secrets: tuple = ()) -> str:
+    try:
+        raw = exc.read()
+    except Exception:
+        return ""
+    if not raw:
+        return ""
+    text = raw.decode("utf-8", "replace").strip()
+    if not text:
+        return ""
+    detail = ""
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict):
+        for key in ("message", "error", "description", "title"):
+            val = parsed.get(key)
+            if isinstance(val, str) and val.strip():
+                detail = val.strip()
+                break
+    elif isinstance(parsed, list):
+        parts = []
+        for item in parsed:
+            if isinstance(item, dict):
+                msg = item.get("errorMessage") or item.get("message") or ""
+                if isinstance(msg, str) and msg.strip():
+                    parts.append(msg.strip())
+            elif isinstance(item, str) and item.strip():
+                parts.append(item.strip())
+        detail = "; ".join(parts[:3])
+    elif not text.lstrip().startswith("<"):
+        detail = text.splitlines()[0].strip()
+    detail = scrub(detail, secrets)
+    if len(detail) > 200:
+        detail = detail[:197].rstrip() + "..."
+    return detail
+
+
 def request_json(service: str, url: str, *, method: str = "GET",
                  headers: Optional[Dict[str, str]] = None,
                  body: Any = None, timeout: float = 30,
@@ -60,7 +99,9 @@ def request_json(service: str, url: str, *, method: str = "GET",
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()
     except urllib.error.HTTPError as exc:
-        raise ServiceError(service, "%s returned HTTP %d" % (service, exc.code), status=exc.code) from None
+        detail = _http_error_detail(exc, secrets)
+        msg = "%s returned HTTP %d: %s" % (service, exc.code, detail) if detail else "%s returned HTTP %d" % (service, exc.code)
+        raise ServiceError(service, msg, status=exc.code) from None
     except urllib.error.URLError as exc:
         reason = getattr(exc, "reason", exc)
         raise ServiceError(
@@ -89,7 +130,9 @@ def request_bytes(service: str, url: str, *, headers: Optional[Dict[str, str]] =
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read(), resp.headers.get("Content-Type") or "application/octet-stream"
     except urllib.error.HTTPError as exc:
-        raise ServiceError(service, "%s returned HTTP %d" % (service, exc.code), status=exc.code) from None
+        detail = _http_error_detail(exc, secrets)
+        msg = "%s returned HTTP %d: %s" % (service, exc.code, detail) if detail else "%s returned HTTP %d" % (service, exc.code)
+        raise ServiceError(service, msg, status=exc.code) from None
     except (urllib.error.URLError, OSError) as exc:
         reason = getattr(exc, "reason", exc)
         raise ServiceError(

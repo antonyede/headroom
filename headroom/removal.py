@@ -6,8 +6,11 @@ without changing anything. Execute repeats that plan against the services.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
+
+log = logging.getLogger("headroom.removal")
 from typing import Any, Dict, List, Optional
 
 import os
@@ -28,8 +31,11 @@ class RemovalError(RuntimeError):
 
 def _entries() -> Dict[str, Dict]:
     rows = {entry["id"]: entry for entry in model.library_entries()}
-    look = model.build_look(list(rows.values()))
-    for item in ((look.get("duplicates") or {}).get("items") or []):
+    saved_look = (model.page_data().get("look") or {})
+    built_look = model.build_look(list(rows.values()))
+    dup_items = list(((saved_look.get("duplicates") or {}).get("items") or []))
+    dup_items.extend(((built_look.get("duplicates") or {}).get("items") or []))
+    for item in dup_items:
         ident = str(item.get("id") or "")
         if not ident or ident in rows:
             continue
