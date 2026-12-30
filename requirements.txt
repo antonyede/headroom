@@ -1,3 +1,4 @@
 Flask>=2.2,<4
 waitress>=2.1,<4
 pywebpush>=2.0,<3
+webauthn==3.1.0

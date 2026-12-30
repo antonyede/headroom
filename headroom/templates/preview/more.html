@@ -42,5 +42,10 @@
   {{ refresh_control(sync) }}
   <p class="phone-more-label">Appearance</p>
   {{ theme_choices() }}
+  {% if auth_enabled %}
+  <button type="button" class="nav-control more-sign-out" data-sign-out data-logout-url="{{ url_for('api_auth_logout') }}">
+    {{ icon('logout') }}<span>Sign out</span>
+  </button>
+  {% endif %}
 </section>
 {% endblock %}

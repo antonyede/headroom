@@ -159,6 +159,28 @@ CREATE TABLE IF NOT EXISTS library_daily (
     downloads INTEGER NOT NULL DEFAULT 0,
     junk   INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS passkeys (
+    id            TEXT PRIMARY KEY,
+    credential_id BLOB NOT NULL UNIQUE,
+    public_key    BLOB NOT NULL,
+    sign_count    INTEGER NOT NULL DEFAULT 0,
+    transports    TEXT NOT NULL DEFAULT '[]',
+    name          TEXT NOT NULL,
+    created_at    INTEGER NOT NULL,
+    last_used_at  INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS devices (
+    id           TEXT PRIMARY KEY,
+    token_hash   TEXT NOT NULL UNIQUE,
+    name         TEXT NOT NULL,
+    user_agent   TEXT NOT NULL DEFAULT '',
+    ip           TEXT NOT NULL DEFAULT '',
+    created_at   INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS devices_token_hash ON devices(token_hash);
 """
 
 # Before 1.1 only the top level was stored, in dir_sizes. Drop it and the old
@@ -938,6 +960,209 @@ class Store:
                 return None
             db.execute("DELETE FROM push_subscriptions WHERE id = ?", (int(sub_id),))
             return row[0]
+
+
+
+    # ---- Passkeys (WebAuthn credentials) ----
+
+    def add_passkey(
+        self,
+        credential_id: bytes,
+        public_key: bytes,
+        sign_count: int = 0,
+        transports: Optional[List[str]] = None,
+        name: str = "Passkey",
+        now: Optional[int] = None,
+    ) -> Dict:
+        import secrets as _secrets
+        pk_id = _secrets.token_hex(8)
+        ts = int(time.time()) if now is None else int(now)
+        clean_name = (name or "Passkey").strip()[:60] or "Passkey"
+        clean_transports = [str(t) for t in (transports or []) if t]
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT INTO passkeys "
+                "(id, credential_id, public_key, sign_count, transports, name, created_at, last_used_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+                (pk_id, sqlite3.Binary(bytes(credential_id)), sqlite3.Binary(bytes(public_key)),
+                 int(sign_count), json.dumps(clean_transports), clean_name, ts),
+            )
+        return {
+            "id": pk_id,
+            "credential_id": bytes(credential_id),
+            "public_key": bytes(public_key),
+            "sign_count": int(sign_count),
+            "transports": clean_transports,
+            "name": clean_name,
+            "created_at": ts,
+            "last_used_at": None,
+        }
+
+    def list_passkeys(self) -> List[Dict]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT id, credential_id, public_key, sign_count, transports, name, created_at, last_used_at "
+                "FROM passkeys ORDER BY created_at DESC, id DESC"
+            ).fetchall()
+        return [_passkey_row(r) for r in rows]
+
+    def passkey_count(self) -> int:
+        with self._connect() as db:
+            row = db.execute("SELECT COUNT(*) FROM passkeys").fetchone()
+        return int(row[0]) if row else 0
+
+    def get_passkey(self, passkey_id: str) -> Optional[Dict]:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT id, credential_id, public_key, sign_count, transports, name, created_at, last_used_at "
+                "FROM passkeys WHERE id = ?",
+                (str(passkey_id),),
+            ).fetchone()
+        return _passkey_row(row) if row else None
+
+    def get_passkey_by_credential_id(self, credential_id: bytes) -> Optional[Dict]:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT id, credential_id, public_key, sign_count, transports, name, created_at, last_used_at "
+                "FROM passkeys WHERE credential_id = ?",
+                (sqlite3.Binary(bytes(credential_id)),),
+            ).fetchone()
+        return _passkey_row(row) if row else None
+
+    def update_passkey_usage(self, credential_id: bytes, sign_count: int, now: Optional[int] = None) -> None:
+        ts = int(time.time()) if now is None else int(now)
+        with self._lock, self._connect() as db:
+            db.execute(
+                "UPDATE passkeys SET sign_count = ?, last_used_at = ? WHERE credential_id = ?",
+                (int(sign_count), ts, sqlite3.Binary(bytes(credential_id))),
+            )
+
+    def rename_passkey(self, passkey_id: str, name: str) -> bool:
+        clean_name = (name or "").strip()[:60]
+        if not clean_name:
+            return False
+        with self._lock, self._connect() as db:
+            cur = db.execute(
+                "UPDATE passkeys SET name = ? WHERE id = ?",
+                (clean_name, str(passkey_id)),
+            )
+            return cur.rowcount > 0
+
+    def delete_passkey(self, passkey_id: str) -> bool:
+        with self._lock, self._connect() as db:
+            cur = db.execute("DELETE FROM passkeys WHERE id = ?", (str(passkey_id),))
+            return cur.rowcount > 0
+
+    # ---- Signed-in devices (persistent session tokens) ----
+
+    def create_device(
+        self,
+        token_hash: str,
+        name: str,
+        user_agent: str = "",
+        ip: str = "",
+        now: Optional[int] = None,
+    ) -> Dict:
+        import secrets as _secrets
+        dev_id = _secrets.token_hex(8)
+        ts = int(time.time()) if now is None else int(now)
+        clean_name = (name or "Browser").strip()[:60] or "Browser"
+        ua = (user_agent or "")[:300]
+        clean_ip = (ip or "")[:64]
+        with self._lock, self._connect() as db:
+            db.execute(
+                "INSERT INTO devices (id, token_hash, name, user_agent, ip, created_at, last_seen_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (dev_id, token_hash, clean_name, ua, clean_ip, ts, ts),
+            )
+        return {
+            "id": dev_id,
+            "token_hash": token_hash,
+            "name": clean_name,
+            "user_agent": ua,
+            "ip": clean_ip,
+            "created_at": ts,
+            "last_seen_at": ts,
+        }
+
+    def get_device_by_token_hash(self, token_hash: str) -> Optional[Dict]:
+        if not token_hash:
+            return None
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT id, token_hash, name, user_agent, ip, created_at, last_seen_at "
+                "FROM devices WHERE token_hash = ?",
+                (token_hash,),
+            ).fetchone()
+        return _device_row(row) if row else None
+
+    def touch_device(self, device_id: str, ip: str = "", now: Optional[int] = None) -> None:
+        ts = int(time.time()) if now is None else int(now)
+        clean_ip = (ip or "")[:64]
+        with self._lock, self._connect() as db:
+            if clean_ip:
+                db.execute(
+                    "UPDATE devices SET last_seen_at = ?, ip = ? WHERE id = ?",
+                    (ts, clean_ip, str(device_id)),
+                )
+            else:
+                db.execute(
+                    "UPDATE devices SET last_seen_at = ? WHERE id = ?",
+                    (ts, str(device_id)),
+                )
+
+    def list_devices(self) -> List[Dict]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT id, token_hash, name, user_agent, ip, created_at, last_seen_at "
+                "FROM devices ORDER BY last_seen_at DESC, created_at DESC"
+            ).fetchall()
+        return [_device_row(r) for r in rows]
+
+    def delete_device(self, device_id: str) -> bool:
+        with self._lock, self._connect() as db:
+            cur = db.execute("DELETE FROM devices WHERE id = ?", (str(device_id),))
+            return cur.rowcount > 0
+
+    def delete_other_devices(self, keep_device_id: str) -> int:
+        with self._lock, self._connect() as db:
+            cur = db.execute("DELETE FROM devices WHERE id != ?", (str(keep_device_id),))
+            return cur.rowcount
+
+    def delete_all_devices(self) -> int:
+        with self._lock, self._connect() as db:
+            cur = db.execute("DELETE FROM devices")
+            return cur.rowcount
+
+
+
+def _passkey_row(row) -> Dict:
+    try:
+        transports = json.loads(row[4]) if row[4] else []
+    except (TypeError, ValueError):
+        transports = []
+    return {
+        "id": str(row[0]),
+        "credential_id": bytes(row[1]),
+        "public_key": bytes(row[2]),
+        "sign_count": int(row[3]),
+        "transports": transports,
+        "name": row[5] or "Passkey",
+        "created_at": int(row[6]),
+        "last_used_at": int(row[7]) if row[7] is not None else None,
+    }
+
+
+def _device_row(row) -> Dict:
+    return {
+        "id": str(row[0]),
+        "token_hash": str(row[1]),
+        "name": row[2] or "Browser",
+        "user_agent": row[3] or "",
+        "ip": row[4] or "",
+        "created_at": int(row[5]),
+        "last_seen_at": int(row[6]),
+    }
 
 
 def _history_id(row: Dict) -> str:

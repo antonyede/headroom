@@ -69,4 +69,69 @@
     <p class="notify-preview-body">120 GB free (94% used)</p>
   </div>
 </section>
+
+<section class="card" data-auth-settings
+         data-register-options="{{ url_for('api_auth_passkey_register_options') }}"
+         data-register-verify="{{ url_for('api_auth_passkey_register_verify') }}"
+         data-passkeys-base="{{ url_for('api_auth_passkey_item', passkey_id='__ID__') }}"
+         data-devices-base="{{ url_for('api_auth_device_item', device_id='__ID__') }}"
+         data-revoke-others="{{ url_for('api_auth_devices_revoke_others') }}"
+         data-logout="{{ url_for('api_auth_logout') }}"
+         data-default-passkey-name="{{ default_passkey_name }}">
+  <div class="card-head">
+    <h2 class="card-title">Sign-in</h2>
+    {% if auth_enabled %}
+    <button type="button" class="btn btn-quiet btn-small" data-sign-out data-logout-url="{{ url_for('api_auth_logout') }}">Sign out</button>
+    {% endif %}
+  </div>
+  {% if auth_enabled %}
+  <p class="card-sub">Passkeys sign you in with Face ID, Touch ID, or your device passcode. Your password remains as a fallback.</p>
+  <p class="auth-status" data-auth-status role="status" hidden></p>
+
+  <div class="auth-block">
+    <div class="auth-subhead">
+      <h3>Passkeys</h3>
+      <button type="button" class="btn btn-primary btn-small" data-passkey-add>Add passkey</button>
+    </div>
+    <ul class="group auth-list" data-passkey-list{% if not auth_passkeys %} hidden{% endif %}>
+      {% for pk in auth_passkeys %}
+      <li class="row auth-row" data-passkey-row="{{ pk.id }}">
+        <span class="row-text">
+          <span class="row-title" data-passkey-name>{{ pk.name }}</span>
+          <span class="row-sub">Added {{ pk.created_label }} · {{ pk.last_used_label }}</span>
+        </span>
+        <span class="auth-actions">
+          <button type="button" class="btn btn-quiet btn-small" data-passkey-rename="{{ pk.id }}">Rename</button>
+          <button type="button" class="btn btn-quiet btn-small auth-remove" data-passkey-delete="{{ pk.id }}">Remove</button>
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+    <p class="card-sub auth-empty" data-passkey-empty{% if auth_passkeys %} hidden{% endif %}>No passkeys yet. Add one on this device to sign in without typing your password.</p>
+  </div>
+
+  <div class="auth-block">
+    <div class="auth-subhead">
+      <h3>Signed-in devices</h3>
+      <button type="button" class="btn btn-quiet btn-small" data-devices-revoke-others{% if (auth_devices|length) <= (1 if current_device_id else 0) %} hidden{% endif %}>Sign out everywhere else</button>
+    </div>
+    <ul class="group auth-list" data-device-list{% if not auth_devices %} hidden{% endif %}>
+      {% for dev in auth_devices %}
+      <li class="row auth-row" data-device-row="{{ dev.id }}">
+        <span class="row-text">
+          <span class="row-title">{{ dev.name }}{% if dev.current %} <span class="auth-badge">This device</span>{% endif %}</span>
+          <span class="row-sub">Last seen {{ dev.last_seen_label }}{% if dev.ip %} · {{ dev.ip }}{% endif %}</span>
+        </span>
+        <span class="auth-actions">
+          <button type="button" class="btn btn-quiet btn-small auth-remove" data-device-revoke="{{ dev.id }}">Sign out</button>
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+    <p class="card-sub auth-empty" data-device-empty{% if auth_devices %} hidden{% endif %}>No browser devices signed in yet.</p>
+  </div>
+  {% else %}
+  <p class="card-sub">Sign-in is off. Set <code>username</code> and <code>password_hash</code> under <code>[auth]</code> in <code>config.ini</code> to turn on passkeys and device sign-in.</p>
+  {% endif %}
+</section>
 {% endblock %}

@@ -2865,4 +2865,284 @@
     });
     refresh();
   }
+
+  /* ---- Sign-in settings & Sign out ---- */
+  function _b64uToBytes(str) {
+    var pad = "=".repeat((4 - (str.length % 4)) % 4);
+    var b64 = (str + pad).replace(/-/g, "+").replace(/_/g, "/");
+    var raw = atob(b64);
+    var out = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+
+  function _bytesToB64u(buf) {
+    var bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    var bin = "";
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function _csrfHeader() {
+    var csrf = document.body.getAttribute("data-csrf") || "";
+    return { "Content-Type": "application/json", "X-CSRF-Token": csrf };
+  }
+
+  document.addEventListener("click", function (event) {
+    var btn = event.target.closest("[data-sign-out]");
+    if (!btn) return;
+    var url = btn.getAttribute("data-logout-url");
+    if (!url) return;
+    btn.disabled = true;
+    fetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: _csrfHeader(),
+      body: "{}"
+    }).then(function (r) { return r.json(); }).then(function (data) {
+      window.location.replace((data && data.redirect) || (document.body.getAttribute("data-sw-scope") || "/") + "login");
+    }).catch(function () {
+      btn.disabled = false;
+    });
+  });
+
+  function initAuthSettings() {
+    var root = document.querySelector("[data-auth-settings]");
+    if (!root) return;
+    var status = root.querySelector("[data-auth-status]");
+    var addBtn = root.querySelector("[data-passkey-add]");
+    var pkList = root.querySelector("[data-passkey-list]");
+    var pkEmpty = root.querySelector("[data-passkey-empty]");
+    var devList = root.querySelector("[data-device-list]");
+    var devEmpty = root.querySelector("[data-device-empty]");
+    var revokeOthersBtn = root.querySelector("[data-devices-revoke-others]");
+    var pkBase = root.getAttribute("data-passkeys-base") || "";
+    var devBase = root.getAttribute("data-devices-base") || "";
+    var defaultName = root.getAttribute("data-default-passkey-name") || "Passkey";
+
+    function showStatus(msg) {
+      if (!status) return;
+      if (!msg) { status.hidden = true; status.textContent = ""; return; }
+      status.textContent = msg;
+      status.hidden = false;
+    }
+
+    function esc(text) {
+      var div = document.createElement("div");
+      div.textContent = String(text || "");
+      return div.innerHTML;
+    }
+
+    function renderPasskeys(rows) {
+      if (!pkList) return;
+      if (!rows || !rows.length) {
+        pkList.innerHTML = "";
+        pkList.hidden = true;
+        if (pkEmpty) pkEmpty.hidden = false;
+        return;
+      }
+      if (pkEmpty) pkEmpty.hidden = true;
+      pkList.hidden = false;
+      pkList.innerHTML = rows.map(function (pk) {
+        return '<li class="row auth-row" data-passkey-row="' + esc(pk.id) + '">' +
+          '<span class="row-text">' +
+            '<span class="row-title" data-passkey-name>' + esc(pk.name) + '</span>' +
+            '<span class="row-sub">Added ' + esc(pk.created_label) + ' · ' + esc(pk.last_used_label) + '</span>' +
+          '</span>' +
+          '<span class="auth-actions">' +
+            '<button type="button" class="btn btn-quiet btn-small" data-passkey-rename="' + esc(pk.id) + '">Rename</button>' +
+            '<button type="button" class="btn btn-quiet btn-small auth-remove" data-passkey-delete="' + esc(pk.id) + '">Remove</button>' +
+          '</span>' +
+        '</li>';
+      }).join("");
+    }
+
+    function renderDevices(rows) {
+      if (!devList) return;
+      var others = 0;
+      (rows || []).forEach(function (d) { if (!d.current) others += 1; });
+      if (revokeOthersBtn) revokeOthersBtn.hidden = others === 0;
+      if (!rows || !rows.length) {
+        devList.innerHTML = "";
+        devList.hidden = true;
+        if (devEmpty) devEmpty.hidden = false;
+        return;
+      }
+      if (devEmpty) devEmpty.hidden = true;
+      devList.hidden = false;
+      devList.innerHTML = rows.map(function (dev) {
+        var badge = dev.current ? ' <span class="auth-badge">This device</span>' : '';
+        var ip = dev.ip ? ' · ' + esc(dev.ip) : '';
+        return '<li class="row auth-row" data-device-row="' + esc(dev.id) + '">' +
+          '<span class="row-text">' +
+            '<span class="row-title">' + esc(dev.name) + badge + '</span>' +
+            '<span class="row-sub">Last seen ' + esc(dev.last_seen_label) + ip + '</span>' +
+          '</span>' +
+          '<span class="auth-actions">' +
+            '<button type="button" class="btn btn-quiet btn-small auth-remove" data-device-revoke="' + esc(dev.id) + '">Sign out</button>' +
+          '</span>' +
+        '</li>';
+      }).join("");
+    }
+
+    if (addBtn) {
+      if (typeof window.PublicKeyCredential === "undefined" || !navigator.credentials || !window.isSecureContext) {
+        addBtn.disabled = true;
+        addBtn.title = "Passkeys require HTTPS on a supported browser.";
+      }
+      addBtn.addEventListener("click", function () {
+        showStatus("");
+        addBtn.disabled = true;
+        fetch(root.getAttribute("data-register-options"), {
+          method: "POST",
+          credentials: "same-origin",
+          headers: _csrfHeader(),
+          body: "{}"
+        }).then(function (r) {
+          if (!r.ok) throw new Error("Could not start passkey registration.");
+          return r.json();
+        }).then(function (opts) {
+          var pub = Object.assign({}, opts);
+          pub.challenge = _b64uToBytes(opts.challenge);
+          pub.user = Object.assign({}, opts.user, { id: _b64uToBytes(opts.user.id) });
+          if (Array.isArray(opts.excludeCredentials)) {
+            pub.excludeCredentials = opts.excludeCredentials.map(function (c) {
+              return Object.assign({}, c, { id: _b64uToBytes(c.id) });
+            });
+          }
+          return navigator.credentials.create({ publicKey: pub });
+        }).then(function (cred) {
+          if (!cred) throw new Error("Passkey setup cancelled.");
+          var resp = cred.response;
+          var serialized = {
+            id: cred.id,
+            rawId: _bytesToB64u(cred.rawId),
+            type: cred.type,
+            response: {
+              clientDataJSON: _bytesToB64u(resp.clientDataJSON),
+              attestationObject: _bytesToB64u(resp.attestationObject)
+            }
+          };
+          if (typeof resp.getTransports === "function") serialized.response.transports = resp.getTransports();
+          if (cred.authenticatorAttachment) serialized.authenticatorAttachment = cred.authenticatorAttachment;
+          return fetch(root.getAttribute("data-register-verify"), {
+            method: "POST",
+            credentials: "same-origin",
+            headers: _csrfHeader(),
+            body: JSON.stringify({ credential: serialized, name: defaultName })
+          }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); });
+        }).then(function (res) {
+          addBtn.disabled = false;
+          if (!res.ok || !res.data.ok) throw new Error((res.data && res.data.error) || "Could not save passkey.");
+          renderPasskeys(res.data.passkeys || []);
+          showStatus("Passkey added.");
+        }).catch(function (err) {
+          addBtn.disabled = false;
+          if (err && (err.name === "AbortError" || err.name === "NotAllowedError")) return;
+          showStatus((err && err.message) || "Could not add passkey.");
+        });
+      });
+    }
+
+    if (pkList) {
+      pkList.addEventListener("click", function (event) {
+        var ren = event.target.closest("[data-passkey-rename]");
+        if (ren) {
+          var id = ren.getAttribute("data-passkey-rename");
+          var row = pkList.querySelector('[data-passkey-row="' + id + '"]');
+          var current = row && row.querySelector("[data-passkey-name]") ? row.querySelector("[data-passkey-name]").textContent : "";
+          var next = window.prompt("Rename passkey", current || "");
+          if (next === null) return;
+          next = next.trim();
+          if (!next) return;
+          fetch(pkBase.replace("__ID__", encodeURIComponent(id)), {
+            method: "PATCH",
+            credentials: "same-origin",
+            headers: _csrfHeader(),
+            body: JSON.stringify({ name: next })
+          }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); }).then(function (res) {
+            if (res.ok && res.data.ok) {
+              renderPasskeys(res.data.passkeys || []);
+              showStatus("Passkey renamed.");
+            } else {
+              showStatus((res.data && res.data.error) || "Could not rename passkey.");
+            }
+          }).catch(function () { showStatus("Could not rename passkey."); });
+          return;
+        }
+        var del = event.target.closest("[data-passkey-delete]");
+        if (del) {
+          var delId = del.getAttribute("data-passkey-delete");
+          if (!window.confirm("Remove this passkey? You can still sign in with your password or another passkey.")) return;
+          fetch(pkBase.replace("__ID__", encodeURIComponent(delId)), {
+            method: "DELETE",
+            credentials: "same-origin",
+            headers: _csrfHeader()
+          }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); }).then(function (res) {
+            if (res.ok && res.data.ok) {
+              renderPasskeys(res.data.passkeys || []);
+              showStatus("Passkey removed.");
+            } else {
+              showStatus((res.data && res.data.error) || "Could not remove passkey.");
+            }
+          }).catch(function () { showStatus("Could not remove passkey."); });
+        }
+      });
+    }
+
+    if (devList) {
+      devList.addEventListener("click", function (event) {
+        var rev = event.target.closest("[data-device-revoke]");
+        if (!rev) return;
+        var devId = rev.getAttribute("data-device-revoke");
+        rev.disabled = true;
+        fetch(devBase.replace("__ID__", encodeURIComponent(devId)), {
+          method: "DELETE",
+          credentials: "same-origin",
+          headers: _csrfHeader()
+        }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); }).then(function (res) {
+          if (res.ok && res.data.ok) {
+            if (res.data.signed_out_self && res.data.redirect) {
+              window.location.replace(res.data.redirect);
+              return;
+            }
+            renderDevices(res.data.devices || []);
+            showStatus("Device signed out.");
+          } else {
+            rev.disabled = false;
+            showStatus((res.data && res.data.error) || "Could not sign out device.");
+          }
+        }).catch(function () {
+          rev.disabled = false;
+          showStatus("Could not sign out device.");
+        });
+      });
+    }
+
+    if (revokeOthersBtn) {
+      revokeOthersBtn.addEventListener("click", function () {
+        if (!window.confirm("Sign out all other devices? This device will stay signed in.")) return;
+        revokeOthersBtn.disabled = true;
+        fetch(root.getAttribute("data-revoke-others"), {
+          method: "POST",
+          credentials: "same-origin",
+          headers: _csrfHeader(),
+          body: "{}"
+        }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); }).then(function (res) {
+          revokeOthersBtn.disabled = false;
+          if (res.ok && res.data.ok) {
+            renderDevices(res.data.devices || []);
+            showStatus("Signed out other devices.");
+          } else {
+            showStatus((res.data && res.data.error) || "Could not sign out other devices.");
+          }
+        }).catch(function () {
+          revokeOthersBtn.disabled = false;
+          showStatus("Could not sign out other devices.");
+        });
+      });
+    }
+  }
+  initAuthSettings();
+
 })();
