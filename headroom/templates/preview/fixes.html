@@ -17,7 +17,7 @@
   {% for group in library_fixes.groups %}
   <button type="button" role="tab" data-fix-tab="{{ group.key }}"
           aria-selected="{{ 'true' if group.key == fix_tab else 'false' }}">
-    <span>{{ group.label }} {{ group.count }}</span>
+    <span class="fix-tab-label">{{ group.label }}{% if group.count %} <span class="nav-count">{{ group.count }}</span>{% endif %}</span>
   </button>
   {% endfor %}
 </div>
@@ -75,21 +75,6 @@
   <ul class="group" data-fix-results></ul>
 </section>
 
-{% if fix_log %}
-<section class="card">
-  <h2 class="card-title">History</h2>
-  <ul class="group">
-    {% for row in fix_log %}
-    <li class="row">
-      <span class="row-text">
-        <span class="row-title">{{ row.title }}</span>
-        <span class="row-sub">{{ row.status }}{% if row.detail %} · {{ row.detail }}{% endif %}</span>
-      </span>
-    </li>
-    {% endfor %}
-  </ul>
-</section>
-{% endif %}
 {% endblock %}
 
 {% block overlays %}

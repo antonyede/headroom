@@ -250,6 +250,10 @@ def test_fixture_fixes_page_lists_all_three_groups(tmp_path):
     assert "Missing in Plex" in page
     assert "Missing in Radarr" in page
     assert "Not in Radarr" in page
+    assert 'class="nav-count">3</span>' in page
+    assert 'class="nav-count">2</span>' in page
+    assert "Missing in Plex 3" not in page
+    assert ">History</h2>" not in page
     assert "The Odyssey" in page
     assert "Library fixes" in page
     assert "cannot be undone" in page

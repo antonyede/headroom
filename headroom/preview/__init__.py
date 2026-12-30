@@ -384,8 +384,6 @@ def reclaim_fixes():
 def fixes_page():
     context = _context("fixes")
     context["library_fixes"] = _decorate_fixes(context["library_fixes"])
-    store = _store()
-    context["fix_log"] = store.fix_log() if store is not None else []
     context["fix_job"] = fixes.job_status()
     groups = context["library_fixes"].get("groups") or []
     context["fix_tab"] = next((group["key"] for group in groups if group.get("count")), "")

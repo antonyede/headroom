@@ -310,7 +310,15 @@ body[data-page="overview"] .main:has([data-swap]) { max-width: 920px; }
   outline: 3px solid var(--accent-fill); outline-offset: 1px;
 }
 .fix-tabs { display: grid; width: 100%; margin-bottom: var(--space-3); }
-.fix-tabs > [role="tab"] span { white-space: normal; }
+.fix-tabs > [role="tab"] { gap: 6px; }
+.fix-tab-label {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  white-space: normal; min-width: 0;
+}
+.fix-tabs .nav-count { margin-left: 0; flex: none; }
+.fix-tabs > [role="tab"][aria-selected="true"] .nav-count {
+  background: var(--text); color: var(--thumb);
+}
 .fix-warn-btn { display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; background: none; color: var(--warn-text); vertical-align: middle; }
 .fix-warn-btn .icon { width: 15px; height: 15px; }
 .card-title .info, .card-title .tip-btn { margin-left: 4px; vertical-align: middle; }
