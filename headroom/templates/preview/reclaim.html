@@ -1,11 +1,11 @@
 {% extends "preview/base.html" %}
-{% from "preview/_macros.html" import icon, info, page_head, state_panel, skeleton_rows, entry_row, target_form, poster %}
+{% from "preview/_macros.html" import icon, info, page_head, state_panel, skeleton_rows, entry_row, season_row, target_form, poster %}
 {% block title %}Reclaim{% endblock %}
 
 {% block content %}
 <header class="page-head">
   <h1>{% if reclaim_sub == 'never' %}Never watched{% else %}Reclaim{% endif %}</h1>
-  <p class="lede">{% if reclaim_sub == 'never' %}Titles nobody has watched.{% else %}Biggest and stalest first.{% endif %} {{ info('Deletability = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.\nA show ranks on its stalest past season. Airing and latest seasons stay.', 'How the list is ranked') }}</p>
+  <p class="lede">{% if reclaim_sub == 'never' %}Titles nobody has watched.{% else %}Biggest and stalest first.{% endif %} {{ info('Deletability = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.\nEach past season is ranked on its own, the same way as a movie. Airing and latest seasons stay.', 'How the list is ranked') }}</p>
 </header>
 {% include "preview/_reclaim_tabs.html" %}
 
@@ -17,7 +17,7 @@
                    service_error or 'Tautulli didn’t respond, so Headroom can’t tell what has been watched. Nothing has been changed.',
                    'Try again', url_for('preview.reclaim')) }}
   </section>
-{% elif not entries %}
+{% elif not entries and not fold_entries and not season_entries %}
   <section class="card">
     {{ state_panel('empty', 'Nothing to reclaim', 'Everything on disk is new, current or kept. Items appear here as that changes.', glyph='check') }}
   </section>
@@ -59,28 +59,13 @@
 
   <h2 class="sr-only">Ranked list</h2>
   <ol class="group items" data-items data-used="{{ quota.used }}" data-total="{{ quota.total }}" data-now="{{ now }}"
-      data-plan="{{ url_for('preview.api_plan') }}" data-history-url="{{ url_for('preview.api_item_history') }}"
+      data-plan="{{ url_for('preview.api_plan') }}" data-keep-url="{{ url_for('preview.api_keep') }}" data-history-url="{{ url_for('preview.api_item_history') }}"
       data-entries-url="{{ url_for('preview.api_reclaim_entries') }}"
       data-detail-base="{{ url_for('preview.api_item_detail') }}"
       data-entry-total="{{ entry_total }}">
-    {% for e in entries %}{{ entry_row(e) }}{% endfor %}
-    {% for e in season_entries %}
-    <li class="item season-item" data-id="{{ e.id }}" hidden>
-      <div class="item-row">
-        <label class="check"><input type="checkbox" data-select><span class="sr-only">Select {{ e.title }}</span></label>
-        <button type="button" class="item-main" aria-expanded="false">
-          <span class="art">{{ poster('show', e.poster_url) }}</span>
-          <span class="item-text">
-            <span class="item-title">{{ e.title }}</span>
-            <span class="item-meta">{% if e.air_label %}{{ e.air_label }} · {% endif %}{% if e.last_watched_ts %}Last watched {{ e.last_watched_ts|ago }}{% else %}Never watched{% endif %}</span>
-          </span>
-        </button>
-        <span class="item-trail">
-          <span class="item-size"><span data-size>{{ e.bytes|size }}</span><small data-size-note>{% if e.index is not none %}Deletability {{ '{:,}'.format(e.index) }}{% else %}protected{% endif %}</small></span>
-        </span>
-      </div>
-    </li>
-    {% endfor %}
+    {% for e in entries %}{% if e.kind == 'season' %}{{ season_row(e) }}{% else %}{{ entry_row(e) }}{% endif %}{% endfor %}
+    {% for e in fold_entries %}{{ entry_row(e) }}{% endfor %}
+    {% for e in season_entries %}{{ season_row(e) }}{% endfor %}
   </ol>
 
   <button type="button" class="btn show-more" data-more hidden>Show more</button>

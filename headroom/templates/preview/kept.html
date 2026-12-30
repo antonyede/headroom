@@ -1,0 +1,49 @@
+{% extends "preview/base.html" %}
+{% from "preview/_macros.html" import icon, state_panel, poster %}
+{% block title %}Kept{% endblock %}
+
+{% block content %}
+<header class="page-head">
+  <h1>Kept</h1>
+  <p class="lede">Titles you asked Headroom to leave alone. Unkeep puts a title back on the lists it belongs on.</p>
+</header>
+{% include "preview/_reclaim_tabs.html" %}
+<p class="back-link"><a href="{{ url_for('preview.reclaim') }}">‹ Reclaim</a></p>
+
+{% if not kept_items %}
+<section class="card">
+  {{ state_panel('empty', 'Nothing kept', 'Keep a film, show, or season and it will be listed here.', glyph='check') }}
+</section>
+{% else %}
+<div class="list-head">
+  <label class="check">
+    <input type="checkbox" data-select-all-kept>
+    <span>Select all</span>
+  </label>
+</div>
+<ul class="group" data-kept-list data-unkeep-url="{{ url_for('preview.api_unkeep') }}">
+  {% for item in kept_items %}
+  <li class="kept-item" data-id="{{ item.id }}" data-bytes="{{ item.bytes }}">
+    <label class="row kept-row">
+      <input type="checkbox" value="{{ item.id }}" data-kept-pick>
+      {{ poster('movie' if item.kind == 'movie' else 'show', item.poster_url) }}
+      <span class="row-text">
+        <span class="row-title">{{ item.title }}{% if item.subtitle %} <span class="item-subtitle">{{ item.subtitle }}</span>{% endif %}</span>
+        <span class="row-sub">{{ item.kept_when }}{% if item.kept_by %} · {{ item.kept_by }}{% endif %}</span>
+      </span>
+      <span class="row-value">{{ item.bytes|size }}</span>
+    </label>
+    <button type="button" class="keep tip-btn" data-unkeep data-id="{{ item.id }}" data-tip="Kept: click to unkeep" aria-pressed="true" aria-label="Kept: click to unkeep {{ item.title }}">
+      <span class="keep-on">{{ icon('shield-on') }}</span>
+    </button>
+  </li>
+  {% endfor %}
+</ul>
+<div class="dock" data-kept-dock role="region" aria-label="Selected kept titles" hidden>
+  <p aria-live="polite"><strong data-kept-count></strong></p>
+  <button type="button" class="btn btn-quiet" data-kept-clear>Clear selection</button>
+  <button type="button" class="btn btn-primary" data-kept-unkeep>Unkeep</button>
+</div>
+<p class="footnote" data-kept-status></p>
+{% endif %}
+{% endblock %}

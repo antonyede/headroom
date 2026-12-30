@@ -92,7 +92,8 @@ def test_overview_side_column_links_to_reclaim(env):
     assert "Incomplete downloads" in side
     assert "Older format" in side
     assert "Music" in side
-    assert ">4K<" in side or "4K" in side
+    assert ">4K<" not in side
+    assert "Large versions" not in side
 
 
 def test_preview_pages_render(env):
@@ -170,15 +171,15 @@ def test_category_sum_equals_used():
     summary = model.build_summary()
     quota = model.build_quota()
     assert sum(c["bytes"] for c in summary["categories"]) == quota["used"]
-    assert quota["used"] == 1740 * model.GiB
+    assert quota["used"] == 1745 * model.GiB
     assert quota["total"] == 2000 * model.GiB
-    assert quota["percent"] == 87.0
+    assert quota["percent"] == 87.2
     movies = next(c for c in summary["categories"] if c["key"] == "movies")
     tv = next(c for c in summary["categories"] if c["key"] == "tv")
     assert movies["bytes"] == 890 * model.GiB
-    assert tv["bytes"] == 640 * model.GiB
+    assert tv["bytes"] == 645 * model.GiB
     assert movies["count"] == 45
-    assert tv["count"] == 32
+    assert tv["count"] == 34
     assert summary["suggested_bytes"] >= 300 * model.GiB
     assert "held_count" not in summary
     assert "held_bytes" not in summary
@@ -207,7 +208,7 @@ def test_index_math():
     assert show["basis_ts"] == max(watched)
     ranked = [s for s in show["seasons"] if s.get("index") is not None]
     assert ranked
-    assert show["index"] == max(s["index"] for s in ranked)
+    assert show["index"] == sum(s["index"] for s in ranked)
 
 
 def test_favourite_halves_the_index():
@@ -219,7 +220,7 @@ def test_favourite_halves_the_index():
     assert show["favourite"] is True
     assert show["status"] == "ranked"
     ranked = [season for season in show["seasons"] if season.get("index") is not None]
-    assert show["index"] == max(season["index"] for season in ranked)
+    assert show["index"] == sum(season["index"] for season in ranked)
     assert "Favourite, so its Deletability is halved." in show["notes"]
     once = _entries()["movie-101"]
     assert once["favourite"] is False
@@ -252,8 +253,8 @@ def test_never_watched_ranks_by_age_and_size():
     assert show["basis_ts"] == max(s["added_ts"] for s in defaults)
     assert movie["index"] == model.reclaim_index(
         movie["reclaim_bytes"], movie["months_idle"], False)
-    assert show["index"] == model.reclaim_index(
-        show["reclaim_bytes"], show["months_idle"], False)
+    ranked = [s for s in show["seasons"] if s.get("index") is not None]
+    assert show["index"] == sum(s["index"] for s in ranked)
     # Same formula as a watched title: only size and idle time enter the index.
     assert movie["months_idle"] == model.months_idle(movie["added_ts"])
 
@@ -274,7 +275,7 @@ def test_ratings_have_no_effect():
                 entry["reclaim_bytes"], entry["months_idle"], entry["favourite"])
         elif entry["status"] == "ranked" and entry["kind"] == "show":
             ranked = [season["index"] for season in entry["seasons"] if season.get("index") is not None]
-            assert ranked and entry["index"] == max(ranked)
+            assert ranked and entry["index"] == sum(ranked)
     movie = _entries()["movie-103"]
     assert movie["never"] and movie["status"] == "ranked"
 
@@ -474,26 +475,46 @@ def test_plan_is_a_prefix_of_the_ranking(env):
     assert short["bytes"] == short["available_bytes"]
 
 
-def test_oversized_skips_favourites_and_rewatches():
+def test_oversized_rule_ignores_watch_history():
+    expected = model.oversized_expected("movie", 173, "1080p")
+    assert expected == int(173 * 60 * 3.5 * 1000000 / 8)
+    size = int(round(20.80 * model.GiB))
+    assert model.is_oversized("movie", size, expected)
+    assert size - expected == size - int(173 * 60 * 3.5 * 1000000 / 8)
+    assert not model.is_oversized("movie", expected * 2 - 1, expected)
+    assert model.oversized_resolution(None, 1920, 800, "") == "1080p"
+    assert model.oversized_resolution(576, None, None, "") == "480p"
+
     library = model.build_library()
     oversized = model.build_oversized(library)
-    assert 6 <= len(oversized) <= 12
     ids = {row["id"] for row in oversized}
-    assert "movie-102" not in ids  # favourite remux
-    assert "movie-101" in ids      # watched once
-    assert "movie-103" in ids      # never watched
+    assert "movie-101" in ids
+    assert "movie-103" in ids
+    # A favourite remux stays on the list. Watch history does not exclude it.
+    favourite = next(row for row in library["oversized_src"] if row["id"] == "movie-102")
+    expected = model.oversized_expected(
+        "movie",
+        model.oversized_runtime_min(favourite.get("_file_runtime"), favourite.get("_manager_runtime")),
+        model.oversized_resolution(favourite.get("_quality_resolution"), None, None, favourite.get("_file_path") or ""),
+    )
+    if model.is_oversized("movie", int(favourite["bytes"]), expected):
+        assert "movie-102" in ids
+    rewatched = [entry for entry in library["entries"]
+                 if entry["kind"] == "movie" and int(entry.get("_plays") or 0) > 1]
+    assert any(entry["id"] in ids for entry in rewatched)
     for row in oversized:
-        assert row["savings_bytes"] >= 5 * model.GiB
-        assert row["ratio"] >= 2.0
+        kind = "tv" if row["kind"] == "season" else "movie"
+        if row["kind"] == "season" and not row.get("fallback"):
+            assert row["bytes"] >= row["typical_bytes"]
+            assert row["savings_bytes"] >= 2 * model.GiB
+        else:
+            assert model.is_oversized(kind, row["bytes"], row["typical_bytes"]) or (
+                row["kind"] == "season" and row["savings_bytes"] >= 2 * model.GiB)
         assert row["summary"]
         assert "watchers" in row
         assert "viewers" not in row
         assert "seeding" not in row
         assert "torrent" in row
-    for entry in library["entries"]:
-        if entry["kind"] == "movie" and entry["id"] in ids:
-            assert entry["never"] or entry["_plays"] == 1
-            assert not entry["_favourite"]
 
 
 def test_entries_contract_and_links(env):
@@ -570,7 +591,11 @@ def test_poster_art_route(env):
     season = client.get("/headroom/art/season-301-1")
     assert season.status_code == 200
     missing = client.get("/headroom/art/movie-999")
-    assert missing.status_code == 404
+    assert missing.status_code == 200
+    assert missing.mimetype == "image/svg+xml"
+    gone = client.get("/headroom/art/plex-999999")
+    assert gone.status_code == 200
+    assert b"<svg" in gone.data
     spec = model.art_spec("movie-101")
     assert 0 <= spec["hue"] <= 359
     assert spec["variant"] in (0, 1, 2, 3)

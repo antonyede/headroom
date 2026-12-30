@@ -40,11 +40,14 @@ class Sonarr(ArrClient):
     def grab(self, guid: str, indexer_id: int) -> Any:
         return self.post("/api/v3/release", {"guid": guid, "indexerId": int(indexer_id)}, timeout=60)
 
-    def episodes(self, series_id: int) -> List[Dict]:
-        return list(self.get("/api/v3/episode", {"seriesId": int(series_id)}) or [])
+    def episodes(self, series_id: int, include_file: bool = False) -> List[Dict]:
+        query = {"seriesId": int(series_id)}
+        if include_file:
+            query["includeEpisodeFile"] = "true"
+        return list(self.get("/api/v3/episode", query) or [])
 
     def queue(self) -> List[Dict]:
-        data = self.get("/api/v3/queue", {"pageSize": 50}) or {}
+        data = self.get("/api/v3/queue", {"pageSize": 200}) or {}
         if isinstance(data, dict):
             return list(data.get("records") or [])
         return list(data or [])
@@ -57,3 +60,35 @@ class Sonarr(ArrClient):
             "deleteFiles": "true",
             "addImportListExclusion": "true",
         })
+
+    def lookup(self, term: str) -> List[Dict]:
+        return list(self.get("/api/v3/series/lookup", {"term": term}) or [])
+
+    def add_series(self, body: Dict) -> Dict:
+        return dict(self.post("/api/v3/series", body) or {})
+
+    def root_folders(self) -> List[Dict]:
+        return list(self.get("/api/v3/rootfolder") or [])
+
+    def quality_profiles(self) -> List[Dict]:
+        return list(self.get("/api/v3/qualityprofile") or [])
+
+    def downloaded_episodes_scan(self) -> Any:
+        return self.post("/api/v3/command", {"name": "DownloadedEpisodesScan"}, timeout=60)
+
+    def rescan(self, series_id: int) -> Any:
+        return self.post("/api/v3/command", {"name": "RescanSeries", "seriesId": int(series_id)})
+
+    def manual_import(self, folder: str, series_id: int) -> List[Dict]:
+        return list(self.get("/api/v3/manualimport", {
+            "folder": folder,
+            "seriesId": int(series_id),
+            "filterExistingFiles": "false",
+        }) or [])
+
+    def manual_import_files(self, files: List[Dict]) -> Any:
+        return self.post("/api/v3/command", {
+            "name": "ManualImport",
+            "files": files,
+            "importMode": "move",
+        }, timeout=60)

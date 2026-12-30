@@ -120,25 +120,21 @@
   <li>
     <details class="watcher">
       <summary>
-        <span class="avatar" style="--hue: {{ w.hue }}" aria-hidden="true">{{ w.initial }}</span>
-        <span class="watcher-name">{{ w.name|showname }}{% if w.inactive %} <small>Inactive</small>{% endif %}</span>
-        <span class="watcher-far">{{ how_far(w.progress) }}</span>
-        <span class="watcher-when">{{ w.last_watched_ts|ago }}</span>
+        <span class="avatar" style="--hue: {{ w.hue }}" aria-hidden="true">{% if w.avatar %}<img src="{{ w.avatar }}" alt="">{% else %}{{ w.initial }}{% endif %}</span>
+        <span class="watcher-name">{{ w.name|showname }}{% if w.before_history %} <button type="button" class="tip-btn history-note" data-tip="{{ w.history_note }}" aria-label="{{ w.history_note }}">{{ icon('info') }}</button>{% endif %}{% if w.inactive %} <small>Inactive</small>{% endif %}</span>
+        <span class="watcher-when">{% if w.count %}{{ w.count }} play{% if w.count != 1 %}s{% endif %}{% else %}{{ w.progress or 'Watched' }}{% endif %}{% if w.last_watched_ts %} · last {{ w.last_watched_ts|day }}{% endif %}</span>
         {{ icon('chevron', 'disclosure') }}
       </summary>
       <div class="history" tabindex="0" role="group" aria-label="{{ w.name }}’s history">
-        <table>
-          <thead><tr><th scope="col">Date</th>{% if item.kind != 'movie' %}<th scope="col">Episode</th>{% endif %}<th scope="col">Watched</th></tr></thead>
-          <tbody>
+        <ul class="history-plays">
             {% for h in w.history %}
-            <tr>
-              <td>{{ h.ts|day }}</td>
-              {% if item.kind != 'movie' %}<td>{{ h.episode or '–' }}</td>{% endif %}
-              <td>{{ h.label or ('Watched' if h.complete else 'Started') }}</td>
-            </tr>
+            <li>
+              <span>{{ h.ts|day }}</span>
+              {% if item.kind != 'movie' %}<span>{{ h.episode or '' }}</span>{% endif %}
+              <span>{{ h.label or ('Watched' if h.complete else 'Started') }}</span>
+            </li>
             {% endfor %}
-          </tbody>
-        </table>
+        </ul>
       </div>
     </details>
   </li>
@@ -147,7 +143,7 @@
 {% elif item.history_pending %}
 <p class="card-sub">Loading watch history…</p>
 {% elif item.last_watched_ts %}
-<p class="card-sub">Unknown user · Played{% if item.play_count %} {{ item.play_count }} time{% if item.play_count != 1 %}s{% endif %}{% endif %} · last {{ item.last_watched_ts|ago }} (before history was recorded)</p>
+<p class="card-sub">Unknown user · {% if item.play_count %}Played {{ item.play_count }} time{% if item.play_count != 1 %}s{% endif %}{% else %}Watched{% endif %}{% if item.last_watched_ts %} · last {{ item.last_watched_ts|day }}{% endif %}</p>
 {% else %}
 <p class="card-sub">{% if item.never %}No one has watched this.{% elif item.partial %}Plex shows this as partly watched. No viewing history is available.{% else %}No viewing history is available.{% endif %}</p>
 {% endif %}
@@ -221,6 +217,41 @@
 </li>
 {% endmacro %}
 
+{% macro season_row(e) %}
+<li class="item season-item" data-id="{{ e.id }}" data-show="{{ e.show_id }}" data-quality="{{ e.quality or '' }}" data-codec="{{ e.codec or '' }}" data-added="{{ e.added_ts|day }}" data-manager="{{ e.manager or '' }}" data-path="{{ e.path or '' }}" data-year="{{ e.year or '' }}"{% if e.last_watched_ts %} data-last="{{ e.last_watched_ts }}"{% endif %}>
+  <div class="item-row">
+    <label class="check">
+      <input type="checkbox" data-select>
+      <span class="sr-only">Select {{ e.title }}</span>
+    </label>
+    <button type="button" class="item-main" aria-expanded="false" aria-controls="detail-{{ e.id }}">
+      <span class="row-chevron-wrap">{{ icon('chevron', 'row-chevron') }}</span>
+      <span class="art">{{ poster('show', e.poster_url) }}</span>
+      <span class="item-text">
+        <span class="item-title">{{ e.title }}</span>
+        <span class="item-meta"><span class="type-icon" title="TV Show">{{ icon('season') }}<span class="sr-only">TV Show</span></span>{% if e.show_status %}<span class="show-status tip-btn" data-tip="{{ 'Continuing' if e.show_status == 'continuing' else 'Ended' }}" aria-label="{{ 'Continuing' if e.show_status == 'continuing' else 'Ended' }}">{{ icon('continuing' if e.show_status == 'continuing' else 'ended') }}</span>{% endif %}{% if e.air_label %} {{ e.air_label }}{% endif %}</span>
+        <span class="watch-line">{% if e.last_watched_ts %}Last watched · {{ e.last_watched_ts|ago }}{% else %}Never watched{% endif %}</span>
+        <span class="watch-line added-line"{% if e.added_ts %} data-tip="{{ e.added_ts|day }}"{% endif %}>Added {{ e.added_ts|ago }}</span>
+      </span>
+    </button>
+    <span class="item-trail">
+      <button type="button" class="tip-btn item-size" data-score data-tip="{{ e.status_tip or '' }}">
+        <span data-size>{{ e.bytes|size }}</span>
+        <small data-size-note>{% if e.status == 'ranked' %}Deletability {{ '{:,}'.format(e.index) }}{% else %}protected{% endif %}</small>
+      </button>
+      <span class="item-actions">
+        <button type="button" class="keep tip-btn" data-keep data-keep-id="{{ e.show_id }}" data-tip="Keep" aria-pressed="false" aria-label="Keep {{ e.title }}">
+          <span class="keep-off">{{ icon('shield') }}</span><span class="keep-on">{{ icon('shield-on') }}</span>
+        </button>
+        {{ row_menu(e.title, e.links) }}
+      </span>
+    </span>
+  </div>
+  <div class="item-detail" id="detail-{{ e.id }}" hidden
+       data-detail-url="{{ url_for('preview.api_item_detail', id=e.id) }}"></div>
+</li>
+{% endmacro %}
+
 {% macro entry_detail(e) %}
     {% if e.kind == 'show' %}
     <div class="show-actions">
@@ -235,8 +266,8 @@
         {% for s in e.seasons %}
         <li class="season-line" data-season="{{ s.id }}">
           <label class="season">
-            <input type="checkbox" data-season-check aria-label="Season {{ s.number }} of {{ e.title }}">
-            <span class="season-name">Season {{ s.number }}</span>
+            <input type="checkbox" data-season-check aria-label="{{ s.label or ('Season ' ~ s.number) }} of {{ e.title }}">
+            <span class="season-name">{{ s.label or ('Season ' ~ s.number) }}</span>
             <span class="season-tag">{% if s.tag %}<span class="badge{% if s.role in ('latest', 'airing') %} badge-current{% endif %}">{{ s.tag }}</span>{% endif %}</span>
             <span class="season-size">{{ s.bytes|size }}</span>
           </label>

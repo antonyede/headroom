@@ -27,7 +27,21 @@ class RemovalError(RuntimeError):
 
 
 def _entries() -> Dict[str, Dict]:
-    return {entry["id"]: entry for entry in model.library_entries()}
+    rows = {entry["id"]: entry for entry in model.library_entries()}
+    look = model.build_look(list(rows.values()))
+    for item in ((look.get("duplicates") or {}).get("items") or []):
+        ident = str(item.get("id") or "")
+        if not ident or ident in rows:
+            continue
+        rows[ident] = {
+            "id": ident, "kind": "movie", "title": item.get("title") or "Copy",
+            "bytes": int(item.get("bytes") or 0),
+            "files": list(item.get("files") or ([item.get("path")] if item.get("path") else [])),
+            "manager": "Plex", "kept": False, "media": item.get("media") or "",
+            "kept_path": item.get("kept_path") or "",
+            "kept_label": item.get("kept_label") or "",
+        }
+    return rows
 
 
 def _season_map(entry: Dict) -> Dict[str, Dict]:
@@ -50,7 +64,7 @@ def normalise_selection(raw: Any) -> List[Dict]:
 
 def plan(cfg: Config, selection: List[Dict], store=None) -> Dict:
     entries = _entries()
-    library.apply_keeps(list(entries.values()), library.load_keeps(cfg))
+    library.apply_keeps(list(entries.values()), library.load_keeps(cfg) or [])
     items = []
     bytes_total = 0
     actions = []
@@ -60,14 +74,31 @@ def plan(cfg: Config, selection: List[Dict], store=None) -> Dict:
             raise RemovalError("Unknown item %s" % chosen["id"])
         if entry.get("kept"):
             raise RemovalError("%s is on the keep list" % entry["title"])
-        if entry["kind"] == "movie" and (
-                entry.get("manager") == "Plex" or str(entry["id"]).startswith(("plex-", "disk-", "copy-"))):
+        if entry["kind"] == "show" and str(entry["id"]).startswith(("plex-show-", "disk-show-")):
+            files = [str(path) for path in (entry.get("files") or []) if path]
+            items.append({
+                "id": entry["id"], "kind": "movie", "title": entry["title"],
+                "bytes": entry["bytes"], "seasons": [],
+                "whole": True, "torrent": False, "files": files,
+                "section_id": "", "media": "tv",
+            })
+            bytes_total += int(entry["bytes"])
+            actions.append({
+                "service": "Plex",
+                "action": "delete files",
+                "title": entry["title"],
+                "detail": "Delete from disk and refresh Plex.",
+            })
+        elif entry["kind"] == "movie" and (
+                entry.get("manager") == "Plex" or str(entry["id"]).startswith(("plex-", "disk-", "copy-", "tvcopy-"))):
             files = _plex_files(entry, store)
             items.append({
                 "id": entry["id"], "kind": "movie", "title": entry["title"],
                 "bytes": entry["bytes"], "seasons": [],
                 "whole": True, "torrent": False, "files": files,
                 "section_id": entry.get("section_id") or "",
+                "kept_path": entry.get("kept_path") or "",
+                "kept_label": entry.get("kept_label") or "",
             })
             bytes_total += int(entry["bytes"])
             actions.append({
@@ -175,11 +206,13 @@ def execute(cfg: Config, selection: List[Dict], store=None) -> Dict:
     freed = 0
     for item in planned["items"]:
         try:
-            if item["kind"] == "movie" and str(item["id"]).startswith(("plex-", "disk-", "copy-")):
+            if item["kind"] == "movie" and str(item["id"]).startswith(("plex-", "disk-", "copy-", "tvcopy-")):
                 _delete_plex_movie(cfg, store, item)
             elif item["kind"] == "movie":
                 movie_id = int(item["id"].split("-", 1)[1])
                 radarr.delete_movie(movie_id)
+            elif item["whole"] and str(item["id"]).startswith(("plex-show-", "disk-show-")):
+                _delete_plex_movie(cfg, store, item)
             elif item["whole"]:
                 series_id = int(item["id"].split("-", 1)[1])
                 sonarr.delete_series(series_id)
@@ -212,8 +245,17 @@ def execute(cfg: Config, selection: List[Dict], store=None) -> Dict:
 def _plex_files(entry: Dict, store=None) -> List[str]:
     files = [str(path) for path in (entry.get("files") or []) if path]
     roots = _movie_roots(store)
-    if not files or not roots or not space.paths_under(files, roots):
-        raise RemovalError("%s is listed, but its files are outside the movie folders" % entry["title"])
+    if str(entry.get("id") or "").startswith("tvcopy-") or entry.get("media") == "tv":
+        roots = roots + _tv_roots(store)
+    if not files:
+        raise RemovalError("%s is listed, but its files are outside the library folders" % entry["title"])
+    # Sample data has no library roots. Live deletes still refuse a path outside them.
+    if not roots:
+        if model._RUNTIME.get("live"):
+            raise RemovalError("%s is listed, but its files are outside the library folders" % entry["title"])
+        return files
+    if not space.paths_under(files, roots):
+        raise RemovalError("%s is listed, but its files are outside the library folders" % entry["title"])
     return files
 
 
@@ -224,8 +266,17 @@ def _movie_roots(store) -> List[str]:
     return [str(root) for root in roots if root]
 
 
+def _tv_roots(store) -> List[str]:
+    state = store.library_state() if store is not None else None
+    space_view = ((state or {}).get("payloads") or {}).get("space.json") or {}
+    roots = ((space_view.get("roots") or {}).get("tv") or [])
+    return [str(root) for root in roots if root]
+
+
 def _delete_plex_movie(cfg: Config, store, item: Dict) -> None:
     roots = _movie_roots(store)
+    if str(item.get("id") or "").startswith(("tvcopy-", "plex-show-", "disk-show-")) or item.get("media") == "tv":
+        roots = roots + _tv_roots(store)
     for path in item.get("files") or []:
         real = os.path.realpath(path)
         if not space.paths_under([real], roots):
@@ -273,7 +324,7 @@ def _torrent_ids(cfg: Config, items: List[Dict], store=None) -> List[int]:
     paths = []
     hashes = set()
     for item in items:
-        if item["kind"] == "movie" and str(item["id"]).startswith(("plex-", "disk-", "copy-")):
+        if item["kind"] == "movie" and str(item["id"]).startswith(("plex-", "disk-", "copy-", "tvcopy-")):
             paths.extend(item.get("files") or [])
         elif item["kind"] == "movie":
             movie = (index.get("movies") or {}).get(int(item["id"].split("-", 1)[1])) or {}

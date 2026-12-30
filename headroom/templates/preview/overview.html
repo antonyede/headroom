@@ -97,7 +97,7 @@
 </div>
 
 <aside class="overview-side">
-{% set ranked = entries|selectattr('status', 'equalto', 'ranked')|list %}
+{% set ranked = next_entries %}
 <section class="card next" aria-labelledby="next-title">
   <div class="card-head">
     <h2 id="next-title" class="card-title">Next to go {{ info('One list, biggest and stalest first.\nDeletability = GB freed × months since it was watched, or since it was added if it never was.\nFavourites count half.', 'How the list is ranked') }}</h2>
@@ -117,7 +117,7 @@
       {% for e in ranked %}
       <li data-id="{{ e.id }}"{% if e.kept or loop.index > 5 %} hidden{% endif %}{% if e.kept %} data-kept{% endif %}>
         <a class="top-row" href="{{ url_for('preview.reclaim', open=e.id) }}" data-tip="{{ index_sentence(e) }}">
-          <span class="art">{{ poster(e.kind, e.poster_url) }}</span>
+          <span class="art">{{ poster('movie' if e.kind == 'movie' else 'show', e.poster_url) }}</span>
           <span class="item-text">
             <span class="item-title">{{ e.title }}</span>
             {{ watch_lines(e, 1) }}
@@ -183,21 +183,11 @@
       </a>
     </li>
     {% endif %}
-    {% if look.uhd.count %}
-    <li>
-      <a class="row" href="{{ url_for('preview.reclaim_look', kind='4k') }}">
-        <span class="tile tile-plain">{{ icon('oversized') }}</span>
-        <span class="row-text"><span class="row-title">4K</span><span class="row-sub">{{ look.uhd.count }} titles</span></span>
-        <span class="row-value">{{ look.uhd.bytes|compact }}</span>
-        {{ icon('chevron', 'row-chevron') }}
-      </a>
-    </li>
-    {% endif %}
     {% if summary.oversized_count %}
     <li>
-      <a class="row" href="{{ url_for('preview.reclaim_large') }}">
+      <a class="row" href="{{ url_for('preview.oversized') }}">
         <span class="tile tile-plain">{{ icon('oversized') }}</span>
-        <span class="row-text"><span class="row-title">Large versions</span></span>
+        <span class="row-text"><span class="row-title">Oversized</span></span>
         <span class="row-value">{{ summary.oversized_bytes|compact }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </a>
@@ -218,7 +208,7 @@
   <a class="row" href="{{ url_for('preview.fixes_page') }}">
     <span class="tile tile-plain">{{ icon('alert') }}</span>
     <span class="row-text">
-      <span class="row-title">{% for group in library_fixes.groups %}{{ group.count }} {{ {'missing_plex': 'missing in Plex', 'missing_radarr': 'missing in Radarr', 'not_in_radarr': 'not in Radarr'}[group.key] }}{% if not loop.last %} · {% endif %}{% endfor %}</span>
+      <span class="row-title">{% for group in library_fixes.groups %}{{ group.count }} {{ {'missing_plex': 'missing in Plex', 'missing_radarr': 'untracked', 'not_in_radarr': 'not managed'}[group.key] }}{% if not loop.last %} · {% endif %}{% endfor %}</span>
       <span class="row-sub">{{ library_fixes.bytes|size }}</span>
     </span>
     {{ icon('chevron', 'row-chevron') }}
@@ -228,5 +218,5 @@
   {% endif %}
 </section>
 {% endif %}
-<script type="application/json" id="entries-data">{{ entries|tojson }}</script>
+<script type="application/json" id="entries-data">{{ (entries + next_entries)|tojson }}</script>
 {% endblock %}

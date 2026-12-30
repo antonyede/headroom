@@ -133,6 +133,11 @@ CREATE TABLE IF NOT EXISTS replace_jobs (
     item_id TEXT PRIMARY KEY,
     json    TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS keeps (
+    item_id TEXT PRIMARY KEY,
+    kept_at INTEGER,
+    kept_by TEXT
+);
 CREATE TABLE IF NOT EXISTS library_fix_log (
     id   INTEGER PRIMARY KEY,
     ts   INTEGER NOT NULL,
@@ -692,6 +697,21 @@ class Store:
                 (int(limit),),
             ).fetchall()
         return [json.loads(row[0]) for row in rows]
+
+    def keep_rows(self) -> List[Dict]:
+        with self._connect() as db:
+            rows = db.execute(
+                "SELECT item_id, kept_at, kept_by FROM keeps ORDER BY item_id"
+            ).fetchall()
+        return [{"id": row[0], "kept_at": row[1], "kept_by": row[2]} for row in rows]
+
+    def replace_keeps(self, rows: List[Dict]) -> None:
+        with self._lock, self._connect() as db:
+            db.execute("DELETE FROM keeps")
+            db.executemany(
+                "INSERT INTO keeps (item_id, kept_at, kept_by) VALUES (?, ?, ?)",
+                [(str(row["id"]), row.get("kept_at"), row.get("kept_by")) for row in rows],
+            )
 
     def save_replace_job(self, item_id: str, job: Dict) -> None:
         with self._lock, self._connect() as db:

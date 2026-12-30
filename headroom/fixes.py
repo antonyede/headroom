@@ -14,17 +14,18 @@ from . import localdb, match, plex, transmission
 from .config import Config
 from .radarr import Radarr
 from .servarr import ServiceError
+from .sonarr import Sonarr
 
 GROUPS = (
     ("missing_plex", "Missing in Plex"),
-    ("missing_radarr", "Missing in Radarr"),
-    ("not_in_radarr", "Not in Radarr"),
+    ("missing_radarr", "Untracked files"),
+    ("not_in_radarr", "Not managed"),
 )
 GROUP_LABEL = dict(GROUPS)
 GROUP_HELP = {
-    "missing_plex": "The file is on disk, but Plex marked the film deleted or has no item for it. Fix asks Plex to scan that folder. The next sync checks that Plex sees the file.",
-    "missing_radarr": "Radarr has this movie with no file, and the file is on disk. Fix imports the file into Radarr and moves it into the movie folder. A torrent is removed and the file is kept.",
-    "not_in_radarr": "Plex has this film, and Radarr does not. Fix adds it to Radarr without searching for a download, then imports the existing file.",
+    "missing_plex": "The file is on disk, but Plex has no item for it. Fix asks Plex to scan that folder. The next sync checks that Plex sees the file.",
+    "missing_radarr": "Radarr or Sonarr has this title, and the file on disk is not in that app. Fix imports the existing file. A torrent is removed and the file is kept.",
+    "not_in_radarr": "The file is on disk, and Radarr or Sonarr has no entry for it. Fix adds it without searching for a download, then imports the existing file.",
 }
 
 _JOB_LOCK = threading.Lock()
@@ -36,15 +37,18 @@ def catalog_rows(plex_items) -> List[Dict[str, Any]]:
     for item in (plex_items or {}).values():
         if item.get("metadata_type") not in (1, "1"):
             continue
-        files = [path for path in (item.get("files") or []) if path]
+        files = localdb.present_files([path for path in (item.get("files") or []) if path])
         if not files:
             continue
+        size = localdb.existing_bytes(files)
+        if size is None:
+            size = int(item.get("size") or 0)
         rows.append({
             "rating_key": str(item.get("rating_key") or ""),
             "title": item.get("title") or "Untitled",
             "year": item.get("year") or 0,
             "files": files,
-            "size": int(item.get("size") or 0),
+            "size": size,
             "guids": list(item.get("guids") or []),
             "guid": item.get("guid") or "",
             "section_id": str(item.get("library_section_id") or ""),
@@ -95,7 +99,7 @@ def detect(payloads: Dict[str, Any], mappings=None) -> Dict[str, Any]:
         if not _present(path):
             continue
         add(_row(
-            "missing_plex", path, plex_item.get("size") or _size(path),
+            "missing_plex", path, _row_bytes(path, plex_item.get("files")),
             plex_item.get("title"), plex_item.get("year"),
             section_id=plex_item.get("section_id"),
             rating_key=plex_item.get("rating_key"),
@@ -112,7 +116,7 @@ def detect(payloads: Dict[str, Any], mappings=None) -> Dict[str, Any]:
         if not path or path in live_paths or not _present(path):
             continue
         add(_row(
-            "missing_plex", path, row.get("bytes") or _size(path),
+            "missing_plex", path, _row_bytes(path, row.get("files")),
             row.get("title"), row.get("year"),
             section_id=row.get("section_id") or _movie_section(catalog),
             problem="The file is on disk, and Plex has no item for it.",
@@ -148,7 +152,7 @@ def detect(payloads: Dict[str, Any], mappings=None) -> Dict[str, Any]:
         else:
             problem = "Radarr has this movie with no file, and the file is on disk."
         add(_row(
-            group, path, (plex_item or {}).get("size") or _size(path),
+            group, path, _row_bytes(path, (plex_item or {}).get("files")),
             movie.get("title") or (plex_item or {}).get("title"),
             movie.get("year") or (plex_item or {}).get("year"),
             section_id=(plex_item or {}).get("section_id") or (plex_item or {}).get("library_section_id"),
@@ -197,7 +201,7 @@ def detect(payloads: Dict[str, Any], mappings=None) -> Dict[str, Any]:
         if _torrent_ids(path, torrents):
             action = "Remove the torrent and keep the file, then " + action[0].lower() + action[1:]
         add(_row(
-            "not_in_radarr", path, item.get("size") or _size(path),
+            "not_in_radarr", path, _row_bytes(path, item.get("files")),
             item.get("title"), item.get("year"),
             section_id=item.get("section_id"),
             rating_key=key, guids=item.get("guids"),
@@ -207,6 +211,7 @@ def detect(payloads: Dict[str, Any], mappings=None) -> Dict[str, Any]:
             torrents=torrents, dest=folder,
         ))
 
+    _detect_tv(payloads, mappings, items, seen, torrents)
     _stamp_rows(items, payloads)
     groups = []
     for key, label in GROUPS:
@@ -250,6 +255,16 @@ def fixture_fixes() -> Dict[str, Any]:
          "/home/preview/files/Movies/Harbor Lights (2021)/harbor-lights.mkv", 9_400_000_000,
          "Plex has this film, and Radarr does not.",
          "Add it to Radarr, then import and move to Movies/Harbor Lights (2021)/.", "", False),
+        ("missing_plex", "fix-south-park", "South Park", 1997,
+         "/home/preview/files/TV/South Park/Season 27/South.Park.S27E06.mkv", 650_000_000,
+         "The episode file is on disk, and Plex has no item for it.", "Scan TV/South Park/Season 27 in Plex.", "", False),
+        ("missing_radarr", "fix-untracked-ep", "South Park", 1997,
+         "/home/preview/files/TV/South Park/Season 27/South.Park.S27E06.mkv", 650_000_000,
+         "The episode file is on disk, and Sonarr does not track it.", "Import the file into Sonarr.", "", False),
+        ("not_in_radarr", "fix-solar", "Solar System", 2024,
+         "/home/preview/files/TV/Solar System", 8_460_000_000,
+         "This show folder is on disk, and Sonarr does not have it.",
+         "Add it to Sonarr, then rescan the existing files.", "", False),
         ("not_in_radarr", "fix-ambiguous", "The Return", 2024,
          "/home/preview/files/Movies/The.Return.2024.mkv", 7_200_000_000,
          "Plex has this film, and Radarr does not.",
@@ -264,6 +279,8 @@ def fixture_fixes() -> Dict[str, Any]:
             "problem": problem, "action": action, "warning": warning,
             "ambiguous": ambiguous, "selectable": not ambiguous,
             "poster_id": item_id, "section_id": "1",
+            "media": "tv" if "/TV/" in path else "movie",
+            "app": "Plex" if group == "missing_plex" else ("Sonarr" if "/TV/" in path else "Radarr"),
             "torrent": "torrent" in action.lower() or "Remove the torrent" in action,
             "added_ts": 1_704_067_200, "last_watched_ts": None if ambiguous or group != "missing_radarr" else 1_735_689_600,
         })
@@ -368,6 +385,8 @@ def _run_job(cfg, store, items, fixture):
 
 def apply_fix(cfg: Config, store, item: Dict[str, Any]) -> Dict[str, Any]:
     path = match.norm_path(item.get("path") or "")
+    if item.get("media") == "tv":
+        return _apply_tv(cfg, item, path)
     if not path or not os.path.isfile(path):
         return _result(item, "Failed", "The file is no longer on disk.")
     group = item.get("group")
@@ -382,6 +401,230 @@ def apply_fix(cfg: Config, store, item: Dict[str, Any]) -> Dict[str, Any]:
         item["radarr_id"] = movie_id
         return _import_existing(cfg, item, path, movie_id)
     return _result(item, "Failed", "Unknown fix.")
+
+
+def _detect_tv(payloads, mappings, items, seen, torrents) -> None:
+    inventory = payloads.get("tv_files.json") or {}
+    files = list(inventory.get("files") or [])
+    if not files:
+        return
+    plex_paths = {match.norm_path(path) for path in (inventory.get("plex_paths") or []) if path}
+    sonarr_paths = {
+        match.norm_path(row.get("path") or "")
+        for row in (payloads.get("sonarr_files.json") or [])
+        if row.get("path")
+    }
+    series = list(payloads.get("sonarr_series.json") or [])
+    series_by_id = {int(row["id"]): row for row in series if row.get("id") is not None}
+    shows = {match.norm_path(row.get("folder") or ""): row for row in (inventory.get("shows") or [])}
+
+    def add(item):
+        path = match.norm_path(item.get("path") or "")
+        if not path or path in seen:
+            return
+        seen.add(path)
+        items.append(item)
+
+    for show in inventory.get("shows") or []:
+        if show.get("managed"):
+            continue
+        folder = match.norm_path(show.get("folder") or "")
+        if not folder or not os.path.isdir(folder):
+            continue
+        size = localdb.existing_bytes([row.get("path") for row in show.get("files") or []])
+        if not size:
+            continue
+        tvdb = _tvdb_id(show)
+        warning = ""
+        ambiguous = False
+        if not tvdb:
+            warning = "Matched by title only. Check this is the right show."
+            ambiguous = True
+        row = _row(
+            "not_in_radarr", folder, size, show.get("title"), show.get("year"),
+            "This show folder is on disk, and Sonarr does not have it.",
+            "Add it to Sonarr, then rescan the existing files.",
+            torrents, warning=warning, ambiguous=ambiguous,
+            section_id=_tv_section(payloads), rating_key=show.get("rating_key"),
+            guids=show.get("guids"),
+        )
+        row["media"] = "tv"
+        row["app"] = "Sonarr"
+        row["tvdb_id"] = tvdb
+        row["folder"] = folder
+        add(row)
+
+    for item in files:
+        path = match.norm_path(item.get("path") or "")
+        if not path or not os.path.isfile(path):
+            continue
+        folder = match.norm_path(item.get("folder") or "")
+        show = shows.get(folder) or {}
+        series_row = series_by_id.get(int(show.get("series_id") or 0)) if show.get("series_id") else None
+        if series_row and path not in sonarr_paths:
+            row = _row(
+                "missing_radarr", path, _size(path),
+                show.get("title") or series_row.get("title"),
+                show.get("year") or series_row.get("year"),
+                "The episode file is on disk, and Sonarr does not track it.",
+                "Import the file into Sonarr.",
+                torrents, section_id=_tv_section(payloads),
+                rating_key=show.get("rating_key"),
+            )
+            row["media"] = "tv"
+            row["app"] = "Sonarr"
+            row["series_id"] = series_row.get("id")
+            add(row)
+            continue
+        if path not in plex_paths:
+            row = _row(
+                "missing_plex", path, _size(path),
+                show.get("title") or os.path.basename(folder),
+                show.get("year"),
+                "The episode file is on disk, and Plex has no item for it.",
+                "Scan %s in Plex." % _folder_label(path),
+                torrents, section_id=_tv_section(payloads),
+                rating_key=show.get("rating_key"),
+            )
+            row["media"] = "tv"
+            row["app"] = "Plex"
+            if series_row:
+                row["series_id"] = series_row.get("id")
+            add(row)
+
+
+def _tvdb_id(show) -> str:
+    if show.get("tvdb"):
+        return str(show.get("tvdb"))
+    for guid in list(show.get("guids") or []) + [show.get("guid") or ""]:
+        text = str(guid or "")
+        if "tvdb://" in text:
+            return text.split("tvdb://", 1)[1].split("?")[0].strip("/")
+        if text.startswith("tvdb:"):
+            return text.split(":", 1)[1]
+    return ""
+
+
+def _tv_section(payloads) -> str:
+    inventory = payloads.get("tv_files.json") or {}
+    for show in inventory.get("shows") or []:
+        if show.get("section_id"):
+            return str(show.get("section_id"))
+    return ""
+
+
+def _apply_tv(cfg, item, path) -> Dict[str, Any]:
+    group = item.get("group")
+    folder = path if os.path.isdir(path) else os.path.dirname(path)
+    if group == "missing_plex":
+        if not os.path.isfile(path):
+            return _result(item, "Failed", "The file is no longer on disk.")
+        _scan_plex(cfg, item.get("section_id"), folder)
+        return _result(item, "Needs attention", "Plex scan requested. The next sync checks that Plex sees the file.")
+    if group == "missing_radarr":
+        return _import_episode(cfg, item, path)
+    if group == "not_in_radarr":
+        series_id = _add_series(cfg, item)
+        sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key)
+        sonarr.rescan(series_id)
+        if item.get("section_id"):
+            _scan_plex(cfg, item.get("section_id"), folder)
+        return _result(item, "Needs attention", "Sonarr rescan requested. The next sync checks that Sonarr sees the files.")
+    return _result(item, "Failed", "Unknown fix.")
+
+
+def _import_episode(cfg, item, path) -> Dict[str, Any]:
+    series_id = int(item.get("series_id") or 0)
+    if series_id <= 0:
+        return _result(item, "Needs attention", "No Sonarr series is selected for this file.")
+    if not os.path.isfile(path):
+        return _result(item, "Failed", "The file is no longer on disk.")
+    sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key)
+    folder = os.path.dirname(path)
+    candidates = sonarr.manual_import(folder, series_id)
+    chosen = _pick_candidate(candidates, path)
+    if chosen is None:
+        return _result(item, "Needs attention", "Sonarr has no matching episode for this file.")
+    episodes = chosen.get("episodes") or []
+    if not episodes:
+        return _result(item, "Needs attention", "Sonarr has no matching episode for this file.")
+    rejections = chosen.get("rejections") or []
+    if rejections:
+        reason = rejections[0].get("reason") if isinstance(rejections[0], dict) else str(rejections[0])
+        return _result(item, "Needs attention", reason or "Sonarr rejected this file.")
+    sonarr.manual_import_files([{
+        "path": chosen.get("path") or path,
+        "seriesId": series_id,
+        "episodeIds": [int(ep.get("id")) for ep in episodes if ep.get("id") is not None],
+        "quality": chosen.get("quality"),
+        "languages": chosen.get("languages") or [],
+        "releaseGroup": chosen.get("releaseGroup") or "",
+        "downloadId": chosen.get("downloadId") or "",
+        "indexerFlags": chosen.get("indexerFlags") or 0,
+    }])
+    return _result(item, "Needs attention", "The import was sent. The next sync checks that Sonarr sees the file.")
+
+
+def _add_series(cfg, item) -> int:
+    sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key)
+    tvdb = str(item.get("tvdb_id") or "")
+    hits = []
+    if tvdb:
+        hits = sonarr.lookup("tvdb:%s" % tvdb)
+    if not hits:
+        hits = sonarr.lookup(str(item.get("title") or ""))
+    if not hits:
+        raise RuntimeError("Sonarr could not look up this show.")
+    if not tvdb and len(hits) > 1:
+        raise RuntimeError("More than one Sonarr show matches this title.")
+    lookup = hits[0]
+    tvdb_found = str(lookup.get("tvdbId") or "")
+    existing = [row for row in sonarr.series() if str(row.get("tvdbId") or "") == tvdb_found]
+    if existing:
+        return int(existing[0]["id"])
+    body = dict(lookup)
+    body["qualityProfileId"] = _sonarr_profile(sonarr)
+    body["rootFolderPath"] = _sonarr_root(cfg, sonarr)
+    body["seasonFolder"] = True
+    body["monitored"] = False
+    body["addOptions"] = {
+        "monitor": "none",
+        "searchForMissingEpisodes": False,
+        "searchForCutoffUnmetEpisodes": False,
+    }
+    added = sonarr.add_series(body)
+    series_id = int(added.get("id") or 0)
+    if series_id <= 0:
+        raise RuntimeError("Sonarr did not add the series.")
+    return series_id
+
+
+def _sonarr_profile(sonarr: Sonarr) -> int:
+    counts: Dict[int, int] = {}
+    for show in sonarr.series():
+        ident = int(show.get("qualityProfileId") or 0)
+        if ident:
+            counts[ident] = counts.get(ident, 0) + 1
+    if counts:
+        return max(counts, key=counts.get)
+    profiles = sonarr.quality_profiles()
+    if profiles:
+        return int(profiles[0]["id"])
+    raise RuntimeError("Sonarr has no quality profile.")
+
+
+def _sonarr_root(cfg, sonarr: Sonarr) -> str:
+    folders = sonarr.root_folders()
+    counts: Dict[str, int] = {}
+    for show in sonarr.series():
+        path = str(show.get("rootFolderPath") or "") or os.path.dirname(str(show.get("path") or ""))
+        if path:
+            counts[path] = counts.get(path, 0) + 1
+    if counts:
+        return max(counts, key=counts.get)
+    if folders:
+        return str(folders[0].get("path") or "")
+    raise RuntimeError("Sonarr has no root folder.")
 
 
 def _import_existing(cfg, item, path, movie_id: int) -> Dict[str, Any]:
@@ -563,7 +806,7 @@ def _row(group, path, size, title, year, problem, action, torrents, warning="",
          tmdb_id=None, dest="") -> Dict[str, Any]:
     path = match.norm_path(path)
     return {
-        "id": "fix-" + match.norm_path(path).replace("/", "_")[-48:],
+        "id": "fix-%s-%s" % (group, match.norm_path(path).replace("/", "_")[-40:]),
         "group": group,
         "title": title or os.path.basename(path),
         "year": int(year or 0) if str(year or "").isdigit() or isinstance(year, int) else 0,
@@ -582,7 +825,9 @@ def _row(group, path, size, title, year, problem, action, torrents, warning="",
         "tmdb_id": tmdb_id,
         "dest": dest,
         "torrent": bool(_torrent_ids(path, torrents)),
-        "poster_id": ("plex-%s" % rating_key) if rating_key else (("movie-%s" % radarr_id) if radarr_id else ""),
+        "poster_id": (("movie-%s" % radarr_id) if radarr_id else (("plex-%s" % rating_key) if rating_key else "")),
+        "media": "movie",
+        "app": "Plex" if group == "missing_plex" else "Radarr",
         "added_ts": None,
         "last_watched_ts": None,
     }
@@ -674,6 +919,17 @@ def _size(path: str) -> int:
         return 0
 
 
+def _row_bytes(path: str, files=None) -> int:
+    """Size from files that exist on disk now. Old Plex versions are ignored."""
+    paths = [match.norm_path(item) for item in (files or []) if item]
+    if path and match.norm_path(path) not in paths:
+        paths.append(match.norm_path(path))
+    sized = localdb.existing_bytes(paths)
+    if sized is not None:
+        return sized
+    return _size(path)
+
+
 def _movie_section(catalog) -> str:
     counts: Dict[str, int] = {}
     for item in catalog or []:
@@ -714,9 +970,28 @@ def _torrent_ids(path, torrents) -> List[int]:
 
 
 def confirm_summary(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    grouped = []
+    order = []
+    titles_for = {}
+    for item in items:
+        action = str(item.get("action") or "").strip()
+        title = str(item.get("title") or "Item")
+        if action not in titles_for:
+            titles_for[action] = []
+            order.append(action)
+        if title not in titles_for[action]:
+            titles_for[action].append(title)
+    for action in order:
+        titles = titles_for[action]
+        if not action:
+            grouped.extend(titles)
+        elif len(titles) == 1:
+            grouped.append("%s: %s" % (titles[0], action))
+        else:
+            grouped.append("%s — %s" % (action.rstrip("."), ", ".join(titles)))
     return {
         "count": len(items),
         "bytes": sum(int(item.get("bytes") or 0) for item in items),
-        "actions": [item.get("action") for item in items],
+        "actions": grouped,
         "undo": "These fixes cannot be undone. No files are deleted.",
     }

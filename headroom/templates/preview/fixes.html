@@ -5,7 +5,7 @@
 {% block content %}
 <header class="page-head">
   <h1>Library fixes</h1>
-  <p class="lede">Films Plex or Radarr has lost track of. A fix never deletes a file, and it cannot be undone.</p>
+  <p class="lede">Films and shows Plex, Radarr, or Sonarr has lost track of. A fix never deletes a file, and it cannot be undone.</p>
 </header>
 
 {% if not library_fixes.count %}
@@ -45,7 +45,7 @@
           <span class="art">{{ poster('movie', item.poster_url) }}</span>
           <span class="item-text">
             <span class="item-title">{{ item.title }}{% if item.year %} ({{ item.year }}){% endif %}</span>
-            <span class="item-meta"><span class="type-icon" title="Movie">{{ icon('movie') }}<span class="sr-only">Movie</span></span>{% if item.warning %} <button type="button" class="tip-btn fix-warn-btn" data-tip="{{ item.warning }}" aria-label="{{ item.warning }}">{{ icon('alert') }}</button>{% endif %}</span>
+            <span class="item-meta"><span class="type-icon" title="{{ 'TV Show' if item.media == 'tv' else 'Movie' }}">{{ icon('season' if item.media == 'tv' else 'movie') }}<span class="sr-only">{{ 'TV Show' if item.media == 'tv' else 'Movie' }}</span></span>{% if item.app %} · {{ item.app }}{% endif %}{% if item.warning %} <span class="tip-btn fix-warn-btn" data-tip="{{ item.warning }}" aria-label="{{ item.warning }}">{{ icon('alert') }}</span>{% endif %}</span>
             <span class="watch-line">{% if item.last_watched_ts %}Last watched {{ item.last_watched_ts|ago }}{% else %}Never watched{% endif %}</span>
             {% if item.added_ts %}<span class="watch-line added-line">Added {{ item.added_ts|ago }}</span>{% endif %}
           </span>

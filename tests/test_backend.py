@@ -351,8 +351,10 @@ def _sync(cfg, store):
 
 def test_live_library_matches_and_ranks(live_env, monkeypatch):
     cfg, store, mon, fake, _conf = live_env
-    # History backfill runs overnight. Keep this check on a daytime clock.
-    daytime = 1798369200  # 27 Dec 2026 12:00 UTC
+    # History backfill runs from 00:00 to 07:00 local time. A UTC noon stamp
+    # lands inside that window in timezones behind UTC, and the sync then
+    # calls get_history. Pin local noon so the check does not depend on TZ.
+    daytime = int(time.mktime((2026, 12, 27, 12, 0, 0, 0, 0, -1)))
     monkeypatch.setattr("time.time", lambda: daytime)
     result = _sync(cfg, store)
     assert result["ok"]

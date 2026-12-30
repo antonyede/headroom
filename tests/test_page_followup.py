@@ -9,7 +9,10 @@ from test_watched import _entry, _history, _movie, _payloads
 def test_reclaim_page_renders_only_the_first_rows(env):
     client = _client(env)
     body = client.get("/headroom/reclaim").data.decode("utf-8")
-    assert body.count('class="item"') <= 20
+    ranked_rows = body.count('class="item"') + body.count('class="item season-item"')
+    # First paint is the ranked page plus the kept and unranked show folds.
+    assert ranked_rows <= 32
+    assert body.count('class="item season-item"') <= 20
     assert 'id="entries-data"' in body
     assert "Free up" in body
     assert ">Free<" not in body
@@ -60,8 +63,11 @@ def test_key_user_lowers_deletability_and_recent_watch_is_protected():
     model.apply_key_users(entries, [name])
     updated = next(entry for entry in entries if entry["id"] == ranked["id"])
     assert updated["status"] == "ranked"
-    assert updated["index"] == model.reclaim_index(
-        updated["reclaim_bytes"], updated["months_idle"], updated["favourite"], True)
+    if updated["kind"] == "show":
+        assert updated["index"] == int(round(before * 0.5))
+    else:
+        assert updated["index"] == model.reclaim_index(
+            updated["reclaim_bytes"], updated["months_idle"], updated["favourite"], True)
     assert updated["index"] < before or updated["favourite"]
     assert any("key user" in note for note in updated["notes"])
     tip = model.status_tip(updated)
@@ -118,7 +124,8 @@ def test_old_plex_plays_are_not_favourites_and_name_the_viewer():
         assert entry["watchers"]
         assert entry["watchers"][0]["name"] == "Nora"
         assert entry["watchers"][0]["before_history"] is True
-        assert "before history was recorded" in entry["watchers"][0]["history"][0]["label"]
+        assert entry["watchers"][0]["history"][0]["label"] == "Played 2 times"
+        assert "before detailed history began" in entry["watchers"][0]["history_note"]
     finally:
         model.clear_runtime()
 

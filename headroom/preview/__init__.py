@@ -102,7 +102,7 @@ def json_copy(value):
 
 
 def _apply_keeps(entries):
-    stored = library.load_keeps(_cfg())
+    stored = library.load_keeps(_cfg(), _store())
     library.apply_keeps(entries, stored)
     if library.source_of(_cfg()) == "fixture":
         gone = removal.fixture_removed()
@@ -110,6 +110,26 @@ def _apply_keeps(entries):
         for entry in entries:
             if entry.get("seasons"):
                 entry["seasons"] = [s for s in entry["seasons"] if s["id"] not in gone]
+
+
+def _without_kept(oversized, entries):
+    kept = {entry["id"] for entry in entries if entry.get("kept")}
+    for entry in entries:
+        if entry.get("kept"):
+            for season in entry.get("seasons") or []:
+                kept.add(season.get("id"))
+    kept.update(library.load_keeps(_cfg(), _store()) or [])
+    out = []
+    for row in oversized:
+        item_id = str(row.get("id") or "")
+        if item_id in kept:
+            continue
+        if item_id.startswith("season-"):
+            parts = item_id.split("-")
+            if len(parts) == 3 and ("show-%s" % parts[1]) in kept:
+                continue
+        out.append(row)
+    return out
 
 
 def _align_disk_totals(data):
@@ -207,6 +227,14 @@ def _decorate_fixes(found):
         for item in group.get("items") or []:
             row = dict(item)
             poster_id = row.get("poster_id") or ""
+            if row.get("series_id") and (not poster_id or str(poster_id).startswith("plex-")):
+                poster_id = "show-%s" % row["series_id"]
+            elif row.get("radarr_id") and (not poster_id or str(poster_id).startswith("plex-")):
+                poster_id = "movie-%s" % row["radarr_id"]
+            # A Plex item that no longer points at the file cannot serve its poster.
+            elif row.get("group") == "missing_plex" and str(poster_id).startswith("plex-"):
+                poster_id = ""
+            row["poster_id"] = poster_id
             row["poster_url"] = _poster_url(poster_id) if poster_id else ""
             row["links"] = model.entry_links({
                 "kind": "movie",
@@ -307,6 +335,10 @@ def _context(active):
     entries, oversized = model.decorate(
         data["entries"], data["oversized"], links, _poster_url)
     _apply_keeps(entries)
+    oversized = _without_kept(oversized, entries)
+    data["summary"] = dict(data.get("summary") or {})
+    data["summary"]["oversized_count"] = len(oversized)
+    data["summary"]["oversized_bytes"] = sum(int(row.get("savings_bytes") or 0) for row in oversized)
     quota = dict(data["quota_raw"])
     quota["level"] = _level(data["percent_raw"])
     cfg = _cfg()
@@ -339,19 +371,37 @@ def _context(active):
 
 @bp.route("/")
 def overview():
-    return render_template(PAGES["overview"], **_context("overview"))
+    context = _context("overview")
+    seasons = model.season_list(context["entries"])
+    ranked = [row for row in context["entries"] if row.get("kind") == "movie" and row.get("status") == "ranked" and not row.get("kept")]
+    ranked.extend(row for row in seasons if row.get("status") == "ranked")
+    ranked.sort(key=lambda row: (-(row.get("index") or 0), row.get("title") or ""))
+    context["next_entries"] = ranked
+    return render_template(PAGES["overview"], **context)
 
 
 def _reclaim_page(sub="ranked"):
     context = _context("reclaim")
     context["reclaim_sub"] = sub
-    context["entry_total"] = len(context["entries"])
     season_entries = model.season_list(context["entries"])
+    ranked = [row for row in context["entries"] if row.get("kind") == "movie" and row.get("status") == "ranked"]
+    ranked.extend(row for row in season_entries if row.get("status") == "ranked")
+    ranked.sort(key=lambda row: (-(row.get("index") or 0), row.get("title") or ""))
+    # Show rows stay off the ranked list. A show is kept or left unranked as a whole.
+    folds = [row for row in context["entries"]
+             if row.get("kind") == "show" and (row.get("kept") or row.get("status") != "ranked")]
+    context["entry_total"] = len(ranked) + len(folds) + len(season_entries)
     if context["state"] == "ready":
-        context["entries"] = context["entries"][:20]
-    context["season_entries"] = season_entries
-    context["page_entries"] = [model.slim_reclaim_entry(row) for row in context["entries"]]
-    context["page_entries"].extend(season_entries)
+        context["entries"] = ranked[:20]
+    else:
+        context["entries"] = ranked
+    context["fold_entries"] = folds
+    context["season_entries"] = [row for row in season_entries if row.get("status") != "ranked"]
+    context["page_entries"] = [model.slim_reclaim_entry(row) if row.get("kind") != "season" else row
+                               for row in context["entries"]]
+    context["page_entries"].extend(
+        model.slim_reclaim_entry(row) if row.get("kind") != "season" else row for row in folds)
+    context["page_entries"].extend(context["season_entries"])
     if sub == "never" or request.args.get("view") == "never":
         context["start_never"] = True
         context["reclaim_sub"] = "never"
@@ -534,9 +584,7 @@ def oversized():
 
 @bp.route("/reclaim/large")
 def reclaim_large():
-    context = _context("reclaim")
-    context["reclaim_sub"] = "large"
-    return render_template(PAGES["oversized"], **context)
+    return redirect(url_for("preview.oversized"), code=302)
 
 
 @bp.route("/storage")
@@ -548,7 +596,6 @@ LOOK_VIEWS = {
     "incomplete": "Incomplete downloads",
     "h264": "Older format",
     "music": "Music",
-    "uhd": "4K",
     "duplicates": "Duplicates",
 }
 
@@ -557,7 +604,6 @@ LOOK_SUB = {
     "incomplete": "incomplete",
     "h264": "older",
     "music": "music",
-    "uhd": "4k",
     "duplicates": "duplicates",
 }
 
@@ -659,13 +705,91 @@ def _history_entry(item_id):
     return entry, show
 
 
+@bp.route("/reclaim/kept")
+def reclaim_kept():
+    context = _context("reclaim")
+    context["reclaim_sub"] = "kept"
+    context["kept_items"] = _kept_items(context["entries"])
+    return render_template("preview/kept.html", **context)
+
+
+def _kept_items(entries):
+    records = {row["id"]: row for row in library.load_keep_records(_cfg(), _store())}
+    found = []
+    seen = set()
+
+    def add(item, kind):
+        item_id = item.get("id")
+        if not item_id or item_id in seen or item_id not in records:
+            return
+        record = records[item_id]
+        seen.add(item_id)
+        kept_at = record.get("kept_at")
+        found.append({
+            "id": item_id,
+            "kind": kind,
+            "title": item.get("title") or item_id,
+            "subtitle": item.get("subtitle") or "",
+            "bytes": int(item.get("bytes") or 0),
+            "poster_url": item.get("poster_url"),
+            "kept_at": kept_at,
+            "kept_when": "Kept earlier" if not kept_at else model.format_day(int(kept_at)),
+            "kept_by": record.get("kept_by") or "",
+        })
+
+    for entry in entries:
+        if entry.get("kind") == "movie":
+            add(entry, "movie")
+        elif entry.get("kind") == "show":
+            add(entry, "show")
+            for season in entry.get("seasons") or []:
+                season_row = dict(season)
+                season_row["title"] = entry.get("title")
+                season_row["subtitle"] = season.get("label") or season.get("subtitle") or ""
+                season_row["poster_url"] = entry.get("poster_url")
+                add(season_row, "season")
+    for item_id, record in records.items():
+        if item_id in seen:
+            continue
+        kept_at = record.get("kept_at")
+        found.append({
+            "id": item_id,
+            "kind": "season" if item_id.startswith("season-") else ("show" if item_id.startswith("show-") else "movie"),
+            "title": item_id,
+            "subtitle": "",
+            "bytes": 0,
+            "poster_url": None,
+            "kept_at": kept_at,
+            "kept_when": "Kept earlier" if not kept_at else model.format_day(int(kept_at)),
+            "kept_by": record.get("kept_by") or "",
+        })
+    found.sort(key=lambda row: (-(row.get("kept_at") or 0), row.get("title") or ""))
+    return found
+
+
+@bp.route("/api/unkeep", methods=["POST"])
+def api_unkeep():
+    if not _check_csrf():
+        return jsonify({"error": "missing CSRF token"}), 400
+    body = request.get_json(silent=True) or {}
+    ids = body.get("ids") or []
+    if body.get("id"):
+        ids = list(ids) + [body.get("id")]
+    ids = [str(item) for item in ids if item]
+    if not ids:
+        return jsonify({"error": "id is required"}), 400
+    kept = library.unkeep_many(_cfg(), ids, _store())
+    return jsonify({"ok": True, "kept": kept})
+
+
 @bp.route("/api/replace/search")
 def api_replace_search():
     _prepare()
     item_id = str(request.args.get("id") or "")
     efficient = request.args.get("efficient") == "1"
+    swap = request.args.get("swap") == "1"
     try:
-        return jsonify(replace.search(_cfg(), item_id, efficient=efficient))
+        return jsonify(replace.search(_cfg(), item_id, efficient=efficient, swap=swap))
     except replace.ReplaceError as exc:
         return jsonify({"error": str(exc)}), exc.status
 
@@ -678,9 +802,11 @@ def api_replace_grab():
     _prepare()
     body = request.get_json(silent=True) or {}
     try:
+        episodes = body.get("episodes") if isinstance(body.get("episodes"), list) else None
         return jsonify(replace.grab(
             _cfg(), _store(), str(body.get("id") or ""),
-            str(body.get("guid") or ""), int(body.get("indexer_id") or 0)))
+            str(body.get("guid") or ""), int(body.get("indexer_id") or 0),
+            episodes=episodes))
     except replace.ReplaceError as exc:
         return jsonify({"error": str(exc)}), exc.status
     except (TypeError, ValueError):
@@ -711,9 +837,16 @@ def api_item_detail():
     item_id = str(request.args.get("id") or "")
     context = _context("reclaim")
     entry = next((row for row in context["entries"] if row["id"] == item_id), None)
+    season = None
+    if entry is None and item_id.startswith("season-"):
+        for row in context["entries"]:
+            season = next((item for item in row.get("seasons") or [] if item.get("id") == item_id), None)
+            if season is not None:
+                entry = row
+                break
     if entry is None:
         abort(404)
-    return render_template("preview/_detail.html", e=entry)
+    return render_template("preview/_detail.html", e=entry, season=season)
 
 
 @bp.route("/api/library/item-history")
@@ -807,13 +940,9 @@ def api_keep():
     _prepare()
     entries = model.library_entries()
     _apply_keeps(entries)
-    kept = [entry["id"] for entry in entries if entry.get("kept")]
-    if body.get("kept"):
-        if item_id not in kept:
-            kept.append(item_id)
-    else:
-        kept = [item for item in kept if item != item_id]
-    library.save_keeps(_cfg(), kept)
+    auth = request.authorization
+    username = auth.username if auth is not None and auth.username else None
+    kept = library.set_keep(_cfg(), item_id, bool(body.get("kept")), username, _store())
     return jsonify({"ok": True, "kept": kept})
 
 
@@ -833,7 +962,7 @@ def api_season_current():
     return jsonify({"ok": True, "id": show_id, "season": season})
 
 
-def _fix_items(ids):
+def _fix_items(ids, group=""):
     mode, error = _prepare()
     if error and mode == "live":
         raise RuntimeError(error)
@@ -841,10 +970,16 @@ def _fix_items(ids):
     found_fixes = _library_fixes(mode, data)
     wanted = set(ids or [])
     found = []
-    for group in found_fixes.get("groups") or []:
-        for item in group.get("items") or []:
-            if item.get("id") in wanted:
-                found.append(item)
+    seen = set()
+    for block in found_fixes.get("groups") or []:
+        if group and block.get("key") != group:
+            continue
+        for item in block.get("items") or []:
+            item_id = item.get("id")
+            if item_id not in wanted or item_id in seen:
+                continue
+            seen.add(item_id)
+            found.append(item)
     return found
 
 
@@ -852,9 +987,10 @@ def _fix_items(ids):
 def api_fixes_plan():
     if not _check_csrf():
         return jsonify({"error": "missing CSRF token"}), 400
-    ids = (request.get_json(silent=True) or {}).get("ids") or []
+    body = request.get_json(silent=True) or {}
+    ids = body.get("ids") or []
     try:
-        items = _fix_items(ids)
+        items = _fix_items(ids, str(body.get("group") or ""))
     except RuntimeError as exc:
         return jsonify({"error": str(exc)}), 502
     if not items:
@@ -866,10 +1002,11 @@ def api_fixes_plan():
 def api_fixes_run():
     if not _check_csrf():
         return jsonify({"error": "missing CSRF token"}), 400
-    ids = (request.get_json(silent=True) or {}).get("ids") or []
+    body = request.get_json(silent=True) or {}
+    ids = body.get("ids") or []
     mode = library.source_of(_cfg())
     try:
-        items = _fix_items(ids)
+        items = _fix_items(ids, str(body.get("group") or ""))
     except RuntimeError as exc:
         return jsonify({"error": str(exc)}), 502
     if not items:
@@ -949,6 +1086,16 @@ def _cached_art(body, content_type):
     return body, 200, headers
 
 
+@bp.route("/avatar/<user_id>")
+def avatar(user_id):
+    if library.source_of(_cfg()) != "live":
+        abort(404)
+    cached = library.avatar_bytes(_cfg(), str(user_id))
+    if not cached:
+        abort(404)
+    return _cached_art(cached[0], cached[1])
+
+
 @bp.route("/art/<entry_id>")
 def art(entry_id):
     if library.source_of(_cfg()) == "live":
@@ -970,7 +1117,7 @@ def art(entry_id):
             return _cached_art(body, content_type)
     spec = model.art_spec(entry_id)
     if spec is None:
-        abort(404)
+        spec = {"title": "Poster", "year": "", "hue": 210, "variant": 0, "kind": "movie"}
     body = render_template("preview/poster.svg", **spec)
     return _cached_art(body, "image/svg+xml")
 
