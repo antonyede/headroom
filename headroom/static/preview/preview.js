@@ -398,10 +398,13 @@
         row.setAttribute("aria-expanded", String(!open));
         var detail = document.getElementById(row.getAttribute("aria-controls"));
         detail.hidden = open;
-        if (!open) ensureDetail(detail).then(function () {
-          loadItemHistory(detail);
-          detail.scrollIntoView({ block: "nearest", behavior: "smooth" });
-        });
+        if (!open) {
+          detail.innerHTML = '<div class="row-spinner" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading details</span></div>';
+          ensureDetail(detail).then(function () {
+            loadItemHistory(detail);
+            detail.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          });
+        }
         return;
       }
       var preset = ev.target.closest("[data-preset]");
@@ -509,9 +512,16 @@
             (w.last_watched_ts ? " · last " + escapeHtml(agoLabel(w.last_watched_ts)) : "") +
             (w.before_history ? " (before history was recorded)" : "");
         }
-        html += "<li><details class=\"watcher\"><summary><span class=\"watcher-name\">" +
-          line + "</span> <span class=\"watcher-far\">" +
-          escapeHtml(rows.length && !w.before_history ? (w.progress || "") : "") + "</span></summary><div class=\"history\"><table><thead><tr>" +
+        var plays = Number(w.count || rows.length || 0);
+        var when = plays ? ("Played " + plays + (plays === 1 ? " time" : " times")) : escapeHtml(w.progress || "Played");
+        if (w.last_watched_ts) when += " · last " + escapeHtml(agoLabel(w.last_watched_ts));
+        var note = w.before_history
+          ? " <button type=\"button\" class=\"tip-btn history-note\" data-tip=\"Before history was recorded\" aria-label=\"Before history was recorded\">i</button>"
+          : "";
+        html += "<li><details class=\"watcher\"><summary><span class=\"avatar\" aria-hidden=\"true\">" +
+          escapeHtml((w.name || "?").slice(0, 1).toUpperCase()) + "</span><span class=\"watcher-name\">" +
+          escapeHtml(w.name) + note + "</span> <span class=\"watcher-when\">" +
+          when + "</span></summary><div class=\"history\"><table><thead><tr>"
           "<th scope=\"col\">Date</th>" + (episode ? "<th scope=\"col\">Episode</th>" : "") +
           "<th scope=\"col\">Watched</th></tr></thead><tbody>";
         rows.forEach(function (h) {
@@ -568,7 +578,7 @@
   }
   function defaultSeasons(e) { return seasonsLeft(e).filter(function (s) { return s["default"]; }); }
   function isRanked(e) {
-    return e.status === "ranked" && !gone(e) && (e.kind === "movie" || !!defaultSeasons(e).length);
+    return e.status === "ranked" && !gone(e) && (e.kind === "movie" || e.kind === "season" || !!defaultSeasons(e).length);
   }
   // The server ranks the untouched library, so tell it what has been kept or deleted here.
   function planUrl(base, gb, entries) {
@@ -604,8 +614,13 @@
     li.setAttribute("data-year", e.year || "");
     if (e.last_watched_ts) li.setAttribute("data-last", e.last_watched_ts);
     var kind = e.kind === "movie" ? "Movie" : "TV Show";
+    var status = e.kind === "show"
+      ? '<span class="show-status tip-btn" data-tip="' + (e.show_status === "continuing" ? "Continuing" : "Ended") +
+        '" aria-label="' + (e.show_status === "continuing" ? "Continuing" : "Ended") + '">' +
+        iconUse(e.show_status === "continuing" ? "continuing" : "ended") + "</span>"
+      : "";
     var meta = '<span class="type-icon" title="' + kind + '">' + iconUse(e.kind === "movie" ? "movie" : "season") +
-      '<span class="sr-only">' + kind + "</span></span>" +
+      '<span class="sr-only">' + kind + "</span></span>" + status +
       (e.kind !== "movie" && e.reclaim_label ? " " + escapeHtml(e.reclaim_label) : "");
     var watch = e.never ? "Never watched" : (e.last_watched_ts ? "Last watched · " + agoLabel(e.last_watched_ts) : "Watched");
     var tip = escapeHtml(e.status_tip || "");
@@ -716,7 +731,7 @@
       $$("[data-season]", li).forEach(function (s) { if (store.removed[s.getAttribute("data-season")]) s.remove(); });
       var score = $("[data-score]", li);
       return { e: e, id: e.id, li: li, order: order, check: $("[data-select]", li), keep: $("[data-keep]", li),
-        score: score, tip: score.getAttribute("data-tip") };
+        score: score, tip: score ? score.getAttribute("data-tip") : "" };
     });
     var byId = {};
     rows.forEach(function (r) { byId[r.id] = r; });
@@ -736,8 +751,8 @@
       return set;
     }
     function units(e) {
-      if (e.kind === "movie") {
-        return store.removed[e.id] ? [] : [{ id: e.id, bytes: e.bytes, kind: "movies", torrent: e.torrent, last: e.last_watched_ts }];
+      if (e.kind === "movie" || e.kind === "season") {
+        return store.removed[e.id] ? [] : [{ id: e.id, bytes: e.bytes, kind: e.kind === "season" ? "tv" : "movies", torrent: e.torrent, last: e.last_watched_ts }];
       }
       var set = picks(e);
       return seasonsLeft(e).filter(function (s) { return set[s.id]; }).map(function (s) {
@@ -759,17 +774,21 @@
       var e = r.e, u = units(e), bytes = sum(u, "bytes"), disk = onDisk(e), ranked = isRanked(e), kept = isKept(e);
       var usual = e.kind === "movie" ? e.bytes : sum(defaultSeasons(e), "bytes");
       var shown = bytes || usual || disk;
-      $("[data-size]", r.li).textContent = (!shown && e.size_label) ? e.size_label : fmtSize(shown);
-      $("[data-size-note]", r.li).textContent = ranked ? "Deletability " + e.index.toLocaleString() : (e.status === "new" ? "protected" : "not ranked");
+      var sizeNode = $("[data-size]", r.li);
+      if (sizeNode) sizeNode.textContent = (!shown && e.size_label) ? e.size_label : fmtSize(shown);
+      var noteNode = $("[data-size-note]", r.li);
+      if (noteNode) noteNode.textContent = ranked ? "Deletability " + e.index.toLocaleString() : (e.status === "new" ? "protected" : "not ranked");
       var tip = e.status_tip || r.tip;
-      if (!ranked && e.status === "ranked") tip = "Not ranked: nothing before the current season";
+      if (!ranked && e.status === "ranked") tip = "Not ranked: only the airing and latest seasons are left";
       if (e.kind === "show" && bytes && bytes !== usual) {
         tip += "\nYour choice: " + fmtSize(bytes) + " of " + fmtSize(disk) + " on disk";
       }
-      setTip(r.score, tip);
+      if (r.score) setTip(r.score, tip);
       r.check.disabled = !u.length || kept;
-      r.keep.setAttribute("aria-pressed", String(kept));
-      setTip(r.keep, kept ? "Kept. Press to put it back on the list." : "Keep: leave it off the list");
+      if (r.keep) {
+        r.keep.setAttribute("aria-pressed", String(kept));
+        setTip(r.keep, kept ? "Kept. Press to put it back on the list." : "Keep: leave it off the list");
+      }
       if (e.kind === "show") paintSeasons(r, u);
     }
 
@@ -796,8 +815,8 @@
       var text = !u.length ? "Tick the seasons to delete." :
         wholeShow(e) ? "Deletes every season and stops Sonarr downloading more." :
         "Deletes " + seasonLabel(numbers) + "." +
-          (inPlay ? " Includes a season still being watched or not yet reached." :
-            stays ? " Current and upcoming seasons stay." : "");
+          (inPlay ? " Includes an airing or latest season." :
+            stays ? " Airing and latest seasons stay." : "");
       var note = $("[data-action-note]", r.li);
       if (note && note.textContent !== text) note.textContent = text;
     }
@@ -819,7 +838,7 @@
         lists[group].appendChild(r.li);
         if (!group) position++;
         paintRow(r);
-        var show = (type === "all" || e.kind === type) && (!neverOnly || e.never) &&
+        var show = (type === "all" ? e.kind !== "season" : e.kind === type) && (!neverOnly || e.never) &&
           (!query || e.title.toLowerCase().indexOf(query) >= 0);
         if (show && !group) {
           matched++;
@@ -1001,6 +1020,7 @@
           var picked = chosen[r.id] || picks(r.e);
           seasons = Object.keys(picked);
         }
+        if (r.e.kind === "season") return { id: r.e.show_id, seasons: [r.id] };
         return { id: r.id, seasons: seasons };
       });
     }
@@ -1466,7 +1486,7 @@
         "L" + p(r0, a1) + "A" + r0 + " " + r0 + " 0 " + large + " 0 " + p(r0, a0) + "Z";
     }
 
-    var RINGS = [[46, 72], [74, 99]];
+    var RINGS = [[40, 60], [62, 82], [84, 99]];
 
     function show(node, note) {
       center.textContent = "";
@@ -1533,7 +1553,7 @@
         var radii = RINGS[depth - 1];
         var p = svgEl("path", { d: sector(angle, angle + span, radii[0], radii[1]) }, svg);
         p.style.fill = color(cat, depth, i);
-        p.setAttribute("data-tip", child.name + " · " + fmtSize(child.bytes));
+        p.setAttribute("data-tip", (child.tip ? child.name + " · " + child.tip : child.name) + " · " + fmtSize(child.bytes));
         var id = idOf(child), childPath = path.concat(child);
         arcs[id] = p;
         p.addEventListener("pointerenter", function () { hot(id, child); });
@@ -1594,6 +1614,7 @@
           color(trail.length ? (trail[0].key || child.key) : (child.key || "other"), 1, i);
         row.appendChild(sw);
         row.appendChild(el("span", "name", child.name));
+        if (child.tip) row.setAttribute("data-tip", child.tip);
         row.appendChild(el("span", "size", fmtSize(child.bytes)));
         if (canZoom(child)) {
           row.type = "button";
@@ -1613,7 +1634,94 @@
     draw();
   }
 
+  function initDuplicates() {
+    var button = $("[data-duplicate-review]");
+    var dock = $("[data-duplicate-dock]");
+    var sheet = $("[data-duplicate-sheet]");
+    if (!button || !dock || !sheet) return;
+    var status = $("[data-duplicate-status]");
+    var pending = [];
+
+    function picked() { return $$("[data-duplicate]:checked"); }
+    function paint() {
+      var rows = picked();
+      dock.hidden = !rows.length;
+      $("[data-duplicate-count]").textContent = rows.length + " selected";
+      keepClearOfDock(dock);
+    }
+    $$("[data-duplicate]").forEach(function (input) {
+      input.addEventListener("change", paint);
+    });
+    var all = $("[data-select-all-duplicates]");
+    if (all) all.addEventListener("change", function () {
+      $$("[data-duplicate]").forEach(function (input) { input.checked = all.checked; });
+      paint();
+    });
+    var clear = $("[data-duplicate-clear]");
+    if (clear) clear.addEventListener("click", function () {
+      $$("[data-duplicate]").forEach(function (input) { input.checked = false; });
+      if (all) all.checked = false;
+      paint();
+    });
+    $$("[data-duplicate-close]").forEach(function (btn) {
+      btn.addEventListener("click", function () { sheet.close(); });
+    });
+    button.addEventListener("click", function () {
+      var ids = picked().map(function (input) { return input.value; });
+      if (!ids.length) {
+        if (status) status.textContent = "Select at least one copy.";
+        return;
+      }
+      if (!canDelete()) {
+        if (status) status.textContent = document.body.getAttribute("data-delete-tip") || "Deletion is off until an admin password is set.";
+        return;
+      }
+      pending = ids.map(function (id) { return { id: id }; });
+      button.disabled = true;
+      postJson(button.getAttribute("data-plan"), { items: pending })
+        .then(function (plan) {
+          button.disabled = false;
+          $("[data-duplicate-heading]").textContent = "Permanently delete " + plural(plan.count, "copy") + "?";
+          $("[data-duplicate-sheet-text]").textContent = "This removes only the selected file and frees " + fmtSize(plan.bytes) + ". The other copy stays.";
+          var names = $("[data-duplicate-names]");
+          names.textContent = "";
+          (plan.items || []).forEach(function (item) {
+            var li = el("li");
+            li.textContent = item.title;
+            names.appendChild(li);
+          });
+          $("[data-duplicate-confirm]").textContent = "Delete " + plural(plan.count, "copy");
+          sheet.showModal();
+        })
+        .catch(function (err) {
+          button.disabled = false;
+          if (status) status.textContent = err.message || "Couldn’t prepare the deletion. Try again.";
+        });
+    });
+    $("[data-duplicate-confirm]").addEventListener("click", function () {
+      var confirmBtn = $("[data-duplicate-confirm]");
+      confirmBtn.disabled = true;
+      postJson(button.getAttribute("data-delete"), { items: pending })
+        .then(function (result) {
+          confirmBtn.disabled = false;
+          sheet.close();
+          pending.forEach(function (item) {
+            var input = document.querySelector('[data-duplicate][value="' + item.id + '"]');
+            if (input) input.closest("li").remove();
+          });
+          paint();
+          if (status) status.textContent = "Deleted " + plural(result.count || pending.length, "copy") +
+            ". Freed " + fmtSize(result.bytes || 0) + ".";
+        })
+        .catch(function (err) {
+          confirmBtn.disabled = false;
+          if (status) status.textContent = err.message || "Couldn’t delete those copies. Try again.";
+        });
+    });
+  }
+
   function initLook() {
+    initDuplicates();
     var button = $("[data-partial-review]");
     var dock = $("[data-partial-dock]");
     var sheet = $("[data-partial-sheet]");
@@ -2386,13 +2494,6 @@
   }
   if (page === "reclaim") {
     initReclaim();
-    document.addEventListener("change", function (event) {
-      var select = event.target.closest("[data-current-season]");
-      if (!select) return;
-      postJson("api/season-current", { id: select.getAttribute("data-show"), season: +select.value })
-        .then(function () { window.location.reload(); })
-        .catch(function () {});
-    });
   }
   if (page === "oversized") initOversized();
   if (page === "storage") {

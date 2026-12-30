@@ -7,6 +7,7 @@ reconcile hour, or on Refresh now. Page requests never call the services.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -295,7 +296,8 @@ def _build_view(payloads: Dict[str, Any], now: int, store=None, cfg: Optional[Co
         if store is not None:
             previous = (store.library_meta() or {}).get("view")
         model.set_live(True)
-        model.use_runtime(dict(payloads or {}), int(now))
+        payloads = _with_disk_movies(cfg, store, dict(payloads or {}))
+        model.use_runtime(payloads, int(now))
         if cfg is not None:
             model._RUNTIME["settings"] = {
                 "h264_min_bytes": int(cfg.h264_min_gb * (1024 ** 3)),
@@ -524,6 +526,10 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
         movies = Radarr(cfg.radarr_url, cfg.radarr_api_key).movies()
         _reuse_collections(movies, state.get("movies") or [])
         series = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key).series()
+        payloads_before = state.get("payloads") or {}
+        episode_cache = _refresh_episode_cache(
+            Sonarr(cfg.sonarr_url, cfg.sonarr_api_key), series,
+            (payloads_before.get("sonarr_episodes.json") or {}), full=False)
         tautulli = Tautulli(cfg.tautulli_url, cfg.tautulli_api_key)
         page, history_done = _pull_history(cfg, store, tautulli, incremental_only=bool(state.get("history_complete")))
         latest = store.history_latest_key()
@@ -544,6 +550,7 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
                 (payloads or {}).get("_torrents"),
                 plex_items, plex_sections,
             )
+            payloads["sonarr_episodes.json"] = episode_cache
             state["payloads"] = payloads
         elif page and payloads and payloads.get("get_history.json"):
             payloads = dict(payloads)
@@ -551,6 +558,11 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
             flags = dict(payloads.get("preview_flags.json") or {})
             flags["history_incomplete"] = False
             payloads["preview_flags.json"] = flags
+            payloads["sonarr_episodes.json"] = episode_cache
+            state["payloads"] = payloads
+        elif payloads is not None:
+            payloads = dict(payloads)
+            payloads["sonarr_episodes.json"] = episode_cache
             state["payloads"] = payloads
         meta_calls = servarr.call_count() - meta_before
         unchanged = (
@@ -560,6 +572,7 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
             and _same_matches(state.get("series") or [], series)
             and not page
             and meta_calls == 0
+            and episode_cache == (payloads_before.get("sonarr_episodes.json") or {})
         )
         stamp = int(now if now is not None else time.time())
         if unchanged:
@@ -722,6 +735,8 @@ def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], L
             movie["hasFile"] = True
     _fill_collections(radarr, movies)
     series = sonarr.series()
+    previous = ((store.library_state() or {}).get("payloads") or {}).get("sonarr_episodes.json") or {}
+    episode_cache = _refresh_episode_cache(sonarr, series, previous, full=full)
 
     libraries = tautulli.libraries()
     movies_media = []  # type: List[Dict]
@@ -740,9 +755,75 @@ def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], L
     store.save_library_state(plex_source=plex_source)
     torrents, torrent_rows = _torrent_flags(cfg, movies, series, store)
     remember_plex_server_id(cfg, tautulli)
-    return _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
-                     users, libraries, history_done, torrents, torrent_rows, plex_items,
-                     plex_sections)
+    payloads, movies, series = _assemble(
+        cfg, store, tautulli, movies, series, movies_media, shows_media,
+        users, libraries, history_done, torrents, torrent_rows, plex_items,
+        plex_sections)
+    payloads["sonarr_episodes.json"] = episode_cache
+    return payloads, movies, series
+
+
+def _series_fingerprint(show: Dict) -> List:
+    seasons = []
+    for season in show.get("seasons") or []:
+        stats = season.get("statistics") or {}
+        seasons.append([
+            season.get("seasonNumber"), stats.get("episodeFileCount"),
+            stats.get("episodeCount"), stats.get("totalEpisodeCount"),
+            stats.get("nextAiring"), stats.get("previousAiring"), stats.get("sizeOnDisk"),
+        ])
+    return [show.get("status"), seasons]
+
+
+def _summarise_episodes(episodes: List[Dict], fingerprint, now: int) -> Dict[str, Any]:
+    seasons = {}
+    for episode in episodes or []:
+        number = int(episode.get("seasonNumber") or 0)
+        if number <= 0:
+            continue
+        slot = seasons.setdefault(str(number), {"first": None, "last": None, "unaired": 0, "more_due": False})
+        stamp = episode.get("airDateUtc") or episode.get("airDate")
+        ts = model.parse_ts(stamp) if stamp else None
+        if ts and ts <= now:
+            if slot["first"] is None or ts < slot["first"]:
+                slot["first"] = ts
+            if slot["last"] is None or ts > slot["last"]:
+                slot["last"] = ts
+        else:
+            slot["unaired"] += 1
+            slot["more_due"] = True
+    return {"fingerprint": fingerprint, "fetched_at": now, "seasons": seasons}
+
+
+def _refresh_episode_cache(sonarr: Sonarr, series: List[Dict], previous: Dict, full: bool) -> Dict:
+    """Episode air dates, one Sonarr call per series whose files or airing changed.
+
+    A series whose statistics match the cache is left alone, unless a full sync
+    finds the cache older than a day.
+    """
+    cache = dict(previous or {})
+    now = int(time.time())
+    keep = set()
+    for show in series or []:
+        sid = str(show.get("id") or "")
+        if not sid:
+            continue
+        keep.add(sid)
+        fingerprint = _series_fingerprint(show)
+        old = cache.get(sid) or {}
+        stale = now - int(old.get("fetched_at") or 0) >= 86400
+        if old.get("fingerprint") == fingerprint and old.get("seasons") is not None and not (full and stale):
+            continue
+        try:
+            episodes = sonarr.episodes(int(show["id"]))
+        except ServiceError as exc:
+            log.warning("Sonarr episodes for %s failed: %s", sid, exc)
+            continue
+        cache[sid] = _summarise_episodes(episodes, fingerprint, now)
+    for sid in list(cache):
+        if sid not in keep:
+            cache.pop(sid, None)
+    return cache
 
 
 def _payload_rows(payloads, name: str) -> List[Dict]:
@@ -787,6 +868,7 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
             plex_for_show[int(hit["id"])] = row
             hit["_plex_key"] = str(row.get("rating_key") or "")
             hit["_thumb"] = thumb or _plex_thumb(row)
+    _adopt_plex_files(movies, plex_for_movie)
 
     movie_title = {}
     for movie in movies:
@@ -864,6 +946,7 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
         "directories.json": {"ts": int(time.time()), "total": 0, "root_path": "",
                              "root": {"bytes": 0, "children": {}}},
         "plex_movies.json": _untracked_movies(movies, plex_items, plex_for_movie, plex_sections, mappings),
+        "movie_copies.json": _movie_copies(movies, plex_items, mappings),
         "season_overrides.json": _season_overrides(cfg),
         "plex_watch.json": _plex_watch_payload(plex_items),
         "episodes.json": _episode_rows(series, plex_items, plex_for_show),
@@ -1077,11 +1160,14 @@ def _episode_rows(series, plex_items, plex_for_show) -> List[Dict]:
 
 def _look_payload(cfg, plex_sections, torrent_rows=None) -> Dict[str, Any]:
     roots = []
+    movie_roots = []
     for section in plex_sections or []:
         if _section_kind(section) == "music":
             roots.extend(section.get("roots") or [])
+        if _section_kind(section) == "movies":
+            movie_roots.extend(section.get("roots") or [])
     music = _music_artists(roots)
-    incomplete = _incomplete_files(cfg, torrent_rows)
+    incomplete = _incomplete_files(cfg, torrent_rows, movie_roots)
     return {"incomplete": incomplete, "music": music}
 
 
@@ -1131,12 +1217,13 @@ def _music_artists(roots: List[str]) -> Dict[str, Any]:
     return {"bytes": total, "files": files, "artists": artists}
 
 
-def _incomplete_files(cfg, torrent_rows=None) -> List[Dict]:
+def _incomplete_files(cfg, torrent_rows=None, movie_roots=None) -> List[Dict]:
     roots = []
     scan = os.path.expanduser(cfg.scan_path or "")
-    for root in list(space.download_roots(scan)) + ([scan] if scan else []):
+    for root in list(space.download_roots(scan)) + list(movie_roots or []) + ([scan] if scan else []):
         if root and os.path.isdir(root) and root not in roots:
             roots.append(root)
+    movie_roots = [match.norm_path(path) for path in (movie_roots or []) if path]
     active = _claimed_download_paths(torrent_rows)
     found = []
     seen = set()
@@ -1150,7 +1237,9 @@ def _incomplete_files(cfg, torrent_rows=None) -> List[Dict]:
                 if not lower.endswith(suffixes):
                     continue
                 full = os.path.realpath(os.path.join(dirpath, name))
-                if full in seen or _path_claimed(full, active):
+                in_movies = any(full == base or full.startswith(base + os.sep) for base in movie_roots)
+                # A finished torrent can still name an old .part in the Movies folder.
+                if full in seen or (_path_claimed(full, active) and not in_movies):
                     continue
                 seen.add(full)
                 try:
@@ -1388,11 +1477,73 @@ def _plex_identity(item: Dict, mappings) -> set:
     return ids
 
 
-def _untracked_movies(movies, plex_items, plex_for_movie, plex_sections, mappings=None) -> List[Dict]:
-    matched = {str(row.get("rating_key") or "") for row in plex_for_movie.values()}
-    known = set()
+def _movie_file_ok(movie: Dict) -> bool:
+    info = movie.get("movieFile") or {}
+    path = str(info.get("path") or "")
+    size = int(info.get("size") or movie.get("sizeOnDisk") or 0)
+    if not path and not movie.get("hasFile"):
+        return False
+    if size <= 0 and not path:
+        return False
+    if path and os.path.isabs(path) and not localdb.file_present(path):
+        return False
+    return bool(path or size > 0)
+
+
+def _adopt_plex_files(movies, plex_for_movie) -> None:
+    """When Radarr has no usable file, the Plex file on disk is the movie's file."""
     for movie in movies or []:
-        known.update(_movie_identity(movie))
+        if _movie_file_ok(movie):
+            continue
+        plex = (plex_for_movie or {}).get(int(movie["id"])) or {}
+        files = [path for path in (plex.get("files") or []) if path and localdb.file_present(path)]
+        if not files:
+            continue
+        size = int(plex.get("size") or 0)
+        if size <= 0:
+            try:
+                size = os.path.getsize(files[0])
+            except OSError:
+                size = 0
+        if size <= 0:
+            continue
+        movie["hasFile"] = True
+        movie["sizeOnDisk"] = size
+        movie["movieFile"] = {"path": files[0], "size": size}
+        movie["_from_plex_file"] = True
+
+
+def _file_token(prefix: str, path: str) -> str:
+    digest = hashlib.sha1(match.norm_path(path).encode("utf-8", "replace")).hexdigest()[:16]
+    return "%s-%s" % (prefix, digest)
+
+
+def _radarr_matches(movies, item, mappings) -> List[Dict]:
+    """Radarr movies that are the same film as this Plex item."""
+    plex_ids = _plex_identity(item, mappings)
+    title = match.norm_title(item.get("title") or "")
+    folders = {
+        match.norm_path(os.path.dirname(match.rewrite_path(path, mappings)))
+        for path in item.get("files") or [] if path
+    }
+    hits = []
+    for movie in movies or []:
+        if _movie_identity(movie) & plex_ids:
+            hits.append(movie)
+            continue
+        folder = match.norm_path(movie.get("path") or "")
+        if title and folder and folder in folders and title == match.norm_title(movie.get("title") or ""):
+            hits.append(movie)
+    return hits
+
+
+def _untracked_movies(movies, plex_items, plex_for_movie, plex_sections, mappings=None) -> List[Dict]:
+    linked = {}
+    for movie in movies or []:
+        plex = (plex_for_movie or {}).get(int(movie["id"])) or {}
+        key = str(plex.get("rating_key") or "")
+        if key:
+            linked[key] = movie
     movie_sections = {
         str(section.get("id"))
         for section in (plex_sections or [])
@@ -1403,23 +1554,19 @@ def _untracked_movies(movies, plex_items, plex_for_movie, plex_sections, mapping
         if item.get("metadata_type") not in (1, "1"):
             continue
         key = str(item.get("rating_key") or "")
-        if not key or key in matched:
+        if not key:
             continue
-        plex_ids = _plex_identity(item, mappings)
-        if plex_ids & known:
-            continue
-        folders = {match.norm_path(os.path.dirname(match.rewrite_path(path, mappings)))
-                   for path in item.get("files") or []}
-        title = match.norm_title(item.get("title") or "")
-        if any(("path:" + folder) in known and title == match.norm_title(movie.get("title") or "")
-               for folder in folders for movie in movies or []):
+        # A Radarr match hides the Plex row only when Radarr already has a file.
+        # A match with no file, or a different copy, still leaves this file to chart.
+        candidates = [linked[key]] if key in linked else _radarr_matches(movies, item, mappings)
+        if any(_movie_file_ok(movie) for movie in candidates):
             continue
         section = str(item.get("library_section_id") or "")
         if movie_sections and section and section not in movie_sections:
             continue
         files = list(item.get("files") or [])
         size = int(item.get("size") or 0)
-        if not files or size <= 0 or item.get("deleted_at"):
+        if not files or size <= 0:
             continue
         rows.append({
             "id": "plex-%s" % key,
@@ -1435,6 +1582,143 @@ def _untracked_movies(movies, plex_items, plex_for_movie, plex_sections, mapping
             "guids": list(item.get("guids") or []),
         })
     return rows
+
+
+VIDEO_EXT = (".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".m2ts", ".mpg", ".mpeg")
+EXTRA_WORDS = ("sample", "trailer", "/extras/", "/featurettes/", "/behind the scenes/")
+
+
+def _accounted_movie_paths(movies, plex_items, mappings) -> set:
+    paths = set()
+    for movie in movies or []:
+        path = match.norm_path(((movie.get("movieFile") or {}).get("path")) or "")
+        if path:
+            paths.add(path)
+    for item in (plex_items or {}).values():
+        if item.get("metadata_type") not in (1, "1"):
+            continue
+        for path in item.get("files") or []:
+            paths.add(match.norm_path(match.rewrite_path(path, mappings)))
+    return paths
+
+
+def _movie_copies(movies, plex_items, mappings) -> List[Dict]:
+    """Second files of a film Radarr already charts under another path."""
+    copies = []
+    seen = set()
+    for movie in movies or []:
+        path = match.norm_path(((movie.get("movieFile") or {}).get("path")) or "")
+        if path and _movie_file_ok(movie):
+            seen.add(path)
+    for item in (plex_items or {}).values():
+        if item.get("metadata_type") not in (1, "1"):
+            continue
+        primary = ""
+        title = item.get("title") or "Film"
+        for movie in _radarr_matches(movies, item, mappings):
+            path = match.norm_path(((movie.get("movieFile") or {}).get("path")) or "")
+            if path and _movie_file_ok(movie):
+                primary = path
+                title = movie.get("title") or title
+                break
+        if not primary:
+            continue
+        files = [match.norm_path(match.rewrite_path(path, mappings))
+                 for path in (item.get("files") or []) if path]
+        for path in files:
+            if path == primary or path in seen:
+                continue
+            seen.add(path)
+            try:
+                size = os.path.getsize(path) if os.path.isfile(path) else 0
+            except OSError:
+                size = 0
+            if size <= 0:
+                continue
+            copies.append({
+                "id": _file_token("copy", path),
+                "title": title,
+                "path": path,
+                "bytes": size,
+                "files": [path],
+                "kind": "copy",
+            })
+    return copies
+
+
+def _with_disk_movies(cfg, store, payloads: Dict[str, Any]) -> Dict[str, Any]:
+    if cfg is None or store is None:
+        return payloads
+    space_view = payloads.get("space.json") or {}
+    roots = ((space_view.get("roots") or {}).get("movies") or [])
+    found = disk_movie_rows(
+        cfg, store, payloads.get("radarr_movies.json") or [],
+        {}, cfg.library_path_map, roots)
+    # Plex paths already stored on untracked rows count as accounted.
+    known = set()
+    for row in payloads.get("plex_movies.json") or []:
+        for path in row.get("files") or []:
+            known.add(match.norm_path(path))
+    for movie in payloads.get("radarr_movies.json") or []:
+        path = match.norm_path(((movie.get("movieFile") or {}).get("path")) or "")
+        if path:
+            known.add(path)
+    copies = list(payloads.get("movie_copies.json") or [])
+    for copy in copies:
+        for path in copy.get("files") or []:
+            known.add(match.norm_path(path))
+    loose = [row for row in found["loose"] if match.norm_path((row.get("files") or [""])[0]) not in known]
+    payloads["plex_movies.json"] = list(payloads.get("plex_movies.json") or []) + loose
+    payloads["movie_copies.json"] = copies
+    payloads["movie_extras.json"] = {"bytes": found["extras_bytes"]}
+    # Second copies are charted as their own files so the Movies ring adds up.
+    for copy in copies:
+        payloads["plex_movies.json"].append({
+            "id": copy["id"], "title": "%s · second copy" % copy["title"],
+            "year": 0, "bytes": copy["bytes"], "files": copy["files"],
+            "path": os.path.dirname(copy["path"]), "added_at": None,
+            "guids": [], "rating_key": "", "second_copy": True,
+        })
+    return payloads
+
+
+def disk_movie_rows(cfg, store, movies, plex_items, mappings, movie_roots) -> Dict[str, List]:
+    """Video files from the last scan that the library list does not already chart."""
+    report = store.reclaim_report() if store is not None else None
+    root = str((report or {}).get("scan_root") or getattr(cfg, "scan_path", "") or "")
+    accounted = _accounted_movie_paths(movies, plex_items, mappings)
+    copies = []
+    loose = []
+    extras_bytes = 0
+    roots = [match.norm_path(path) for path in (movie_roots or []) if path]
+    for row in (report or {}).get("videos") or []:
+        rel, size = row[0], int(row[1] or 0)
+        path = match.norm_path(rel if os.path.isabs(rel) else os.path.join(root, rel))
+        if roots and not any(path == base or path.startswith(base + os.sep) for base in roots):
+            continue
+        lower = path.lower()
+        if lower.endswith(".part"):
+            continue
+        if any(word in lower for word in EXTRA_WORDS) or "/sample" in lower:
+            extras_bytes += size
+            continue
+        if path in accounted:
+            continue
+        name = os.path.splitext(os.path.basename(path))[0]
+        loose.append({
+            "id": _file_token("disk", path),
+            "rating_key": "",
+            "title": name,
+            "year": 0,
+            "bytes": size,
+            "added_at": row[2] if len(row) > 2 else None,
+            "path": os.path.dirname(path),
+            "files": [path],
+            "section_id": "",
+            "guids": [],
+            "disk_only": True,
+        })
+    return {"loose": loose, "copies": copies, "extras_bytes": extras_bytes}
 
 
 def _category_events(movies, series, untracked, space_view, junk_bytes: int) -> List[List]:
@@ -1993,6 +2277,7 @@ def _paths_hit(paths: List[str], torrents: List[Dict]) -> bool:
 
 POSTER_MISS_SECONDS = 86400
 POSTER_MAX_BYTES = 8 * 1024 * 1024
+_POSTER_FETCH = threading.BoundedSemaphore(3)
 
 
 def poster_bytes(cfg: Config, store, entry_id: str) -> Optional[Tuple[bytes, str]]:
@@ -2018,10 +2303,20 @@ def poster_bytes(cfg: Config, store, entry_id: str) -> Optional[Tuple[bytes, str
             missed_at = 0
         if time.time() - missed_at < POSTER_MISS_SECONDS:
             return None
-    try:
-        index = cached_index(cfg, store)
-    except LibraryError:
+    # A burst of uncached posters must not occupy every Waitress thread.
+    if not _POSTER_FETCH.acquire(blocking=False):
         return None
+    try:
+        try:
+            index = cached_index(cfg, store)
+        except LibraryError:
+            return None
+        return _fetch_poster(cfg, index, entry_id, body_path, type_path, miss_path)
+    finally:
+        _POSTER_FETCH.release()
+
+
+def _fetch_poster(cfg, index, entry_id, body_path, type_path, miss_path):
     for fetch in _poster_fetches(cfg, index, entry_id):
         try:
             body, content_type = fetch()
@@ -2335,16 +2630,21 @@ def _filter_stamp(cfg: Optional[Config], store) -> Tuple:
     )
 
 
-def library_guard(cfg: Optional[Config], store) -> Dict[str, Any]:
+def library_guard(cfg: Optional[Config], store, walk: bool = True) -> Dict[str, Any]:
     """Paths, titles and inodes that leftovers must not list.
 
     Sonarr and Radarr paths are not enough. Plex library roots, and every
     file Plex knows about, are library content even when no *arr manages them.
+    Page requests pass walk=False and use the last saved guard, or paths only.
     """
     stamp = _filter_stamp(cfg, store)
     cached = _GUARD_CACHE.get("guard")
     if cached is not None and _GUARD_CACHE.get("key") == stamp:
         return cached
+    if not walk:
+        if cached is not None:
+            return cached
+        return _paths_only_guard(cfg, store)
     state = store.library_state() if store is not None else None
     movies = list((state or {}).get("movies") or [])
     series = list((state or {}).get("series") or [])
@@ -2364,7 +2664,7 @@ def library_guard(cfg: Optional[Config], store) -> Dict[str, Any]:
     paths.extend(plex_paths)
     paths.extend(plex_files)
     inodes = set()
-    for root in paths:
+    for root in paths if walk else []:
         if not root:
             continue
         if os.path.isfile(root):
@@ -2418,7 +2718,36 @@ def _plex_library_paths(cfg: Optional[Config]) -> Tuple[List[str], List[str]]:
     return roots, files
 
 
-def clean_leftover_report(report: Optional[Dict], cfg: Config, store) -> Optional[Dict]:
+def _paths_only_guard(cfg: Optional[Config], store) -> Dict[str, Any]:
+    """Library paths and titles without walking every file. Safe on a request."""
+    state = store.library_state() if store is not None else None
+    movies = list((state or {}).get("movies") or [])
+    series = list((state or {}).get("series") or [])
+    paths = []
+    titles = set()
+    for movie in movies:
+        if movie.get("path"):
+            paths.append(match.norm_path(movie.get("path")))
+        if movie.get("title"):
+            titles.add(match.norm_title(movie.get("title")))
+    for show in series:
+        if show.get("path"):
+            paths.append(match.norm_path(show.get("path")))
+        if show.get("title"):
+            titles.add(match.norm_title(show.get("title")))
+    plex_paths, plex_files = _plex_library_paths(cfg)
+    paths.extend(plex_paths)
+    paths.extend(plex_files)
+    seen = set()
+    unique = []
+    for path in paths:
+        if path and path not in seen:
+            seen.add(path)
+            unique.append(path)
+    return {"paths": unique, "titles": titles, "inodes": set()}
+
+
+def clean_leftover_report(report: Optional[Dict], cfg: Config, store, walk: bool = True) -> Optional[Dict]:
     """Re-apply library exclusion to a cached leftover list.
 
     The stored scan may predate the current filter, and its paths are relative
@@ -2438,7 +2767,7 @@ def clean_leftover_report(report: Optional[Dict], cfg: Config, store) -> Optiona
     folders = list(leftovers.get("folders") or [])
     if folders:
         items = [item for item in items if _under_download_folder(item.get("path") or "", folders, root)]
-    guard = library_guard(cfg, store)
+    guard = library_guard(cfg, store, walk=walk)
     leftovers["items"] = transmission.without_library(items, guard, root=root)
     cleaned = dict(report)
     cleaned["leftovers"] = leftovers

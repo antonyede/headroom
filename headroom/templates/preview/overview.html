@@ -143,6 +143,16 @@
       </a>
     </li>
     {% endif %}
+    {% if look.duplicates and look.duplicates.count %}
+    <li>
+      <a class="row" href="{{ url_for('preview.look', kind='duplicates') }}">
+        <span class="tile tile-plain">{{ icon('movie') }}</span>
+        <span class="row-text"><span class="row-title">Duplicates</span><span class="row-sub">{{ look.duplicates.count }} extra copies</span></span>
+        <span class="row-value">{{ look.duplicates.bytes|compact }}</span>
+        {{ icon('chevron', 'row-chevron') }}
+      </a>
+    </li>
+    {% endif %}
     {% if look.incomplete.count %}
     <li>
       <a class="row" href="{{ url_for('preview.look', kind='incomplete') }}">

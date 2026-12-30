@@ -209,6 +209,8 @@ class FakeServices:
             return FakeResponse(self.series)
         if method == "GET" and path.endswith("/api/v3/episodefile"):
             return FakeResponse(EPISODES)
+        if method == "GET" and path.endswith("/api/v3/episode"):
+            return FakeResponse([])
         if method == "PUT" and path.endswith("/api/v3/series/21"):
             self.series = json.loads(body.decode("utf-8"))
             return FakeResponse(self.series)
@@ -628,6 +630,8 @@ class LargeLibrary(FakeServices):
     def _sonarr(self, method, parts, body):
         if method == "GET" and parts.path.endswith("/api/v3/series"):
             return FakeResponse(self.shows)
+        if method == "GET" and parts.path.endswith("/api/v3/episode"):
+            return FakeResponse([])
         raise AssertionError("unexpected sonarr " + method + " " + parts.path)
 
     def _radarr(self, method, parts):
