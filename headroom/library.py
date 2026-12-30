@@ -16,7 +16,7 @@ import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import categories, fixes, localdb, match, servarr, space, transmission
+from . import categories, fixes, localdb, match, servarr, space, transmission, tvfiles
 from .config import Config
 from .preview import model
 from .radarr import Radarr
@@ -297,6 +297,7 @@ def _build_view(payloads: Dict[str, Any], now: int, store=None, cfg: Optional[Co
             previous = (store.library_meta() or {}).get("view")
         model.set_live(True)
         payloads = _with_disk_movies(cfg, store, dict(payloads or {}))
+        payloads = _with_tv_files(payloads)
         from . import fixes
         payloads["library_fixes"] = fixes.detect(payloads, getattr(cfg, "library_path_map", None))
         model.use_runtime(payloads, int(now))
@@ -554,6 +555,7 @@ def hourly(cfg: Config, store, now: Optional[int] = None) -> Dict[str, Any]:
                 plex_items, plex_sections,
             )
             payloads["sonarr_episodes.json"] = episode_cache
+            payloads["sonarr_files.json"] = _sonarr_files_from_cache(episode_cache)
             state["payloads"] = payloads
         elif page and payloads and payloads.get("get_history.json"):
             payloads = dict(payloads)
@@ -753,6 +755,7 @@ def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], L
             shows_media.extend(tautulli.library_media(section))
 
     users = _load_users(cfg, tautulli)
+    _cache_avatars(cfg, tautulli, users)
     movies_media, shows_media, plex_source, plex_items, plex_sections = _enrich_from_plex(cfg, movies_media, shows_media)
     _fresh, history_done = _pull_history(cfg, store, tautulli, incremental_only=bool((store.library_state() or {}).get("history_complete")))
     store.save_library_state(plex_source=plex_source)
@@ -763,6 +766,7 @@ def _sync(cfg: Config, store, full: bool) -> Tuple[Dict[str, Any], List[Dict], L
         users, libraries, history_done, torrents, torrent_rows, plex_items,
         plex_sections)
     payloads["sonarr_episodes.json"] = episode_cache
+    payloads["sonarr_files.json"] = _sonarr_files_from_cache(episode_cache)
     return payloads, movies, series
 
 
@@ -795,7 +799,13 @@ def _summarise_episodes(episodes: List[Dict], fingerprint, now: int) -> Dict[str
         else:
             slot["unaired"] += 1
             slot["more_due"] = True
-    return {"fingerprint": fingerprint, "fetched_at": now, "seasons": seasons}
+    paths = []
+    for episode in episodes or []:
+        info = episode.get("episodeFile") or {}
+        path = match.norm_path(info.get("path") or "")
+        if path:
+            paths.append(path)
+    return {"fingerprint": fingerprint, "fetched_at": now, "seasons": seasons, "files": paths}
 
 
 def _refresh_episode_cache(sonarr: Sonarr, series: List[Dict], previous: Dict, full: bool) -> Dict:
@@ -815,10 +825,11 @@ def _refresh_episode_cache(sonarr: Sonarr, series: List[Dict], previous: Dict, f
         fingerprint = _series_fingerprint(show)
         old = cache.get(sid) or {}
         stale = now - int(old.get("fetched_at") or 0) >= 86400
-        if old.get("fingerprint") == fingerprint and old.get("seasons") is not None and not (full and stale):
+        if (old.get("fingerprint") == fingerprint and old.get("seasons") is not None
+                and old.get("files") is not None and not (full and stale)):
             continue
         try:
-            episodes = sonarr.episodes(int(show["id"]))
+            episodes = sonarr.episodes(int(show["id"]), include_file=True)
         except ServiceError as exc:
             log.warning("Sonarr episodes for %s failed: %s", sid, exc)
             continue
@@ -853,7 +864,7 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
     plex_for_show = {}
     if plex_items:
         _link_managers(movies, series, plex_items, movies_media, shows_media, mappings,
-                       plex_for_movie, plex_for_show)
+                       plex_for_movie, plex_for_show, tvfiles.tv_roots(plex_sections, series))
     else:
         for row in movies_media:
             hit, thumb = _match_row(store, tautulli, row, "movie", movies, movie_by_id,
@@ -930,6 +941,7 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
     if torrents is None or torrent_rows is None:
         torrents, torrent_rows = _torrent_flags(cfg, movies, series, store)
     quota = _quota(store, movies, series)
+    payloads_tv = _tv_inventory(plex_sections, series, plex_items, mappings)
     payloads = {
         "radarr_movies.json": movies,
         "sonarr_series.json": series,
@@ -952,7 +964,10 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
                              "root": {"bytes": 0, "children": {}}},
         "plex_movies.json": _untracked_movies(movies, plex_items, plex_for_movie, plex_sections, mappings),
         "plex_catalog.json": fixes.catalog_rows(plex_items),
-        "movie_copies.json": _movie_copies(movies, plex_items, mappings),
+        "tv_files.json": payloads_tv,
+        "movie_copies.json": _with_tv_copies(
+            _movie_copies(movies, plex_items, mappings),
+            payloads_tv),
         "season_overrides.json": _season_overrides(cfg),
         "plex_watch.json": _plex_watch_payload(plex_items),
         "episodes.json": _episode_rows(series, plex_items, plex_for_show),
@@ -968,8 +983,17 @@ def _assemble(cfg, store, tautulli, movies, series, movies_media, shows_media,
     return payloads, movies, series
 
 
+def _sonarr_files_from_cache(cache) -> List[Dict[str, Any]]:
+    rows = []
+    for sid, item in (cache or {}).items():
+        for path in (item or {}).get("files") or []:
+            if path:
+                rows.append({"series_id": int(sid), "path": match.norm_path(path)})
+    return rows
+
+
 def _link_managers(movies, series, plex_items, movies_media, shows_media, mappings,
-                  plex_for_movie, plex_for_show):
+                  plex_for_movie, plex_for_show, tv_roots=None):
     """Link each Radarr movie and Sonarr show to one Plex item.
 
     External ids from tag_type 314 win, then file paths, then a unique title
@@ -985,7 +1009,7 @@ def _link_managers(movies, series, plex_items, movies_media, shows_media, mappin
     _link_kind(movies, movie_rows, "movie", mappings, media_by_key, plex_for_movie,
                {"tmdb": "tmdbId", "imdb": "imdbId"})
     _link_kind(series, show_rows, "show", mappings, media_by_key, plex_for_show,
-               {"tvdb": "tvdbId", "imdb": "imdbId", "tmdb": "tmdbId"})
+               {"tvdb": "tvdbId", "imdb": "imdbId", "tmdb": "tmdbId"}, tv_roots)
 
 
 def _catalog(plex_items, metadata_type: int) -> List[Dict]:
@@ -1010,9 +1034,10 @@ def _catalog(plex_items, metadata_type: int) -> List[Dict]:
     return rows
 
 
-def _link_kind(managers, plex_rows, kind, mappings, media_by_key, bucket, fields):
+def _link_kind(managers, plex_rows, kind, mappings, media_by_key, bucket, fields, tv_roots=None):
     by_guid = {}
     by_path = {}
+    roots = [match.norm_path(root) for root in (tv_roots or []) if root]
     for row in plex_rows:
         for guid_kind, ident in match.guids_from_metadata(row).items():
             by_guid.setdefault((guid_kind, ident), []).append(row)
@@ -1020,9 +1045,14 @@ def _link_kind(managers, plex_rows, kind, mappings, media_by_key, bucket, fields
             rewritten = match.rewrite_path(path, mappings)
             by_path.setdefault(rewritten, row)
             parent = os.path.dirname(rewritten)
-            by_path.setdefault(parent, row)
             if kind == "show":
-                by_path.setdefault(os.path.dirname(parent), row)
+                folder = tvfiles.show_folder(rewritten, roots) if roots else parent
+                if folder and folder not in roots:
+                    by_path.setdefault(folder, row)
+                elif parent and parent not in roots:
+                    by_path.setdefault(parent, row)
+            else:
+                by_path.setdefault(parent, row)
     taken = set()
     for manager in managers:
         hit = _manager_plex_hit(manager, plex_rows, by_guid, by_path, mappings, kind, fields, taken)
@@ -1141,7 +1171,7 @@ def _episode_rows(series, plex_items, plex_for_show) -> List[Dict]:
             episode = int(episode)
         except (TypeError, ValueError):
             continue
-        if number <= 0 or episode <= 0:
+        if number < 0 or episode <= 0:
             continue
         rows.append({
             "id": "episode-%s-%s-%s" % (show_id, number, episode),
@@ -1149,7 +1179,7 @@ def _episode_rows(series, plex_items, plex_for_show) -> List[Dict]:
             "season": number,
             "episode": episode,
             "title": item.get("title") or ("Episode %d" % episode),
-            "bytes": int(item.get("size") or 0),
+            "bytes": _disk_or_reported(item),
         })
     # One row per episode. A second Plex item for the same episode would
     # otherwise make the chart season larger than Reclaim.
@@ -1164,16 +1194,36 @@ def _episode_rows(series, plex_items, plex_for_show) -> List[Dict]:
     return rows
 
 
+def _tv_inventory(plex_sections, series, plex_items, mappings) -> Dict[str, Any]:
+    roots = tvfiles.tv_roots(plex_sections, series)
+    shows = tvfiles.plex_show_rows(plex_items, mappings)
+    return tvfiles.walk(roots, series, shows, mappings)
+
+
+def _with_tv_copies(copies, inventory) -> List[Dict]:
+    rows = list(copies or [])
+    seen = {match.norm_path(path) for row in rows for path in (row.get("files") or [])}
+    for row in (inventory or {}).get("duplicates") or []:
+        path = match.norm_path(row.get("path") or "")
+        if path and path not in seen:
+            rows.append(row)
+            seen.add(path)
+    return rows
+
+
 def _look_payload(cfg, plex_sections, torrent_rows=None) -> Dict[str, Any]:
     roots = []
     movie_roots = []
+    tv_roots = []
     for section in plex_sections or []:
         if _section_kind(section) == "music":
             roots.extend(section.get("roots") or [])
         if _section_kind(section) == "movies":
             movie_roots.extend(section.get("roots") or [])
+        if _section_kind(section) == "tv":
+            tv_roots.extend(section.get("roots") or [])
     music = _music_artists(roots)
-    incomplete = _incomplete_files(cfg, torrent_rows, movie_roots)
+    incomplete = _incomplete_files(cfg, torrent_rows, movie_roots, tv_roots)
     return {"incomplete": incomplete, "music": music}
 
 
@@ -1223,10 +1273,11 @@ def _music_artists(roots: List[str]) -> Dict[str, Any]:
     return {"bytes": total, "files": files, "artists": artists}
 
 
-def _incomplete_files(cfg, torrent_rows=None, movie_roots=None) -> List[Dict]:
+def _incomplete_files(cfg, torrent_rows=None, movie_roots=None, tv_roots=None) -> List[Dict]:
     roots = []
     scan = os.path.expanduser(cfg.scan_path or "")
-    for root in list(space.download_roots(scan)) + list(movie_roots or []) + ([scan] if scan else []):
+    for root in (list(space.download_roots(scan)) + list(movie_roots or [])
+                 + list(tv_roots or []) + ([scan] if scan else [])):
         if root and os.path.isdir(root) and root not in roots:
             roots.append(root)
     movie_roots = [match.norm_path(path) for path in (movie_roots or []) if path]
@@ -1234,32 +1285,51 @@ def _incomplete_files(cfg, torrent_rows=None, movie_roots=None) -> List[Dict]:
     found = []
     seen = set()
     suffixes = (".part", ".cyberducksegment")
+
+    def add_partial(full, name, size):
+        in_movies = any(full == base or full.startswith(base + os.sep) for base in movie_roots)
+        # A finished torrent can still name an old .part in the Movies folder.
+        if full in seen or (_path_claimed(full, active) and not in_movies):
+            return
+        if size < 10 * 1024 * 1024:
+            return
+        seen.add(full)
+        found.append({
+            "id": "partial-%d" % (len(found) + 1),
+            "name": name,
+            "path": full,
+            "bytes": size,
+        })
+
     for root in roots:
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-            dirnames[:] = [name for name in dirnames if not name.startswith(".")
-                           and not os.path.islink(os.path.join(dirpath, name))]
+            keep = []
+            for name in dirnames:
+                full_dir = os.path.join(dirpath, name)
+                if name.startswith(".") or os.path.islink(full_dir):
+                    continue
+                if name.lower().endswith(".cyberducksegment"):
+                    size = 0
+                    for walk_dir, _walk_names, walk_files in os.walk(full_dir, followlinks=False):
+                        for filename in walk_files:
+                            try:
+                                size += os.path.getsize(os.path.join(walk_dir, filename))
+                            except OSError:
+                                continue
+                    add_partial(os.path.realpath(full_dir), name, size)
+                    continue
+                keep.append(name)
+            dirnames[:] = keep
             for name in filenames:
                 lower = name.lower()
                 if not lower.endswith(suffixes):
                     continue
                 full = os.path.realpath(os.path.join(dirpath, name))
-                in_movies = any(full == base or full.startswith(base + os.sep) for base in movie_roots)
-                # A finished torrent can still name an old .part in the Movies folder.
-                if full in seen or (_path_claimed(full, active) and not in_movies):
-                    continue
-                seen.add(full)
                 try:
                     size = os.path.getsize(full)
                 except OSError:
                     continue
-                if size < 10 * 1024 * 1024:
-                    continue
-                found.append({
-                    "id": "partial-%d" % (len(found) + 1),
-                    "name": name,
-                    "path": full,
-                    "bytes": size,
-                })
+                add_partial(full, name, size)
     found.sort(key=lambda row: -row["bytes"])
     for index, row in enumerate(found, 1):
         row["id"] = "partial-%d" % index
@@ -1322,6 +1392,26 @@ def _years_close(left, right) -> bool:
         return str(left) == str(right)
 
 
+def _disk_or_reported(item) -> int:
+    files = list(item.get("files") or [])
+    sized = localdb.existing_bytes(files)
+    if sized is not None:
+        return sized
+    return int(item.get("size") or 0)
+
+
+def _season_disk_size(item, kids) -> int:
+    files = []
+    for kid in kids or []:
+        files.extend(kid.get("files") or [])
+    if not files:
+        files = list(item.get("files") or [])
+    sized = localdb.existing_bytes(files)
+    if sized is not None:
+        return sized
+    return int(item.get("size") or 0) or sum(int(kid.get("size") or 0) for kid in kids)
+
+
 def _season_media_rows(plex_items, plex_for_show, series) -> List[Dict[str, Any]]:
     """Season size and duration from Plex, for shows Sonarr has no files for."""
     if not plex_items:
@@ -1344,7 +1434,7 @@ def _season_media_rows(plex_items, plex_for_show, series) -> List[Dict[str, Any]
             continue
         parent = str(item.get("parent_id") or "")
         kids = episodes.get(str(item.get("rating_key") or ""), [])
-        size = int(item.get("size") or 0) or sum(int(kid.get("size") or 0) for kid in kids)
+        size = _season_disk_size(item, kids)
         duration = localdb.item_duration(item.get("duration")) or sum(
             localdb.item_duration(kid.get("duration")) for kid in kids)
         if size <= 0 and duration <= 0:
@@ -1502,10 +1592,13 @@ def _adopt_plex_files(movies, plex_for_movie) -> None:
         if _movie_file_ok(movie):
             continue
         plex = (plex_for_movie or {}).get(int(movie["id"])) or {}
-        files = [path for path in (plex.get("files") or []) if path and localdb.file_present(path)]
+        files = localdb.present_files(
+            [path for path in (plex.get("files") or []) if path and localdb.file_present(path)])
         if not files:
             continue
-        size = int(plex.get("size") or 0)
+        size = localdb.existing_bytes(files)
+        if size is None:
+            size = int(plex.get("size") or 0)
         if size <= 0:
             try:
                 size = os.path.getsize(files[0])
@@ -1570,8 +1663,10 @@ def _untracked_movies(movies, plex_items, plex_for_movie, plex_sections, mapping
         section = str(item.get("library_section_id") or "")
         if movie_sections and section and section not in movie_sections:
             continue
-        files = list(item.get("files") or [])
-        size = int(item.get("size") or 0)
+        files = localdb.present_files(list(item.get("files") or []))
+        size = localdb.existing_bytes(files)
+        if size is None:
+            size = int(item.get("size") or 0)
         if not files or size <= 0:
             continue
         rows.append({
@@ -1652,6 +1747,28 @@ def _movie_copies(movies, plex_items, mappings) -> List[Dict]:
     return copies
 
 
+def _with_tv_files(payloads: Dict[str, Any]) -> Dict[str, Any]:
+    """Refresh the TV disk walk so sizes follow files that exist now."""
+    inventory = payloads.get("tv_files.json") or {}
+    roots = inventory.get("roots") or []
+    if not roots:
+        return payloads
+    series = payloads.get("sonarr_series.json") or []
+    shows = []
+    for row in inventory.get("shows") or []:
+        if row.get("rating_key") or row.get("in_plex"):
+            shows.append({
+                "rating_key": row.get("rating_key") or "",
+                "title": row.get("title") or "",
+                "year": row.get("year") or 0,
+                "files": [item.get("path") for item in row.get("files") or []],
+                "path": row.get("folder") or "",
+            })
+    payloads["tv_files.json"] = tvfiles.walk(roots, series, shows, None)
+    payloads["movie_copies.json"] = _with_tv_copies(payloads.get("movie_copies.json"), payloads["tv_files.json"])
+    return payloads
+
+
 def _with_disk_movies(cfg, store, payloads: Dict[str, Any]) -> Dict[str, Any]:
     if cfg is None or store is None:
         return payloads
@@ -1679,6 +1796,8 @@ def _with_disk_movies(cfg, store, payloads: Dict[str, Any]) -> Dict[str, Any]:
     payloads["movie_extras.json"] = {"bytes": found["extras_bytes"]}
     # Second copies are charted as their own files so the Movies ring adds up.
     for copy in copies:
+        if copy.get("media") == "tv" or str(copy.get("id") or "").startswith("tvcopy-"):
+            continue
         payloads["plex_movies.json"].append({
             "id": copy["id"], "title": "%s · second copy" % copy["title"],
             "year": 0, "bytes": copy["bytes"], "files": copy["files"],
@@ -2053,6 +2172,52 @@ def _in_history_window(cfg, now: Optional[int] = None) -> bool:
 def _clock_minutes(value: str) -> int:
     hour, minute = value.split(":")
     return int(hour) * 60 + int(minute)
+
+
+def _cache_avatars(cfg, tautulli, users) -> None:
+    folder = os.path.join(os.path.expanduser(cfg.data_dir), "avatars")
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError:
+        return
+    for row in users or []:
+        ident = row.get("user_id")
+        thumb = str(row.get("thumb") or row.get("user_thumb") or "")
+        if ident in (None, "") or not thumb:
+            continue
+        dest = os.path.join(folder, "%s.img" % ident)
+        if os.path.isfile(dest) and os.path.getsize(dest) > 0:
+            continue
+        try:
+            body, _content_type = tautulli.poster(thumb, width=64, height=64)
+        except Exception:
+            continue
+        if not body:
+            continue
+        try:
+            with open(dest, "wb") as fh:
+                fh.write(body)
+        except OSError:
+            continue
+
+
+def avatar_bytes(cfg, user_id: str):
+    path = os.path.join(os.path.expanduser(cfg.data_dir), "avatars", "%s.img" % user_id)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "rb") as fh:
+            body = fh.read()
+    except OSError:
+        return None
+    kind = "image/jpeg"
+    if body.startswith(b"\x89PNG"):
+        kind = "image/png"
+    elif body.startswith(b"GIF"):
+        kind = "image/gif"
+    elif body[:4] == b"RIFF":
+        kind = "image/webp"
+    return body, kind
 
 
 def _load_users(cfg, tautulli) -> List[Dict]:

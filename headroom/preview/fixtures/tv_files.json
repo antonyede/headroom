@@ -1,0 +1,34 @@
+{
+  "roots": [],
+  "files": [],
+  "plex_paths": [],
+  "duplicates": [
+    {
+      "id": "tvcopy-lantern-s01e02",
+      "title": "The Lantern District · S01E02",
+      "path": "/home/preview/files/TV/The Lantern District/Season 1/The.Lantern.District.S01E02.1080p.mkv",
+      "bytes": 1840000000,
+      "files": ["/home/preview/files/TV/The Lantern District/Season 1/The.Lantern.District.S01E02.1080p.mkv"],
+      "kind": "copy",
+      "media": "tv"
+    }
+  ],
+  "shows": [
+    {
+      "folder": "/home/preview/files/TV/Solar System",
+      "title": "Solar System",
+      "year": 2024,
+      "series_id": null,
+      "rating_key": "88001",
+      "tvdb": "",
+      "bytes": 5368709120,
+      "managed": false,
+      "in_plex": true,
+      "files": [
+        {"path": "/home/preview/files/TV/Solar System/Solar.System.S01E01.mkv", "bytes": 2147483648, "folder": "/home/preview/files/TV/Solar System", "season": 1, "episode": 1, "name": "Solar.System.S01E01.mkv"},
+        {"path": "/home/preview/files/TV/Solar System/Solar.System.S01E02.mkv", "bytes": 2147483648, "folder": "/home/preview/files/TV/Solar System", "season": 1, "episode": 2, "name": "Solar.System.S01E02.mkv"},
+        {"path": "/home/preview/files/TV/Solar System/Specials/Solar.System.S00E01.mkv", "bytes": 1073741824, "folder": "/home/preview/files/TV/Solar System", "season": 0, "episode": 1, "name": "Solar.System.S00E01.mkv"}
+      ]
+    }
+  ]
+}

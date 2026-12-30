@@ -121,6 +121,8 @@
   // "Season 1", "Seasons 1–3", "Seasons 1, 3 and 4".
   function seasonLabel(numbers) {
     var n = numbers.slice().sort(function (a, b) { return a - b; });
+    var specials = n.length > 0 && n[0] <= 0;
+    if (specials) n = n.filter(function (x) { return x > 0; });
     var runs = [];
     n.forEach(function (x) {
       var last = runs[runs.length - 1];
@@ -131,8 +133,11 @@
       if (r[1] - r[0] >= 2) parts.push(r[0] + "–" + r[1]);
       else { parts.push(String(r[0])); if (r[1] !== r[0]) parts.push(String(r[1])); }
     });
-    var text = parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts[0];
-    return (n.length === 1 ? "Season " : "Seasons ") + text;
+    var text = parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : (parts[0] || "");
+    var seasons = n.length ? (n.length === 1 ? "Season " : "Seasons ") + text : "";
+    if (specials && seasons) return "Specials and " + seasons;
+    if (specials) return "Specials";
+    return seasons;
   }
 
   /* ---------- remembered choices ---------- */
@@ -500,7 +505,7 @@
         var item = box.closest(".item");
         var watched = item && item.getAttribute("data-last");
         box.innerHTML = watched
-          ? '<p class="card-sub">Unknown user · Played · last ' + escapeHtml(agoLabel(watched)) + " (before history was recorded)</p>"
+          ? '<p class="card-sub">Unknown user · Watched · last ' + escapeHtml(dayLabel(watched)) + "</p>"
           : '<p class="card-sub">No one in the household has played this.</p>';
         box.dataset.pending = "0";
         return;
@@ -509,30 +514,27 @@
       watchers.forEach(function (w) {
         var rows = w.history || [];
         var episode = rows.some(function (h) { return h.episode; });
-        var line = escapeHtml(w.name);
-        if (w.before_history || !(rows.length)) {
-          line = escapeHtml(w.name) + " · " + escapeHtml(w.progress || "Played") +
-            (w.last_watched_ts ? " · last " + escapeHtml(agoLabel(w.last_watched_ts)) : "") +
-            (w.before_history ? " (before history was recorded)" : "");
-        }
-        var plays = Number(w.count || rows.length || 0);
-        var when = plays ? ("Played " + plays + (plays === 1 ? " time" : " times")) : escapeHtml(w.progress || "Played");
-        if (w.last_watched_ts) when += " · last " + escapeHtml(agoLabel(w.last_watched_ts));
+        var plays = Number(w.count || 0);
+        var when = plays ? (plays + (plays === 1 ? " play" : " plays")) : escapeHtml(w.progress || "Watched");
+        if (w.last_watched_ts) when += " · last " + escapeHtml(dayLabel(w.last_watched_ts));
         var note = w.before_history
-          ? " <button type=\"button\" class=\"tip-btn history-note\" data-tip=\"Before history was recorded\" aria-label=\"Before history was recorded\">i</button>"
+          ? " <button type=\"button\" class=\"tip-btn history-note\" data-tip=\"" + escapeHtml(w.history_note || "From Plex: the last time this person watched it, before detailed history began") + "\" aria-label=\"About this watch\">" +
+            "<svg class=\"icon\" aria-hidden=\"true\" focusable=\"false\"><use href=\"#i-info\"/></svg></button>"
           : "";
-        html += "<li><details class=\"watcher\"><summary><span class=\"avatar\" aria-hidden=\"true\">" +
-          escapeHtml((w.name || "?").slice(0, 1).toUpperCase()) + "</span><span class=\"watcher-name\">" +
-          escapeHtml(w.name) + note + "</span> <span class=\"watcher-when\">" +
-          when + "</span></summary><div class=\"history\"><table><thead><tr>"
-          "<th scope=\"col\">Date</th>" + (episode ? "<th scope=\"col\">Episode</th>" : "") +
-          "<th scope=\"col\">Watched</th></tr></thead><tbody>";
+        var face = w.avatar
+          ? "<img src=\"" + escapeHtml(w.avatar) + "\" alt=\"\">"
+          : escapeHtml((w.name || "?").slice(0, 1).toUpperCase());
+        html += "<li><details class=\"watcher\"><summary><span class=\"avatar\" style=\"--hue:" +
+          escapeHtml(String(w.hue || 0)) + "\" aria-hidden=\"true\">" + face +
+          "</span><span class=\"watcher-name\">" + escapeHtml(w.name) + note +
+          "</span><span class=\"watcher-when\">" + when +
+          "</span></summary><div class=\"history\"><ul class=\"history-plays\">";
         rows.forEach(function (h) {
-          html += "<tr><td>" + escapeHtml(dayLabel(h.ts)) + "</td>" +
-            (episode ? "<td>" + escapeHtml(h.episode || "–") + "</td>" : "") +
-            "<td>" + escapeHtml(h.label || (h.complete ? "Watched" : (h.percent ? "Stopped at " + h.percent + "%" : "Started"))) + "</td></tr>";
+          html += "<li><span>" + escapeHtml(dayLabel(h.ts)) + "</span>" +
+            (episode ? "<span>" + escapeHtml(h.episode || "") + "</span>" : "") +
+            "<span>" + escapeHtml(h.label || (h.complete ? "Watched" : (h.percent ? "Stopped at " + h.percent + "%" : "Started"))) + "</span></li>";
         });
-        html += "</tbody></table></div></details></li>";
+        html += "</ul></div></details></li>";
       });
       html += "</ul>";
       box.innerHTML = html;

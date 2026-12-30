@@ -530,9 +530,9 @@ def test_deleted_or_missing_plex_files_are_not_ranked(tmp_path):
     db.close()
     items = localdb.read_plex_items(str(plex))
     assert items["1"]["files"] == [str(present)]
-    assert items["1"]["size"] == 33320
+    assert items["1"]["size"] == 4
     assert items["2"]["files"] == [str(present)]
-    assert items["2"]["size"] == 4000
+    assert items["2"]["size"] == 4
     assert items["3"]["files"] == []
     assert items["3"]["size"] == 0
 

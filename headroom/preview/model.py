@@ -180,6 +180,16 @@ def parse_ts(value: Any) -> Optional[int]:
     return int(dt.timestamp())
 
 
+def _avatar_url(name: str) -> str:
+    if not _RUNTIME.get("live"):
+        return ""
+    for row in _rows("get_users_table.json"):
+        label = row.get("friendly_name") or row.get("username") or ""
+        if label == name and row.get("user_id") not in (None, ""):
+            return "/avatar/%s" % row.get("user_id")
+    return ""
+
+
 def user_hue(name: str) -> int:
     total = 0
     for ch in name:
@@ -644,6 +654,154 @@ def localdb_file_present(path: str) -> bool:
     return localdb.file_present(path)
 
 
+def season_label(number) -> str:
+    try:
+        value = int(number or 0)
+    except (TypeError, ValueError):
+        value = 0
+    return "Specials" if value <= 0 else "Season %d" % value
+
+
+def _tv_inventory() -> Optional[Dict[str, Any]]:
+    data = _optional_payload("tv_files.json", None)
+    if not isinstance(data, dict) or not (data.get("shows") or data.get("roots")):
+        return None
+    return data
+
+
+def _tv_show_for(series: Dict) -> Optional[Dict[str, Any]]:
+    inventory = _tv_inventory()
+    if inventory is None:
+        return None
+    folder = match.norm_path(series.get("path") or "")
+    sid = series.get("id")
+    for show in inventory.get("shows") or []:
+        if sid is not None and show.get("series_id") == sid:
+            return show
+        if folder and match.norm_path(show.get("folder") or "") == folder:
+            return show
+    roots = [match.norm_path(root) for root in (inventory.get("roots") or []) if root]
+    if not roots or not folder or not any(folder == root or folder.startswith(root + os.sep) for root in roots):
+        return None
+    return {"files": [], "folder": folder, "bytes": 0}
+
+
+def _season_number(row: Dict) -> int:
+    if row.get("season") is None:
+        return 1
+    try:
+        return int(row.get("season"))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _tv_season_disk(series: Dict, number: int) -> Optional[Tuple[int, int]]:
+    show = _tv_show_for(series)
+    if show is None:
+        return None
+    rows = [row for row in (show.get("files") or []) if _season_number(row) == int(number)]
+    return sum(int(row.get("bytes") or 0) for row in rows), len(rows)
+
+
+def _blank_season(season_id: str, number: int, size: int, files: int, added: int, runtime: int) -> Dict[str, Any]:
+    return {
+        "id": season_id, "number": number, "bytes": size, "episodes": files,
+        "role": "past", "selectable": True, "default": False,
+        "new": False, "note": "",
+        "last_watched_ts": None, "added_ts": added,
+        "torrent": season_id in _torrent_ids(),
+        "quality": "", "codec": "",
+        "_airing": False, "_plays": 0,
+        "_air_from": None, "_air_to": None, "_unaired": 0, "_more_due": False,
+        "_resolution": "",
+        "_runtime_min": estimate_runtime("season", runtime * files if runtime > 0 else 0, 0, files or 1),
+        "_favourite": False, "_never": True, "_once": False,
+        "_watchers": [], "_names": [],
+    }
+
+
+def _add_disk_seasons(series, seasons, added, runtime) -> None:
+    show = _tv_show_for(series)
+    if show is None:
+        return
+    have = {int(season.get("number") or 0) for season in seasons}
+    numbers = sorted({_season_number(row) for row in (show.get("files") or [])})
+    for number in numbers:
+        if number in have:
+            continue
+        size, files = _tv_season_disk(series, number) or (0, 0)
+        if size <= 0:
+            continue
+        seasons.append(_blank_season(
+            "season-%s-%s" % (series.get("id"), number), number, size, files, added, runtime))
+    seasons.sort(key=lambda season: int(season.get("number") or 0))
+
+
+def _add_unmanaged_shows(entries, kept, no_poster, torrents) -> None:
+    inventory = _tv_inventory()
+    if inventory is None:
+        return
+    managed = {match.norm_path(entry.get("path") or "") for entry in entries if entry.get("kind") == "show"}
+    # Paths on entries are home-relative. Compare disk folders from the inventory.
+    managed_folders = set()
+    for series in _load("sonarr_series.json"):
+        folder = match.norm_path(series.get("path") or "")
+        if folder:
+            managed_folders.add(folder)
+    for show in inventory.get("shows") or []:
+        folder = match.norm_path(show.get("folder") or "")
+        if not folder or folder in managed_folders or show.get("managed"):
+            continue
+        if int(show.get("bytes") or 0) <= 0:
+            continue
+        key = str(show.get("rating_key") or "")
+        show_id = ("plex-show-%s" % key) if key else ("disk-show-%s" % folder.replace("/", "_")[-32:])
+        seasons = []
+        numbers = sorted({_season_number(row) for row in (show.get("files") or [])})
+        added = clock()
+        for number in numbers:
+            rows = [row for row in show.get("files") or [] if _season_number(row) == number]
+            size = sum(int(row.get("bytes") or 0) for row in rows)
+            if size <= 0:
+                continue
+            seasons.append(_blank_season(
+                "season-%s-%s" % (show_id, number), number, size, len(rows), added, 0))
+        if not seasons:
+            continue
+        _assign_roles(seasons, "ended")
+        for season in seasons:
+            season["default"] = season["role"] == "past" and len(seasons) > 1
+            season["tag"] = _season_tag(season)
+            season["index"] = reclaim_index(season["bytes"], months_idle(added), False) if season["role"] == "past" else None
+            season["months_idle"] = months_idle(added)
+        ranked = [season for season in seasons if season.get("index") is not None]
+        entries.append({
+            "id": show_id, "kind": "show", "title": show.get("title") or os.path.basename(folder),
+            "year": int(show.get("year") or 0),
+            "bytes": sum(season["bytes"] for season in seasons),
+            "reclaim_bytes": sum(season["bytes"] for season in seasons if season.get("default")),
+            "status": "ranked" if ranked else "protected",
+            "rank": None,
+            "index": max((season["index"] for season in ranked), default=None),
+            "months_idle": months_idle(added), "basis": "added", "basis_ts": added,
+            "favourite": False, "kept": show_id in kept, "never": True,
+            "history_incomplete": False, "history_pending": False,
+            "added_ts": added, "added_note": "Oldest episode file",
+            "last_watched_ts": None, "torrent": show_id in torrents,
+            "notes": ["In Plex, not in Sonarr."] if key else ["On disk, not in Sonarr or Plex."],
+            "watchers": [], "manager": "Plex" if key else "", "monitored": False,
+            "quality": "", "codec": "", "path": home_path(folder),
+            "episodes": sum(season["episodes"] for season in seasons),
+            "poster_key": None if show_id in no_poster else show_id,
+            "links_src": {"rating_key": key, "alias_keys": [], "torrent": False},
+            "show_status": "ended", "size_label": "",
+            "seasons": [_public_season(season) for season in seasons],
+            "files": [row.get("path") for row in (show.get("files") or []) if row.get("path")],
+            "_favourite": False, "_inactive_only": False, "_abandoned": False, "_plays": 0,
+            "_active": [],
+        })
+
+
 def favourite_cutoff() -> int:
     """Plays before Tautulli history, or older than three years, do not make a favourite."""
     cutoff = clock() - FAVOURITE_MAX_AGE
@@ -677,21 +835,36 @@ def _plex_only_watchers(last: Optional[int], play_count: int, watch: Dict[str, A
     watchers = []
     for row in rows:
         name = str(row.get("name") or "Unknown user")
-        count = int(row.get("view_count") or play_count or 0)
+        raw_count = row.get("view_count")
+        if raw_count in (None, ""):
+            raw_count = play_count
+        try:
+            count = int(raw_count or 0)
+        except (TypeError, ValueError):
+            count = 0
         when = parse_ts(row.get("last_viewed_at")) or last
-        played = "Played once" if count == 1 else "Played %d times" % max(count, 1)
+        if count == 1:
+            played = "Played 1 time"
+        elif count > 1:
+            played = "Played %d times" % count
+        else:
+            played = "Watched"
         label = played
-        if before:
-            label += " · before history was recorded"
+        start = history_start()
+        note = "From Plex: the last time this person watched it, before detailed history began"
+        if start:
+            note += " (%s)" % datetime.fromtimestamp(start, timezone.utc).strftime("%B %Y")
         watchers.append({
             "name": name,
             "initial": "?" if name == "Unknown user" else name[:1].upper(),
             "hue": user_hue(name),
+            "avatar": _avatar_url(name),
             "inactive": name in inactive,
             "last_watched_ts": when,
             "progress": played,
             "count": count,
             "before_history": before,
+            "history_note": note if before else "",
             "history": [{
                 "ts": when,
                 "episode": None,
@@ -779,6 +952,7 @@ def _watchers(plays: List[Dict], inactive: set, kind: str) -> List[Dict]:
             "name": name,
             "initial": name[:1].upper(),
             "hue": user_hue(name),
+            "avatar": _avatar_url(name),
             "inactive": name in inactive,
             "last_watched_ts": history[0]["ts"],
             "progress": progress,
@@ -965,6 +1139,11 @@ def build_library() -> Dict:
         added = (parse_ts(file_info.get("dateAdded")) or parse_ts(media.get("added_at"))
                  or parse_ts(movie.get("added")) or clock())
         size = int(file_info.get("size") or movie.get("sizeOnDisk") or 0)
+        disk_size = localdb.existing_bytes([movie_path] if movie_path else [])
+        if disk_size is not None:
+            size = disk_size
+        if size <= 0:
+            continue
         runtime = estimate_runtime(
             "movie", movie.get("runtime"),
             media.get("duration") or media.get("runtime"))
@@ -1057,7 +1236,10 @@ def build_library() -> Dict:
                 size = int(media.get("file_size") or media.get("size") or 0)
             if files <= 0 and size > 0:
                 files = int(media.get("episode_count") or media.get("files") or 0) or 1
-            if number <= 0 or (files <= 0 and size <= 0):
+            disk = _tv_season_disk(series, number)
+            if disk is not None:
+                size, files = disk
+            if number < 0 or (files <= 0 and size <= 0):
                 continue
             season_id = "season-%s-%s" % (series["id"], number)
             qinfo = season_quality.get(season_id) or {}
@@ -1125,9 +1307,13 @@ def build_library() -> Dict:
                     continue
                 seen_seasons.add(number)
                 size = int(media.get("file_size") or media.get("size") or 0)
-                if number <= 0 or size <= 0:
+                disk = _tv_season_disk(series, number)
+                if disk is not None:
+                    size, files = disk
+                else:
+                    files = int(media.get("episode_count") or 0) or 1
+                if number < 0 or size <= 0:
                     continue
-                files = int(media.get("episode_count") or 0) or 1
                 seasons.append({
                     "id": "season-%s-%s" % (series["id"], number),
                     "number": number, "bytes": size, "episodes": files,
@@ -1147,13 +1333,16 @@ def build_library() -> Dict:
                     "_watchers": [], "_names": [],
                 })
 
+        _add_disk_seasons(series, seasons, added_show, runtime)
         show_bytes = sum(s["bytes"] for s in seasons)
-        if show_bytes <= 0:
-            show_bytes = int((series.get("statistics") or {}).get("sizeOnDisk") or 0)
-        if show_bytes <= 0:
-            show_bytes = int(media_show.get("file_size") or media_show.get("size") or 0)
-        if show_bytes <= 0:
-            show_bytes = _disk_bytes(series.get("path") or "")
+        disk_show = _tv_show_for(series)
+        if disk_show is None:
+            if show_bytes <= 0:
+                show_bytes = int((series.get("statistics") or {}).get("sizeOnDisk") or 0)
+            if show_bytes <= 0:
+                show_bytes = int(media_show.get("file_size") or media_show.get("size") or 0)
+            if show_bytes <= 0:
+                show_bytes = _disk_bytes(series.get("path") or "")
         if not seasons and show_bytes <= 0 and not plex_key:
             continue
         if show_bytes and seasons and sum(s["bytes"] for s in seasons) <= 0:
@@ -1190,7 +1379,7 @@ def build_library() -> Dict:
                 season["note"] = "Watched in the last 90 days"
             oversized_src.append({
                 "id": season["id"], "kind": "season", "title": title,
-                "subtitle": "Season %d" % season["number"],
+                "subtitle": season_label(season["number"]),
                 "year": int(series.get("year") or 0), "bytes": season["bytes"],
                 "quality": season["quality"],
                 "never": season["_never"], "_plays": season["_plays"],
@@ -1283,6 +1472,8 @@ def build_library() -> Dict:
         }
         entries.append(entry)
 
+    _add_unmanaged_shows(entries, kept, no_poster, torrents)
+
     for movie in _optional_rows("plex_movies.json"):
         item_id = str(movie.get("id") or "")
         if not item_id:
@@ -1300,6 +1491,10 @@ def build_library() -> Dict:
         added = parse_ts(movie.get("added_at")) or clock()
         size = int(movie.get("bytes") or 0)
         files = [path for path in (movie.get("files") or []) if path]
+        disk_size = localdb.existing_bytes(files)
+        if disk_size is not None:
+            size = disk_size
+            files = localdb.present_files(files)
         if size <= 0 or ("files" in movie and not files):
             continue
         never = last is None and not plex_watched and not watchers
@@ -1482,13 +1677,17 @@ def _assign_roles(seasons: List[Dict], show_status: str, override: Any = None) -
     continuing = show_status != "ended"
     for season in seasons:
         season["_airing"] = bool(season.get("_airing")) and continuing
-    aired = [season for season in seasons if not season.get("_airing")]
+    aired = [season for season in seasons if not season.get("_airing") and int(season.get("number") or 0) > 0]
     if any(season.get("_airing") for season in seasons):
-        latest = max((season["number"] for season in aired), default=0)
+        latest = max((season["number"] for season in aired), default=-1)
     else:
-        latest = max(season["number"] for season in seasons)
+        numbered = [season["number"] for season in seasons if int(season.get("number") or 0) > 0]
+        latest = max(numbered) if numbered else -1
     for season in seasons:
-        if season.get("_airing"):
+        if int(season.get("number") or 0) <= 0:
+            season["role"] = "past"
+            season["_airing"] = False
+        elif season.get("_airing"):
             season["role"] = "airing"
         elif season["number"] == latest:
             season["role"] = "latest"
@@ -1523,6 +1722,7 @@ def _public_season(season: Dict) -> Dict:
     row["codec"] = season.get("codec") or ""
     row["quality"] = season.get("quality") or ""
     row["tag"] = season.get("tag") or _season_tag(season)
+    row["label"] = season_label(season.get("number"))
     row["air_label"] = season.get("air_label") or ""
     row["index"] = season.get("index")
     row["months_idle"] = season.get("months_idle") or 0
@@ -1630,7 +1830,7 @@ def season_list(entries: List[Dict]) -> List[Dict]:
                 "id": season["id"],
                 "kind": "season",
                 "show_id": entry["id"],
-                "title": "%s · Season %s" % (entry.get("title"), season.get("number")),
+                "title": "%s · %s" % (entry.get("title"), season_label(season.get("number"))),
                 "year": entry.get("year"),
                 "status": "ranked" if season.get("index") is not None else "new",
                 "kept": False,
@@ -1901,14 +2101,15 @@ def _leaf(entry: Dict) -> Dict:
 
 
 def _episode_children(show: Dict, season: Dict) -> List[Dict]:
+    show_key = str(show.get("id") or "").split("-")[-1]
     stored = [row for row in _optional_rows("episodes.json")
-              if int(row.get("show_id") or 0) == int(str(show["id"]).split("-", 1)[1])
+              if str(row.get("show_id") or "") == show_key
               and int(row.get("season") or 0) == int(season["number"])]
     if not stored:
         payload = _optional_payload("episodes.json", [])
         if isinstance(payload, list):
             stored = [row for row in payload
-                      if int(row.get("show_id") or 0) == int(str(show["id"]).split("-", 1)[1])
+                      if str(row.get("show_id") or "") == show_key
                       and int(row.get("season") or 0) == int(season["number"])]
     if stored:
         children = [{"id": row["id"], "name": row.get("title") or ("Episode %s" % row.get("episode")),
@@ -1999,7 +2200,7 @@ def build_tree(entries: Optional[List[Dict]] = None) -> Dict:
              "children": [{
                  "id": e["id"], "name": e["title"], "bytes": e["bytes"],
                  "children": [{
-                     "id": s["id"], "name": "Season %d" % s["number"],
+                     "id": s["id"], "name": season_label(s["number"]),
                      "bytes": s["bytes"],
                      "children": _episode_children(e, s),
                  } for s in e["seasons"]],
@@ -2115,7 +2316,7 @@ def build_look(entries: Optional[List[Dict]] = None) -> Dict[str, Any]:
                 quality = season.get("quality") or ""
                 row = {
                     "id": season["id"], "kind": "season", "title": entry["title"],
-                    "subtitle": "Season %d" % season["number"],
+                    "subtitle": season_label(season["number"]),
                     "bytes": season["bytes"], "quality": quality,
                     "codec": family, "links": [],
                     "links_src": entry.get("links_src") or {},
@@ -2168,6 +2369,13 @@ def build_look(entries: Optional[List[Dict]] = None) -> Dict[str, Any]:
 
 def _duplicate_look() -> Dict[str, Any]:
     rows = list(_optional_payload("movie_copies.json", []) or [])
+    if not rows:
+        rows = list((_optional_payload("tv_files.json", {}) or {}).get("duplicates") or [])
+    else:
+        seen = {row.get("id") for row in rows}
+        for row in (_optional_payload("tv_files.json", {}) or {}).get("duplicates") or []:
+            if row.get("id") not in seen:
+                rows.append(row)
     return {
         "count": len(rows),
         "bytes": sum(int(row.get("bytes") or 0) for row in rows),

@@ -507,10 +507,15 @@ def _attach_files(conn: sqlite3.Connection, items: Dict[str, Dict[str, Any]]) ->
             continue
         if path:
             item["files"].append(path)
-        try:
-            item["size"] += int(raw["size"] or 0)
-        except (TypeError, ValueError):
-            pass
+        disk = disk_file_bytes(path)
+        if disk is not None:
+            item["size"] += disk
+        else:
+            try:
+                item["size"] += int(raw["size"] or 0)
+            except (TypeError, ValueError):
+                pass
+    _keep_files_on_disk(items)
 
 
 def _plex_deleted(value: Any) -> bool:
@@ -553,6 +558,65 @@ def file_present(path: str) -> bool:
 
 def _plex_file_present(path: str) -> bool:
     return file_present(path)
+
+
+def disk_file_bytes(path: str) -> Optional[int]:
+    """Size of a file that is on disk now. None when this machine cannot see it."""
+    if not path or not os.path.isabs(path):
+        return None
+    try:
+        if os.path.isfile(path):
+            return int(os.path.getsize(path))
+    except OSError:
+        return 0
+    folder = os.path.dirname(path)
+    if folder and os.path.isdir(folder):
+        return 0
+    return None
+
+
+def existing_bytes(paths) -> Optional[int]:
+    """Sum files that exist on disk. None when none of the paths can be checked."""
+    files = [str(path) for path in (paths or []) if path]
+    if not files:
+        return None
+    visible = False
+    total = 0
+    for path in files:
+        size = disk_file_bytes(path)
+        if size is None:
+            continue
+        visible = True
+        total += size
+    if not visible:
+        return None
+    return total
+
+
+def present_files(paths) -> List[str]:
+    """Keep files that exist. If the disk is visible, drop the ones that do not."""
+    files = [str(path) for path in (paths or []) if path]
+    if existing_bytes(files) is None:
+        return files
+    kept = []
+    for path in files:
+        size = disk_file_bytes(path)
+        if size:
+            kept.append(path)
+    return kept
+
+
+def _keep_files_on_disk(items: Dict[str, Dict[str, Any]]) -> None:
+    """Drop old Plex versions whose files are gone, and size from disk."""
+    for item in items.values():
+        files = list(item.get("files") or [])
+        if not files:
+            continue
+        sized = existing_bytes(files)
+        if sized is None:
+            continue
+        item["files"] = present_files(files)
+        item["size"] = sized
 
 
 def _remember_guid(item: Dict[str, Any], value: Any) -> None:

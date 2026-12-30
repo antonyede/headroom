@@ -118,7 +118,8 @@ def test_old_plex_plays_are_not_favourites_and_name_the_viewer():
         assert entry["watchers"]
         assert entry["watchers"][0]["name"] == "Nora"
         assert entry["watchers"][0]["before_history"] is True
-        assert "before history was recorded" in entry["watchers"][0]["history"][0]["label"]
+        assert entry["watchers"][0]["history"][0]["label"] == "Played 2 times"
+        assert "before detailed history began" in entry["watchers"][0]["history_note"]
     finally:
         model.clear_runtime()
 

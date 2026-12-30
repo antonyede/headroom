@@ -949,6 +949,16 @@ def _cached_art(body, content_type):
     return body, 200, headers
 
 
+@bp.route("/avatar/<user_id>")
+def avatar(user_id):
+    if library.source_of(_cfg()) != "live":
+        abort(404)
+    cached = library.avatar_bytes(_cfg(), str(user_id))
+    if not cached:
+        abort(404)
+    return _cached_art(cached[0], cached[1])
+
+
 @bp.route("/art/<entry_id>")
 def art(entry_id):
     if library.source_of(_cfg()) == "live":

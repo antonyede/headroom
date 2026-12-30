@@ -1,10 +1,10 @@
 {
  "ts": 1798396200,
  "root_path": "/home/preview",
- "total": 1868310773760,
+ "total": 1873679482880,
  "duration": 12.4,
  "root": {
-  "bytes": 1868310773760,
+  "bytes": 1873679482880,
   "freeable": 1825361100800,
   "loose": 0,
   "children": {
@@ -293,7 +293,7 @@
       }
      },
      "TV": {
-      "bytes": 687194767360,
+      "bytes": 692563476480,
       "freeable": 667867414528,
       "loose": 0,
       "children": {

@@ -218,7 +218,7 @@
   <a class="row" href="{{ url_for('preview.fixes_page') }}">
     <span class="tile tile-plain">{{ icon('alert') }}</span>
     <span class="row-text">
-      <span class="row-title">{% for group in library_fixes.groups %}{{ group.count }} {{ {'missing_plex': 'missing in Plex', 'missing_radarr': 'missing in Radarr', 'not_in_radarr': 'not in Radarr'}[group.key] }}{% if not loop.last %} · {% endif %}{% endfor %}</span>
+      <span class="row-title">{% for group in library_fixes.groups %}{{ group.count }} {{ {'missing_plex': 'missing in Plex', 'missing_radarr': 'untracked', 'not_in_radarr': 'not managed'}[group.key] }}{% if not loop.last %} · {% endif %}{% endfor %}</span>
       <span class="row-sub">{{ library_fixes.bytes|size }}</span>
     </span>
     {{ icon('chevron', 'row-chevron') }}

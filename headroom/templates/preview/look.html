@@ -12,7 +12,7 @@
 {% elif look_kind == 'h264' %}
 <p class="lede">H.264 copies. A smaller HEVC or AV1 file might save about {{ look.h264.saving_bytes|size }}. That figure is an estimate. Headroom does not transcode on the seedbox.</p>
 {% elif look_kind == 'duplicates' %}
-<p class="lede">Second copies of films already on the list. Deleting one removes only that file, and its torrent if it has one.</p>
+<p class="lede">Second copies of films and episodes already on the list. Deleting one removes only that file, and its torrent if it has one.</p>
 {% elif look_kind == 'music' %}
 <p class="lede">{{ look.music.count|count }} music files.</p>
 {% else %}

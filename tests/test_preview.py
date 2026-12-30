@@ -170,15 +170,15 @@ def test_category_sum_equals_used():
     summary = model.build_summary()
     quota = model.build_quota()
     assert sum(c["bytes"] for c in summary["categories"]) == quota["used"]
-    assert quota["used"] == 1740 * model.GiB
+    assert quota["used"] == 1745 * model.GiB
     assert quota["total"] == 2000 * model.GiB
-    assert quota["percent"] == 87.0
+    assert quota["percent"] == 87.2
     movies = next(c for c in summary["categories"] if c["key"] == "movies")
     tv = next(c for c in summary["categories"] if c["key"] == "tv")
     assert movies["bytes"] == 890 * model.GiB
-    assert tv["bytes"] == 640 * model.GiB
+    assert tv["bytes"] == 645 * model.GiB
     assert movies["count"] == 45
-    assert tv["count"] == 32
+    assert tv["count"] == 34
     assert summary["suggested_bytes"] >= 300 * model.GiB
     assert "held_count" not in summary
     assert "held_bytes" not in summary
