@@ -247,3 +247,13 @@ def test_rescan_also_polls_quota(env):
             break
         time.sleep(0.05)
 
+
+
+def test_home_screen_icon_and_manifest_are_public(env):
+    cfg, store, mon, _ = env
+    cfg.username, cfg.password_hash = "me", generate_password_hash("pw")
+    client = create_app(cfg, store, mon).test_client()
+    assert client.get("/static/preview/icons/apple-touch-icon.png").status_code == 200
+    assert client.get("/manifest.webmanifest").status_code == 200
+    assert client.get("/static/preview/preview.js").status_code == 401
+    assert client.get("/").status_code == 401

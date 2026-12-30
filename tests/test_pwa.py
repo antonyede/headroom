@@ -72,10 +72,13 @@ def test_service_worker_caches_only_the_shell(env):
     assert 'data-sw-scope="/headroom/"' in page
 
 
-def test_manifest_and_service_worker_require_auth(live_env):
+def test_manifest_and_icons_are_public_but_service_worker_requires_auth(live_env):
     cfg, store, mon, _fake, _conf = live_env
     client = create_app(cfg, store, mon).test_client()
-    assert client.get("/headroom/manifest.webmanifest").status_code == 401
+    # iOS fetches the home-screen icon and manifest without credentials.
+    assert client.get("/headroom/manifest.webmanifest").status_code == 200
+    assert client.get("/headroom/static/preview/icons/apple-touch-icon.png").status_code == 200
+    assert client.get("/headroom/static/preview/preview.js").status_code == 401
     assert client.get("/headroom/sw.js").status_code == 401
     authed = _auth_client(cfg, store, mon)
     assert authed.get("/headroom/manifest.webmanifest").status_code == 200
