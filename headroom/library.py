@@ -305,7 +305,7 @@ def _build_view(payloads: Dict[str, Any], now: int, store=None, cfg: Optional[Co
         payloads = _with_disk_movies(cfg, store, dict(payloads or {}))
         payloads = _with_tv_files(payloads)
         from . import fixes
-        payloads["library_fixes"] = fixes.detect(payloads, getattr(cfg, "library_path_map", None))
+        payloads["library_fixes"] = fixes.enrich_warnings(cfg, store, fixes.detect(payloads, getattr(cfg, "library_path_map", None)))
         model.use_runtime(payloads, int(now))
         if cfg is not None:
             model._RUNTIME["settings"] = {

@@ -3,38 +3,54 @@
 {% block title %}Library fixes{% endblock %}
 
 {% block content %}
+<div data-fixes-root
+     data-plan="{{ url_for('preview.api_fixes_plan') }}"
+     data-run="{{ url_for('preview.api_fixes_run') }}"
+     data-status="{{ url_for('preview.api_fixes_status') }}"
+     data-candidates="{{ url_for('preview.api_fixes_candidates') }}"
+     data-match="{{ url_for('preview.api_fixes_match') }}"
+     data-ignore="{{ url_for('preview.api_fixes_ignore') }}"
+     data-job-running="{{ '1' if fix_job and fix_job.running else '0' }}">
 <header class="page-head">
   <h1>Library fixes</h1>
-  <p class="lede">Films and shows Plex, Radarr, or Sonarr has lost track of. A fix never deletes a file, and it cannot be undone.</p>
+  <p class="lede">Files where Plex, Radarr, and Sonarr are out of sync. Fix never deletes a file, and it cannot be undone.</p>
 </header>
 
-{% if not library_fixes.count %}
+<section class="card fix-banner" data-fix-banner hidden role="status" aria-live="polite">
+  <div class="fix-banner-row">
+    <span class="spinner" data-fix-banner-spinner aria-hidden="true"></span>
+    <span class="fix-banner-text" data-fix-banner-text></span>
+    <button type="button" class="icon-btn" data-fix-banner-dismiss aria-label="Dismiss" hidden>{{ icon('close') }}</button>
+  </div>
+</section>
+
+{% if not library_fixes.count and not library_fixes.ignored %}
 <section class="card">
-  {{ state_panel('empty', 'Nothing to fix', 'Plex and Radarr agree with the files on disk.', glyph='check') }}
+  {{ state_panel('empty', 'Nothing to fix', 'Plex, Radarr, and Sonarr agree with the files on disk.', glyph='check') }}
 </section>
 {% else %}
 <div class="fix-tabs segmented" role="tablist" aria-label="Library fixes">
   {% for group in library_fixes.groups %}
   <button type="button" role="tab" data-fix-tab="{{ group.key }}"
           aria-selected="{{ 'true' if group.key == fix_tab else 'false' }}">
-    <span class="fix-tab-label">{{ group.label }}{% if group.count %} <span class="nav-count">{{ group.count }}</span>{% endif %}</span>
+    <span class="fix-tab-label">{{ group.label }}{% if group.count %} <span data-fix-tab-count="{{ group.key }}" class="nav-count">{{ group.count }}</span>{% endif %}</span>
   </button>
   {% endfor %}
 </div>
 {% for group in library_fixes.groups %}
-<section class="card fix-group" data-fix-group="{{ group.key }}"{% if group.key != fix_tab %} hidden{% endif %}>
+<section class="card fix-group" data-fix-group="{{ group.key }}" data-group-count="{{ group.count }}" data-group-bytes="{{ group.bytes }}"{% if group.key != fix_tab %} hidden{% endif %}>
   <div class="card-head">
     <h2 class="card-title">{{ group.label }} {{ info(group.help, 'About ' ~ group.label) }}</h2>
-    <span class="card-sub">{{ group.count }} · {{ group.bytes|size }}</span>
+    <span class="card-sub" data-fix-group-meta>{{ group.count }} · {{ group.bytes|size }}</span>
   </div>
-  {% if group.count %}
+  {% if group.active_items %}
   <label class="check fix-all">
     <input type="checkbox" data-fix-all="{{ group.key }}">
     <span>Select all</span>
   </label>
-  <ol class="group items">
-    {% for item in group['items'] %}
-    <li class="item fix-item" data-id="{{ item.id }}" data-bytes="{{ item.bytes }}" data-path="{{ item.path }}" data-year="{{ item.year or '' }}"{% if item.added_ts %} data-added="{{ item.added_ts|day }}"{% endif %} data-selectable="{{ '1' if item.selectable else '0' }}">
+  <ol class="group items" data-fix-list="{{ group.key }}">
+    {% for item in group['active_items'] %}
+    <li class="item fix-item" data-id="{{ item.id }}" data-bytes="{{ item.bytes }}" data-path="{{ item.path }}" data-year="{{ item.year or '' }}" data-title="{{ item.title }}" data-media="{{ item.media or 'movie' }}" data-group="{{ group.key }}" data-warning-kind="{{ item.warning_kind or '' }}"{% if item.added_ts %} data-added="{{ item.added_ts|day }}"{% endif %} data-selectable="{{ '1' if item.selectable else '0' }}">
       <div class="item-row">
         <label class="check">
           <input type="checkbox" data-fix-item value="{{ item.id }}"{% if not item.selectable %} data-ambiguous{% endif %}>
@@ -42,10 +58,20 @@
         </label>
         <button type="button" class="item-main" aria-expanded="false" aria-controls="fix-detail-{{ item.id }}">
           <span class="row-chevron-wrap">{{ icon('chevron', 'row-chevron') }}</span>
-          <span class="art">{{ poster('movie', item.poster_url) }}</span>
+          <span class="art">{{ poster('show' if item.media == 'tv' else 'movie', item.poster_url) }}</span>
           <span class="item-text">
             <span class="item-title">{{ item.title }}{% if item.year %} ({{ item.year }}){% endif %}</span>
-            <span class="item-meta"><span class="type-icon" title="{{ 'TV Show' if item.media == 'tv' else 'Movie' }}">{{ icon('season' if item.media == 'tv' else 'movie') }}<span class="sr-only">{{ 'TV Show' if item.media == 'tv' else 'Movie' }}</span></span>{% if item.app %} · {{ item.app }}{% endif %}{% if item.warning %} <span class="tip-btn fix-warn-btn" data-tip="{{ item.warning }}" aria-label="{{ item.warning }}">{{ icon('alert') }}</span>{% endif %}</span>
+            <span class="item-meta">
+              <span class="type-icon" title="{{ 'TV Show' if item.media == 'tv' else 'Movie' }}">{{ icon('season' if item.media == 'tv' else 'movie') }}<span class="sr-only">{{ 'TV Show' if item.media == 'tv' else 'Movie' }}</span></span>{% if item.app %} · {{ item.app }}{% endif %}
+              {% if item.warning_kind == 'choose_movie' %}
+              <span class="fix-action-pill" data-fix-pill>Choose match</span>
+              {% elif item.warning_kind == 'confirm_show' %}
+              <span class="fix-action-pill" data-fix-pill>Confirm show</span>
+              {% elif item.warning %}
+              <span class="tip-btn fix-warn-btn" data-tip="{{ item.warning }}" aria-label="{{ item.warning }}">{{ icon('alert') }}</span>
+              {% endif %}
+              <span class="fix-row-status" data-fix-row-status hidden></span>
+            </span>
             <span class="watch-line">{% if item.last_watched_ts %}Last watched {{ item.last_watched_ts|ago }}{% else %}Never watched{% endif %}</span>
             {% if item.added_ts %}<span class="watch-line added-line">Added {{ item.added_ts|ago }}</span>{% endif %}
           </span>
@@ -55,30 +81,126 @@
           <span class="item-actions">{{ row_menu(item.title, item.links) }}</span>
         </span>
       </div>
+      <p class="fix-row-error" data-fix-row-error hidden role="alert"></p>
       <div class="item-detail" id="fix-detail-{{ item.id }}" hidden>
         <p class="detail-meta">{{ item.path }}</p>
         <p>{{ item.action }}</p>
+        {% if item.warning_kind in ('choose_movie', 'confirm_show') %}
+        <div class="fix-picker" data-fix-picker data-id="{{ item.id }}" data-kind="{{ item.warning_kind }}" data-loaded="{{ '1' if item.candidates else '0' }}">
+          {% if item.warning_kind == 'confirm_show' and item.candidates %}
+            {% set best = item.candidates[0] %}
+            <div class="fix-show-card" data-show-confirm>
+              {% if best.poster %}<img class="fix-cand-poster" src="{{ best.poster }}" alt="" loading="lazy">{% endif %}
+              <div class="fix-cand-info">
+                <strong class="fix-cand-title">{{ best.title }}{% if best.year %} ({{ best.year }}){% endif %}</strong>
+                {% if best.network %}<span class="fix-cand-meta">{{ best.network }}</span>{% endif %}
+              </div>
+              <div class="fix-show-actions">
+                <button type="button" class="btn btn-small btn-primary" data-pick-match data-id="{{ item.id }}" data-tvdb="{{ best.tvdb_id }}" data-title="{{ best.title }}" data-year="{{ best.year or 0 }}">This is right</button>
+                <button type="button" class="btn btn-small btn-quiet" data-choose-another data-id="{{ item.id }}">Choose another</button>
+                <button type="button" class="btn btn-small btn-quiet" data-fix-ignore="{{ item.id }}">Ignore</button>
+              </div>
+            </div>
+            <div class="fix-picker-alt" data-picker-alt hidden></div>
+          {% elif item.warning_kind == 'choose_movie' and item.candidates %}
+            <p class="fix-picker-head">Choose the right film in Radarr:</p>
+            <ul class="fix-cand-list" data-cand-list>
+              {% for cand in item.candidates %}
+              <li class="fix-cand">
+                {% if cand.poster %}<img class="fix-cand-poster" src="{{ cand.poster }}" alt="" loading="lazy">{% endif %}
+                <div class="fix-cand-info">
+                  <strong class="fix-cand-title">{{ cand.title }}{% if cand.year %} ({{ cand.year }}){% endif %}</strong>
+                  {% if cand.overview %}<span class="fix-cand-meta">{{ cand.overview }}</span>{% endif %}
+                </div>
+                <button type="button" class="btn btn-small" data-pick-match data-id="{{ item.id }}" data-tmdb="{{ cand.tmdb_id }}" data-title="{{ cand.title }}" data-year="{{ cand.year or 0 }}">Choose</button>
+              </li>
+              {% endfor %}
+            </ul>
+            <div class="fix-search-row">
+              <input type="search" class="fix-search-input" data-picker-query placeholder="Search Radarr…" value="{{ item.title }}">
+              <button type="button" class="btn btn-small" data-picker-search data-id="{{ item.id }}">Search</button>
+              <button type="button" class="btn btn-small btn-quiet" data-fix-ignore="{{ item.id }}">Ignore</button>
+            </div>
+          {% else %}
+            <p class="card-sub" data-picker-loading>Looking up matches…</p>
+          {% endif %}
+        </div>
+        {% endif %}
       </div>
     </li>
     {% endfor %}
   </ol>
-  {% else %}
-  {{ state_panel('empty', 'Nothing in this group', 'No films here right now.', glyph='check') }}
+  {% elif not group.decision_items %}
+  {{ state_panel('empty', 'Nothing in this group', 'No items here right now.', glyph='check') }}
+  {% endif %}
+
+  {% if group.decision_items %}
+  <details class="fix-decision" data-fix-decision="{{ group.key }}">
+    <summary class="fix-decision-summary">
+      <span>Needs a decision</span>
+      <span class="nav-count" data-decision-count="{{ group.key }}">{{ group.decision_items|length }}</span>
+    </summary>
+    <p class="card-sub fix-decision-note">No automatic match was found in Radarr or Sonarr. Ignore items you don’t want managed, or search for a match.</p>
+    <ol class="group items" data-fix-decision-list="{{ group.key }}">
+      {% for item in group['decision_items'] %}
+      <li class="item fix-item fix-decision-item" data-id="{{ item.id }}" data-bytes="{{ item.bytes }}" data-path="{{ item.path }}" data-year="{{ item.year or '' }}" data-title="{{ item.title }}" data-media="{{ item.media or 'movie' }}" data-group="{{ group.key }}" data-warning-kind="no_match" data-selectable="0">
+        <div class="item-row">
+          <button type="button" class="item-main" aria-expanded="false" aria-controls="fix-detail-{{ item.id }}">
+            <span class="row-chevron-wrap">{{ icon('chevron', 'row-chevron') }}</span>
+            <span class="art">{{ poster('show' if item.media == 'tv' else 'movie', item.poster_url) }}</span>
+            <span class="item-text">
+              <span class="item-title">{{ item.title }}{% if item.year %} ({{ item.year }}){% endif %}</span>
+              <span class="item-meta">No match found · {{ item.bytes|size }}</span>
+            </span>
+          </button>
+          <span class="item-trail">
+            <button type="button" class="btn btn-small btn-quiet" data-fix-ignore="{{ item.id }}">Ignore</button>
+          </span>
+        </div>
+        <div class="item-detail" id="fix-detail-{{ item.id }}" hidden>
+          <p class="detail-meta">{{ item.path }}</p>
+          <div class="fix-picker" data-fix-picker data-id="{{ item.id }}" data-kind="no_match" data-loaded="1">
+            <div class="fix-search-row">
+              <input type="search" class="fix-search-input" data-picker-query placeholder="Search {{ 'Sonarr' if item.media == 'tv' else 'Radarr' }}…" value="{{ item.title }}">
+              <button type="button" class="btn btn-small" data-picker-search data-id="{{ item.id }}">Search</button>
+              <button type="button" class="btn btn-small btn-quiet" data-fix-ignore="{{ item.id }}">Ignore</button>
+            </div>
+            <ul class="fix-cand-list" data-cand-list></ul>
+          </div>
+        </div>
+      </li>
+      {% endfor %}
+    </ol>
+  </details>
   {% endif %}
 </section>
 {% endfor %}
+
+<details class="card fix-ignored" data-fix-ignored{% if not library_fixes.ignored %} hidden{% endif %}>
+  <summary class="fix-decision-summary">
+    <span>Ignored</span>
+    <span class="nav-count" data-ignored-count>{{ library_fixes.ignored|length if library_fixes.ignored else 0 }}</span>
+  </summary>
+  <ul class="group" data-fix-ignored-list>
+    {% for item in library_fixes.ignored or [] %}
+    <li class="row fix-ignored-row" data-ignored-id="{{ item.id }}">
+      <span class="row-text">
+        <span class="row-title">{{ item.title }}{% if item.year %} ({{ item.year }}){% endif %}</span>
+        <span class="row-sub">{{ item.group_label or '' }}{% if item.path %} · {{ item.path }}{% endif %}</span>
+      </span>
+      <button type="button" class="btn btn-small btn-quiet" data-fix-unignore="{{ item.id }}">Un-ignore</button>
+    </li>
+    {% endfor %}
+  </ul>
+</details>
 {% endif %}
 
 <section class="card" data-fix-progress hidden>
-  <h2 class="card-title">Fixing</h2>
+  <h2 class="card-title">Recent fix results</h2>
   <p class="lede" data-fix-progress-text></p>
   <ul class="group" data-fix-results></ul>
 </section>
 
-{% endblock %}
-
-{% block overlays %}
-{% if library_fixes.count %}
 <div class="dock" data-fix-dock role="region" aria-label="Selected fixes" hidden
      data-plan="{{ url_for('preview.api_fixes_plan') }}"
      data-run="{{ url_for('preview.api_fixes_run') }}"
@@ -86,7 +208,10 @@
   <p aria-live="polite"><strong data-fix-dock-label></strong></p>
   <button type="button" class="btn btn-primary" data-fix-run>Fix</button>
 </div>
-{% endif %}
+</div>
+{% endblock %}
+
+{% block overlays %}
 <dialog class="sheet file-sheet" data-file-dialog aria-labelledby="file-sheet-title">
   <div class="sheet-inner">
     <header class="sheet-head">
@@ -99,12 +224,12 @@
 <dialog class="sheet" data-fix-sheet aria-labelledby="fix-sheet-title">
   <div class="sheet-inner">
     <header class="sheet-head">
-      <h2 id="fix-sheet-title">Confirm fixes</h2>
+      <h2 id="fix-sheet-title">Confirm fix</h2>
       <button type="button" class="icon-btn" data-fix-close aria-label="Cancel">{{ icon('close') }}</button>
     </header>
     <div class="sheet-scroll">
       <p data-fix-summary></p>
-      <p class="warn-line">These fixes cannot be undone. No files are deleted.</p>
+      <p class="card-sub">Nothing is deleted. These changes are not undone automatically.</p>
       <ul class="notes" data-fix-actions></ul>
     </div>
     <footer class="sheet-actions">

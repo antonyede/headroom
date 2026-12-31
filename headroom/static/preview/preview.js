@@ -408,6 +408,7 @@
             detail.scrollIntoView({ block: "nearest", behavior: "smooth" });
           });
         } else if (!open) {
+          loadItemHistory(detail);
           detail.scrollIntoView({ block: "nearest", behavior: "smooth" });
         }
         return;
@@ -481,8 +482,12 @@
   function prefetchHistory(id, url) {
     if (!id || !url || historyCache[id]) return;
     historyCache[id] = fetch(url + "?id=" + encodeURIComponent(id), {
-      headers: { "Accept": "application/json" }
-    }).then(function (resp) { return resp.json(); }).catch(function () {
+      headers: { "Accept": "application/json" },
+      credentials: "same-origin"
+    }).then(function (resp) {
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      return resp.json();
+    }).catch(function () {
       delete historyCache[id];
       return null;
     });
@@ -493,8 +498,12 @@
     if (!box || box.dataset.pending !== "1" || box.dataset.loaded === "1") return;
     box.dataset.loaded = "1";
     var pending = historyCache[box.dataset.id] || fetch(historyUrl(box), {
-      headers: { "Accept": "application/json" }
-    }).then(function (resp) { return resp.json(); });
+      headers: { "Accept": "application/json" },
+      credentials: "same-origin"
+    }).then(function (resp) {
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      return resp.json();
+    });
     pending.then(function (data) {
       if (!data) throw new Error("history");
       var watchers = data.watchers || [];
@@ -537,7 +546,10 @@
       html += "</ul>";
       box.innerHTML = html;
       box.dataset.pending = "0";
-    }).catch(function () { box.dataset.loaded = "0"; });
+    }).catch(function () {
+      box.dataset.loaded = "0";
+      box.innerHTML = '<p class="card-sub">Couldn’t load watch history.</p>';
+    });
   }
 
   function agoLabel(ts) {
@@ -2549,12 +2561,22 @@
   if (page === "fixes") initFixes();
 
   function initFixes() {
+    var root = $("[data-fixes-root]") || document;
     var run = $("[data-fix-run]");
     var dock = $("[data-fix-dock]");
     if (!run || !dock) return;
     var sheet = $("[data-fix-sheet]");
+    var banner = $("[data-fix-banner]");
+    var bannerText = $("[data-fix-banner-text]");
+    var bannerSpin = $("[data-fix-banner-spinner]");
+    var bannerDismiss = $("[data-fix-banner-dismiss]");
     var chosen = [];
     var chosenGroup = "";
+    var handledResults = {};
+
+    function apiUrl(attr) {
+      return (root.getAttribute && root.getAttribute(attr)) || dock.getAttribute(attr) || "";
+    }
     function activeGroup() {
       return $("[data-fix-group]:not([hidden])") || document;
     }
@@ -2569,6 +2591,47 @@
       $$("[data-fix-item]").forEach(function (box) { box.checked = false; });
       $$("[data-fix-all]").forEach(function (box) { box.checked = false; });
     }
+    function updateNavBadge(count) {
+      $$('a[href$="/fixes"]').forEach(function (link) {
+        var badge = $(".nav-count", link);
+        if (count > 0) {
+          if (!badge) {
+            badge = document.createElement("span");
+            badge.className = "nav-count";
+            link.appendChild(badge);
+          }
+          badge.textContent = String(count);
+        } else if (badge) {
+          badge.remove();
+        }
+      });
+    }
+    function recalcGroupCounts(groupKey) {
+      var sec = $('[data-fix-group="' + groupKey + '"]');
+      if (!sec) return;
+      var activeRows = $$('[data-fix-list="' + groupKey + '"] > .fix-item:not(.is-removed)', sec);
+      var decisionRows = $$('[data-fix-decision-list="' + groupKey + '"] > .fix-item:not(.is-removed)', sec);
+      var total = activeRows.length + decisionRows.length;
+      var bytes = 0;
+      activeRows.concat(decisionRows).forEach(function (li) {
+        bytes += +li.getAttribute("data-bytes") || 0;
+      });
+      sec.setAttribute("data-group-count", String(total));
+      sec.setAttribute("data-group-bytes", String(bytes));
+      var meta = $("[data-fix-group-meta]", sec);
+      if (meta) meta.textContent = total + " · " + fmtSize(bytes);
+      var tabBadge = $('[data-fix-tab-count="' + groupKey + '"]');
+      if (tabBadge) {
+        if (total > 0) tabBadge.textContent = String(total);
+        else tabBadge.remove();
+      }
+      var decBadge = $('[data-decision-count="' + groupKey + '"]');
+      if (decBadge) decBadge.textContent = String(decisionRows.length);
+      var decBox = $('[data-fix-decision="' + groupKey + '"]');
+      if (decBox && decisionRows.length === 0) decBox.hidden = true;
+      var fixable = $$('.fix-item[data-selectable="1"]:not(.is-removed)').length;
+      updateNavBadge(fixable);
+    }
     function refresh() {
       var ids = selected();
       var bytes = 0;
@@ -2582,6 +2645,68 @@
         : "";
       keepClearOfDock(dock);
     }
+    if (bannerDismiss) {
+      bannerDismiss.addEventListener("click", function () { if (banner) banner.hidden = true; });
+    }
+    function setBanner(text, spinning) {
+      if (!banner || !bannerText) return;
+      banner.hidden = false;
+      bannerText.textContent = text;
+      if (bannerSpin) bannerSpin.hidden = !spinning;
+      if (bannerDismiss) bannerDismiss.hidden = !!spinning;
+    }
+    function setRowState(id, kind, text, detail) {
+      var row = $('.fix-item[data-id="' + CSS.escape(id) + '"]');
+      if (!row) return;
+      var statusEl = $("[data-fix-row-status]", row);
+      var errEl = $("[data-fix-row-error]", row);
+      var cb = $("[data-fix-item]", row);
+      if (kind === "fixing") {
+        row.classList.add("is-fixing");
+        if (cb) { cb.disabled = true; cb.checked = false; }
+        if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
+        if (statusEl) {
+          statusEl.hidden = false;
+          statusEl.className = "fix-row-status is-fixing";
+          statusEl.innerHTML = '<span class="spinner" aria-hidden="true"></span> ' + escapeHtml(text || "Fixing…");
+        }
+      } else if (kind === "fixed") {
+        row.classList.remove("is-fixing");
+        row.classList.add("is-resolved");
+        if (cb) cb.disabled = true;
+        if (errEl) errEl.hidden = true;
+        if (statusEl) {
+          statusEl.hidden = false;
+          statusEl.className = "fix-row-status is-done";
+          statusEl.textContent = "Fixed";
+        }
+        var gKey = row.getAttribute("data-group") || "";
+        row.classList.add("is-removed");
+        setTimeout(function () {
+          row.remove();
+          if (gKey) recalcGroupCounts(gKey);
+          refresh();
+        }, 700);
+      } else if (kind === "pending") {
+        row.classList.remove("is-fixing");
+        if (cb) cb.disabled = false;
+        if (errEl) errEl.hidden = true;
+        if (statusEl) {
+          statusEl.hidden = false;
+          statusEl.className = "fix-row-status is-pending";
+          statusEl.textContent = detail || "Plex is rescanning; this will clear after the next refresh.";
+        }
+      } else if (kind === "failed") {
+        row.classList.remove("is-fixing");
+        if (cb) cb.disabled = false;
+        if (statusEl) { statusEl.hidden = true; statusEl.textContent = ""; }
+        if (errEl) {
+          errEl.hidden = false;
+          errEl.textContent = (text ? text + ": " : "") + (detail || "Fix failed.");
+        }
+      }
+    }
+
     $$("[data-fix-tab]").forEach(function (tab) {
       tab.addEventListener("click", function () {
         var key = tab.getAttribute("data-fix-tab");
@@ -2595,12 +2720,14 @@
         refresh();
       });
     });
-    $$("[data-fix-item]").forEach(function (box) { box.addEventListener("change", refresh); });
+    document.addEventListener("change", function (ev) {
+      if (ev.target && ev.target.matches("[data-fix-item]")) refresh();
+    });
     $$("[data-fix-all]").forEach(function (box) {
       box.addEventListener("change", function () {
         var group = box.closest("[data-fix-group]");
         $$("[data-fix-item]", group).forEach(function (item) {
-          if (item.hasAttribute("data-ambiguous")) return;
+          if (item.hasAttribute("data-ambiguous") || item.disabled) return;
           item.checked = box.checked;
         });
         refresh();
@@ -2619,7 +2746,7 @@
     run.addEventListener("click", function () {
       chosen = selected();
       chosenGroup = activeKey();
-      send(dock.getAttribute("data-plan"), { ids: chosen, group: chosenGroup }).then(function (data) {
+      send(apiUrl("data-plan"), { ids: chosen, group: chosenGroup }).then(function (data) {
         if (!data._ok) {
           showToast(data.error || "Couldn’t prepare those fixes. Try again.");
           return;
@@ -2640,10 +2767,17 @@
     });
     $("[data-fix-confirm]").addEventListener("click", function () {
       sheet.close();
-      var panel = $("[data-fix-progress]");
-      panel.hidden = false;
-      send(dock.getAttribute("data-run"), { ids: chosen, group: chosenGroup }).then(function (data) {
+      handledResults = {};
+      var ids = chosen.slice();
+      clearSelection();
+      refresh();
+      ids.forEach(function (id) { setRowState(id, "fixing", "Fixing…"); });
+      setBanner("Fixing " + ids.length + " item" + (ids.length === 1 ? "" : "s") + "…", true);
+      showToast("Fixing " + ids.length + " item" + (ids.length === 1 ? "" : "s") + "…");
+      send(apiUrl("data-run"), { ids: ids, group: chosenGroup }).then(function (data) {
         if (!data._ok) {
+          ids.forEach(function (id) { setRowState(id, "failed", "Error", data.error || "Couldn’t start fix."); });
+          setBanner(data.error || "Couldn’t start those fixes.", false);
           showToast(data.error || "Couldn’t start those fixes. Try again.");
           return;
         }
@@ -2651,23 +2785,251 @@
       });
     });
     function poll() {
-      fetch(dock.getAttribute("data-status"), { credentials: "same-origin" }).then(function (resp) { return resp.json(); }).then(function (data) {
+      fetch(apiUrl("data-status"), { credentials: "same-origin" }).then(function (resp) { return resp.json(); }).then(function (data) {
         var job = data.job || {};
-        var panel = $("[data-fix-progress]");
-        panel.hidden = false;
-        $("[data-fix-progress-text]").textContent = job.running
-          ? ("Fixing " + (job.current || "") + " · " + (job.done || 0) + " of " + (job.total || 0))
-          : "Finished";
-        var list = $("[data-fix-results]");
-        list.textContent = "";
-        (job.results || []).forEach(function (row) {
-          var li = document.createElement("li");
-          li.className = "row";
-          li.textContent = (row.title || "") + " · " + (row.status || "") + (row.detail ? " · " + row.detail : "");
-          list.appendChild(li);
+        (job.item_ids || []).forEach(function (id) {
+          if (!handledResults[id] && job.running) {
+            setRowState(id, "fixing", job.current_id === id ? "Fixing…" : "Queued…");
+          }
         });
-        if (job.running) setTimeout(poll, 400);
+        var fixedCount = 0;
+        var pendingCount = 0;
+        var failCount = 0;
+        (job.results || []).forEach(function (row) {
+          var id = row.id || "";
+          if (row.status === "Fixed") fixedCount++;
+          else if (row.pending) pendingCount++;
+          else failCount++;
+          if (id && !handledResults[id]) {
+            handledResults[id] = true;
+            if (row.status === "Fixed") setRowState(id, "fixed", "Fixed", row.detail);
+            else if (row.pending) setRowState(id, "pending", "Pending", row.detail);
+            else setRowState(id, "failed", row.status || "Failed", row.detail);
+          }
+        });
+        if (typeof data.fixable === "number") updateNavBadge(data.fixable);
+        if (job.running) {
+          setBanner("Fixing " + (job.current || "items") + " (" + (job.done || 0) + " of " + (job.total || 0) + ")…", true);
+          setTimeout(poll, 500);
+        } else {
+          var parts = [];
+          if (fixedCount) parts.push("Fixed " + fixedCount);
+          if (pendingCount) parts.push(pendingCount + " rescanning");
+          if (failCount) parts.push(failCount + " failed");
+          var summary = parts.length ? parts.join(" · ") : "Finished";
+          setBanner(summary, false);
+          showToast(summary);
+          var panel = $("[data-fix-progress]");
+          if (panel && (job.results || []).length) {
+            panel.hidden = false;
+            $("[data-fix-progress-text]").textContent = summary;
+            var list = $("[data-fix-results]");
+            list.textContent = "";
+            (job.results || []).forEach(function (row) {
+              var li = document.createElement("li");
+              li.className = "row";
+              li.textContent = (row.title || "") + " · " + (row.status || "") + (row.detail ? " · " + row.detail : "");
+              list.appendChild(li);
+            });
+          }
+        }
       });
+    }
+
+    // Candidate picker & match confirmation
+    function renderCandidates(picker, data) {
+      var itemId = picker.getAttribute("data-id");
+      var kind = picker.getAttribute("data-kind") || "";
+      var isTv = data.media === "tv";
+      var cands = data.candidates || [];
+      if (data.auto_applied && data.confident) {
+        applyRowMatched(itemId, data.confident.title, data.confident.year);
+        return;
+      }
+      if (kind === "confirm_show" && cands.length && !picker.getAttribute("data-choosing")) {
+        var best = cands[0];
+        picker.innerHTML =
+          '<div class="fix-show-card" data-show-confirm>' +
+          (best.poster ? '<img class="fix-cand-poster" src="' + escapeHtml(best.poster) + '" alt="" loading="lazy">' : '') +
+          '<div class="fix-cand-info"><strong class="fix-cand-title">' + escapeHtml(best.title) + (best.year ? ' (' + escapeHtml(String(best.year)) + ')' : '') + '</strong>' +
+          (best.network ? '<span class="fix-cand-meta">' + escapeHtml(best.network) + '</span>' : '') + '</div>' +
+          '<div class="fix-show-actions">' +
+          '<button type="button" class="btn btn-small btn-primary" data-pick-match data-id="' + escapeHtml(itemId) + '" data-tvdb="' + escapeHtml(String(best.tvdb_id || "")) + '" data-title="' + escapeHtml(best.title) + '" data-year="' + escapeHtml(String(best.year || 0)) + '">This is right</button>' +
+          '<button type="button" class="btn btn-small btn-quiet" data-choose-another data-id="' + escapeHtml(itemId) + '">Choose another</button>' +
+          '<button type="button" class="btn btn-small btn-quiet" data-fix-ignore="' + escapeHtml(itemId) + '">Ignore</button>' +
+          '</div></div><div class="fix-picker-alt" data-picker-alt hidden></div>';
+        return;
+      }
+      var listHtml = cands.length
+        ? '<ul class="fix-cand-list" data-cand-list>' + cands.map(function (c) {
+            var idAttr = isTv ? ('data-tvdb="' + escapeHtml(String(c.tvdb_id || "")) + '"') : ('data-tmdb="' + escapeHtml(String(c.tmdb_id || "")) + '"');
+            return '<li class="fix-cand">' +
+              (c.poster ? '<img class="fix-cand-poster" src="' + escapeHtml(c.poster) + '" alt="" loading="lazy">' : '') +
+              '<div class="fix-cand-info"><strong class="fix-cand-title">' + escapeHtml(c.title) + (c.year ? ' (' + escapeHtml(String(c.year)) + ')' : '') + '</strong>' +
+              (c.network ? '<span class="fix-cand-meta">' + escapeHtml(c.network) + '</span>' : (c.overview ? '<span class="fix-cand-meta">' + escapeHtml(c.overview) + '</span>' : '')) +
+              '</div><button type="button" class="btn btn-small" data-pick-match data-id="' + escapeHtml(itemId) + '" ' + idAttr + ' data-title="' + escapeHtml(c.title) + '" data-year="' + escapeHtml(String(c.year || 0)) + '">Choose</button></li>';
+          }).join("") + '</ul>'
+        : '<p class="card-sub">No matching titles found.</p>';
+      var target = $("[data-picker-alt]", picker);
+      var searchHtml = '<div class="fix-search-row">' +
+        '<input type="search" class="fix-search-input" data-picker-query placeholder="Search ' + (isTv ? 'Sonarr' : 'Radarr') + '…" value="' + escapeHtml(data.query || "") + '">' +
+        '<button type="button" class="btn btn-small" data-picker-search data-id="' + escapeHtml(itemId) + '">Search</button>' +
+        '<button type="button" class="btn btn-small btn-quiet" data-fix-ignore="' + escapeHtml(itemId) + '">Ignore</button>' +
+        '</div>';
+      if (target) {
+        target.hidden = false;
+        target.innerHTML = listHtml + searchHtml;
+      } else {
+        picker.innerHTML = '<p class="fix-picker-head">Choose the right ' + (isTv ? 'show in Sonarr' : 'film in Radarr') + ':</p>' + listHtml + searchHtml;
+      }
+    }
+
+    function loadCandidates(picker, query) {
+      var itemId = picker.getAttribute("data-id");
+      if (!itemId) return;
+      var url = apiUrl("data-candidates") + "?id=" + encodeURIComponent(itemId) + (query ? "&q=" + encodeURIComponent(query) : "");
+      fetch(url, { credentials: "same-origin" }).then(function (resp) { return resp.json(); }).then(function (data) {
+        picker.setAttribute("data-loaded", "1");
+        if (data.error) {
+          picker.innerHTML = '<p class="fix-row-error">' + escapeHtml(data.error) + '</p>';
+          return;
+        }
+        renderCandidates(picker, data);
+      }).catch(function () {
+        picker.innerHTML = '<p class="fix-row-error">Couldn’t look up matches.</p>';
+      });
+    }
+
+    function applyRowMatched(itemId, title, year) {
+      var row = $('.fix-item[data-id="' + CSS.escape(itemId) + '"]');
+      if (!row) return;
+      row.setAttribute("data-selectable", "1");
+      row.setAttribute("data-warning-kind", "");
+      var pill = $("[data-fix-pill]", row);
+      if (pill) pill.remove();
+      var warn = $(".fix-warn-btn", row);
+      if (warn) warn.remove();
+      var cb = $("[data-fix-item]", row);
+      if (cb) { cb.removeAttribute("data-ambiguous"); cb.checked = true; }
+      var picker = $("[data-fix-picker]", row);
+      if (picker) {
+        picker.innerHTML = '<p class="fix-matched-note">Matched to <strong>' + escapeHtml(title || "") + (year ? ' (' + escapeHtml(String(year)) + ')' : '') + '</strong>. Ready to fix.</p>';
+      }
+      var gKey = row.getAttribute("data-group") || "";
+      if (gKey) recalcGroupCounts(gKey);
+      refresh();
+      showToast("Matched to " + (title || "title") + (year ? " (" + year + ")" : ""));
+    }
+
+    document.addEventListener("click", function (ev) {
+      var rowBtn = ev.target.closest(".fix-item .item-main[aria-controls]");
+      if (rowBtn) {
+        var detail = document.getElementById(rowBtn.getAttribute("aria-controls"));
+        var picker = detail && $("[data-fix-picker]", detail);
+        if (picker && picker.getAttribute("data-loaded") !== "1") {
+          loadCandidates(picker, "");
+        }
+        return;
+      }
+      var pickBtn = ev.target.closest("[data-pick-match]");
+      if (pickBtn) {
+        var id = pickBtn.getAttribute("data-id");
+        var payload = {
+          id: id,
+          tmdb_id: pickBtn.getAttribute("data-tmdb") || "",
+          tvdb_id: pickBtn.getAttribute("data-tvdb") || "",
+          title: pickBtn.getAttribute("data-title") || "",
+          year: +(pickBtn.getAttribute("data-year") || 0)
+        };
+        pickBtn.disabled = true;
+        send(apiUrl("data-match"), payload).then(function (data) {
+          if (!data._ok) {
+            pickBtn.disabled = false;
+            showToast(data.error || "Couldn’t save match.");
+            return;
+          }
+          applyRowMatched(id, payload.title, payload.year);
+          if (typeof data.fixable === "number") updateNavBadge(data.fixable);
+        });
+        return;
+      }
+      var anotherBtn = ev.target.closest("[data-choose-another]");
+      if (anotherBtn) {
+        var picker = anotherBtn.closest("[data-fix-picker]");
+        if (picker) {
+          picker.setAttribute("data-choosing", "1");
+          loadCandidates(picker, "");
+        }
+        return;
+      }
+      var searchBtn = ev.target.closest("[data-picker-search]");
+      if (searchBtn) {
+        var picker = searchBtn.closest("[data-fix-picker]");
+        var input = picker && $("[data-picker-query]", picker);
+        if (picker) {
+          picker.setAttribute("data-choosing", "1");
+          loadCandidates(picker, input ? input.value.trim() : "");
+        }
+        return;
+      }
+      var ignoreBtn = ev.target.closest("[data-fix-ignore]");
+      if (ignoreBtn) {
+        var id = ignoreBtn.getAttribute("data-fix-ignore");
+        var row = $('.fix-item[data-id="' + CSS.escape(id) + '"]');
+        var title = row ? (row.getAttribute("data-title") || id) : id;
+        var gKey = row ? (row.getAttribute("data-group") || "") : "";
+        var path = row ? (row.getAttribute("data-path") || "") : "";
+        ignoreBtn.disabled = true;
+        send(apiUrl("data-ignore"), { id: id, ignored: true }).then(function (data) {
+          if (!data._ok) {
+            ignoreBtn.disabled = false;
+            showToast(data.error || "Couldn’t ignore item.");
+            return;
+          }
+          if (row) {
+            row.classList.add("is-removed");
+            row.remove();
+            if (gKey) recalcGroupCounts(gKey);
+          }
+          var ignBox = $("[data-fix-ignored]");
+          var ignList = $("[data-fix-ignored-list]");
+          if (ignBox && ignList) {
+            ignBox.hidden = false;
+            var li = document.createElement("li");
+            li.className = "row fix-ignored-row";
+            li.setAttribute("data-ignored-id", id);
+            li.innerHTML = '<span class="row-text"><span class="row-title">' + escapeHtml(title) + '</span>' +
+              (path ? '<span class="row-sub">' + escapeHtml(path) + '</span>' : '') + '</span>' +
+              '<button type="button" class="btn btn-small btn-quiet" data-fix-unignore="' + escapeHtml(id) + '">Un-ignore</button>';
+            ignList.appendChild(li);
+            var cnt = $("[data-ignored-count]");
+            if (cnt) cnt.textContent = String($$(".fix-ignored-row", ignList).length);
+          }
+          if (typeof data.fixable === "number") updateNavBadge(data.fixable);
+          refresh();
+          showToast("Ignored " + title);
+        });
+        return;
+      }
+      var unignoreBtn = ev.target.closest("[data-fix-unignore]");
+      if (unignoreBtn) {
+        var id = unignoreBtn.getAttribute("data-fix-unignore");
+        unignoreBtn.disabled = true;
+        send(apiUrl("data-ignore"), { id: id, ignored: false }).then(function (data) {
+          if (!data._ok) {
+            unignoreBtn.disabled = false;
+            showToast(data.error || "Couldn’t restore item.");
+            return;
+          }
+          showToast("Restored item. Reloading…");
+          window.location.reload();
+        });
+        return;
+      }
+    });
+
+    if (root.getAttribute && root.getAttribute("data-job-running") === "1") {
+      poll();
     }
     refresh();
   }
