@@ -184,6 +184,8 @@ def test_radarr_and_sonarr_fixes_use_real_json_client_responses(tmp_path, monkey
             if path == "/api/v3/series" and method == "POST":
                 state["sonarr"] = True
                 return json_response(dict(show, id=8))
+            if path == "/api/v3/languageprofile":
+                return json_response([{"id": 1, "name": "English"}])
             if path == "/api/v3/qualityprofile":
                 return json_response([{"id": 1, "name": "Any"}])
             if path == "/api/v3/rootfolder":
