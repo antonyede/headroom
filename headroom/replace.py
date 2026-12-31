@@ -30,6 +30,7 @@ from .sonarr import Sonarr, attach_episode_files
 MIN_SAVE_RATIO = 0.15
 RELEASE_SEARCH_TIMEOUT = 180
 _DIAG: ContextVar = ContextVar("replacement_diagnostics", default=None)
+_STALL_SEARCH: ContextVar = ContextVar("replacement_stall_search", default=None)
 _QUEUE_GAP = 15
 _queue_checked = {"at": 0.0}
 
@@ -54,6 +55,9 @@ def _entry(item_id: str) -> Dict[str, Any]:
                 row["codec"] = season.get("codec") or entry.get("codec") or ""
                 row["quality"] = season.get("quality") or ""
                 return row
+    context = _STALL_SEARCH.get()
+    if context and context.get("item_id") == item_id and context.get("entry"):
+        return dict(context["entry"])
     raise ReplaceError("Unknown title.", 404)
 
 
@@ -564,6 +568,11 @@ def _accept(release: Dict, current: int, current_res: int, efficient: bool,
             swap: bool = False) -> Optional[Dict]:
     if _blocking_rejections(release) or _release_language_problem(release):
         return None
+    stall_context = _STALL_SEARCH.get()
+    if stall_context:
+        from . import stalls
+        if stalls.excluded(release, stall_context):
+            return None
     if efficient and not swap:
         diag = _DIAG.get()
         actual_res = _swap_resolution_rank(
@@ -634,6 +643,9 @@ def _live_candidates(cfg: Config, entry: Dict, current: int, current_res: int,
                 raise
     _set_language_context(entry, metadata, sonarr)
     partial = bool((basis or {}).get("partial_season"))
+    stall_context = _STALL_SEARCH.get()
+    if stall_context and stall_context.get("episode_id") is not None:
+        partial = True
     if not partial:
         packs = _record(sonarr.releases(series_id=int(series_id), season_number=int(season)), current, current_res)
         found = [row for row in (
@@ -666,7 +678,11 @@ def _episode_bundle(sonarr: Sonarr, series_id: int, season: int, current: int, c
         ep for ep in raw_episodes
         if int(ep.get("seasonNumber") or -1) == season and ep.get("hasFile") and ep.get("id")
     ]
-    if wanted:
+    stall_context = _STALL_SEARCH.get()
+    if stall_context and stall_context.get("episode_id") is not None:
+        episodes = [ep for ep in episodes
+                    if int(ep["id"]) == int(stall_context["episode_id"])]
+    elif wanted:
         episodes = [
             ep for ep in episodes
             if match.norm_path(((ep.get("episodeFile") or {}).get("path")) or "") in wanted
@@ -700,7 +716,7 @@ def _episode_bundle(sonarr: Sonarr, series_id: int, season: int, current: int, c
                 results = [future.result() for future in futures]
             finally:
                 pool.shutdown(wait=True, cancel_futures=True)
-        for raw, file_bytes, episode_expected in results:
+        for episode, (raw, file_bytes, episode_expected) in zip(batch, results):
             _record(raw, file_bytes, current_res)
             options = []
             for release in raw:
@@ -711,7 +727,9 @@ def _episode_bundle(sonarr: Sonarr, series_id: int, season: int, current: int, c
                 return []
             options.sort(key=lambda row: (_release_preference(row), -int(row["saved_bytes"]),
                                           -int(row["seeders"])))
-            chosen.append(options[0])
+            selected = dict(options[0])
+            selected["episode_id"] = int(episode["id"])
+            chosen.append(selected)
     new_bytes = sum(int(row["bytes"]) for row in chosen)
     saved = current - new_bytes
     if saved <= 0:
@@ -781,6 +799,14 @@ def grab(cfg: Config, store, item_id: str, guid: str, indexer_id: int,
                            "message": "The grab failed, so the current file was left in place."})
             store.save_replace_job(item_id, failed)
         raise ReplaceError("The grab failed, so the current file was left in place. %s" % exc, 502) from None
+    if job.get("background"):
+        grabbed_at = time.time()
+        job.update(grabbed_at=grabbed_at, attempt=1)
+        if episodes:
+            job["episode_releases"] = [
+                {"episode_id": row.get("episode_id"), "guid": row.get("guid"), "title": row.get("title")}
+                for row in episodes
+            ]
     job["state"] = "downloading"
     job["message"] = "Grabbed. The current file stays until the smaller version is imported."
     if store is not None:
@@ -872,7 +898,11 @@ def advance_swap(cfg: Config, store, item_id: str) -> bool:
             store.save_replace_job(item_id, job)
             return True
         raise
-    if item_id.startswith("season-") and (job.get("season_imports") or
+    if job.get("background"):
+        from . import stalls
+        if stalls.check(cfg, store, item_id, job, current, now_bytes):
+            return False
+    if item_id.startswith("season-") and (job.get("season_imports") or job.get("individual_episodes") or
             (job.get("release_title") == "Smaller episode releases")):
         return _advance_episode_swap(cfg, store, item_id, job, current, now_bytes)
     if item_id.startswith("season-"):
@@ -1043,6 +1073,10 @@ def _advance_episode_swap(cfg: Config, store, item_id: str, job: Dict,
             job["season_imports"] = done
         store.save_replace_job(item_id, job)
         return False
+    if any(t.get("gave_up") for t in (job.get("downloads") or {}).values()):
+        from . import stalls
+        stalls.give_up(cfg, store, item_id, job)
+        return True
     if failed:
         job.update(state="failed", message="The download failed. The current file was left in place.")
         store.save_replace_job(item_id, job)
@@ -1440,6 +1474,7 @@ def _start_background(cfg: Config, store, ids: List[str], swap: bool = False,
             previous = dict(previous["retry_previous"])
         if (library.source_of(cfg) == "live" and previous.get("state") == "failed"
                 and previous.get("guid")
+                and not previous.get("gave_up")
                 and not str(previous.get("message") or "").startswith((
                     "The grab failed", "The download failed"))):
             queued_job["retry_previous"] = previous
@@ -1675,6 +1710,8 @@ def _recover_failed_jobs(cfg: Config, store) -> None:
     for item_id, original in list(store.replace_jobs().items()):
         job = dict(original)
         if job.get("state") != "failed" or not job.get("guid"):
+            continue
+        if job.get("gave_up") and item_id.startswith("season-"):
             continue
         if not (item_id.startswith("movie-") or item_id.startswith("season-")):
             continue

@@ -47,6 +47,9 @@ class Config:
     duplicate_min_mb: int = 100
     junk_defaults: bool = True
     junk: List[str] = field(default_factory=list)
+    # [replace]
+    stall_start_hours: float = 24.0
+    stall_progress_hours: float = 48.0
     # [transmission]
     tr_enabled: bool = False
     tr_url: str = ""
@@ -256,6 +259,8 @@ def load_config(path: Optional[str] = None) -> Config:
         h264_min_gb=get("library", "h264_min_gb", d.h264_min_gb, float),
         h264_min_saving_gb=get("library", "h264_min_saving_gb", d.h264_min_saving_gb, float),
         h264_min_ratio=get("library", "h264_min_ratio", d.h264_min_ratio, float),
+        stall_start_hours=get("replace", "stall_start_hours", d.stall_start_hours, float),
+        stall_progress_hours=get("replace", "stall_progress_hours", d.stall_progress_hours, float),
         plex_url=get("links", "plex_url", d.plex_url),
         plex_server_id=get("links", "plex_server_id", d.plex_server_id),
         transmission_url=get("links", "transmission_url", d.transmission_url),
@@ -266,6 +271,11 @@ def load_config(path: Optional[str] = None) -> Config:
 
 
 def validate(cfg: Config) -> None:
+    import math
+    for name in ("stall_start_hours", "stall_progress_hours"):
+        value = getattr(cfg, name)
+        if not math.isfinite(value) or value <= 0:
+            raise ConfigError("[replace] %s must be greater than 0" % name)
     if not 1 <= cfg.port <= 65535:
         raise ConfigError("[server] port must be between 1 and 65535")
     if cfg.poll_interval < 60:
