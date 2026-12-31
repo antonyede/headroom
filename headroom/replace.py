@@ -622,6 +622,8 @@ def _finish_swap(cfg: Config, store, item_id: str) -> None:
     for _ in range(40):
         time.sleep(3)
         try:
+            if library.source_of(cfg) == "live":
+                library.activate(cfg, store)
             if advance_swap(cfg, store, item_id):
                 _finish_notice(cfg, store, item_id)
                 return
@@ -1022,6 +1024,9 @@ def _bg_worker(cfg: Config, store) -> None:
                 return
             item_id = _BG_QUEUE.pop(0)
         try:
+            # The library view is stored per thread, and new worker threads start empty.
+            if library.source_of(cfg) == "live":
+                library.activate(cfg, store)
             _bg_one(cfg, store, item_id)
         except Exception:
             log.exception("Background swap failed for %s", item_id)

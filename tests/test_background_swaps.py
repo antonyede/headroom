@@ -71,3 +71,79 @@ def test_connections_keep_wal_and_wait_longer(tmp_path):
     with store._connect() as db:
         assert db.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
         assert db.execute("PRAGMA busy_timeout").fetchone()[0] >= 30000
+
+
+def test_live_background_worker_activates_library_in_its_thread(tmp_path, monkeypatch):
+    from headroom.preview import model
+    from headroom.storage import Store
+
+    store = Store(tmp_path / "headroom.db")
+    entry = {"id": "movie-101", "title": "Sample Film", "bytes": 20 * 1024 ** 3}
+
+    def activate(cfg, store=None):
+        model.set_live(True)
+        model.use_runtime(None, int(time.time()), {"entries": [entry]})
+        return "live"
+
+    monkeypatch.setattr(replace.library, "source_of", lambda cfg: "live")
+    monkeypatch.setattr(replace.library, "activate", activate)
+    notifications = []
+    monkeypatch.setattr(replace.push, "deliver", lambda cfg, store, payload: notifications.append(payload))
+
+    def search(cfg, item_id, **kwargs):
+        found = replace._entry(item_id)
+        return {"current_bytes": found["bytes"], "releases": [
+            {"guid": "smaller", "indexer_id": 1, "bytes": 5 * 1024 ** 3,
+             "saved_bytes": 15 * 1024 ** 3, "title": "Smaller"}]}
+
+    def grab(cfg, store, item_id, guid, indexer_id, episodes=None):
+        replace._entry(item_id)
+        job = dict(store.replace_jobs()[item_id])
+        job.update(state="grabbed", current_bytes=entry["bytes"], new_bytes=5 * 1024 ** 3)
+        store.save_replace_job(item_id, job)
+
+    monkeypatch.setattr(replace, "search", search)
+    monkeypatch.setattr(replace, "grab", grab)
+    cfg = SimpleNamespace(base_url="/headroom", library_source="live", origin="")
+    activate(cfg, store)
+    replace.start_background(cfg, store, ["movie-101"], swap=True)
+    job = wait_done(store, "movie-101")
+    assert job["state"] == "grabbed"
+    replace.status(cfg, store)
+    assert len(notifications) == 1
+    assert notifications[0]["body"].startswith("Swapped Sample Film")
+
+
+def test_browser_navigation_gets_loading_shell_then_page(tmp_path):
+    from headroom.app import create_app
+    from headroom.config import Config
+    from headroom.monitor import Monitor
+    from headroom.storage import Store
+
+    cfg = Config(data_dir=str(tmp_path), library_source="fixture", base_url="/headroom")
+    store = Store(cfg.db_path)
+    app = create_app(cfg, store, Monitor(cfg, store))
+    client = app.test_client()
+    for path in ("/", "/reclaim", "/oversized", "/storage", "/fixes", "/more", "/settings",
+                 "/reclaim/older", "/reclaim/kept"):
+        shell = client.get(path if path != "/" else "/", headers={"Sec-Fetch-Mode": "navigate"})
+        assert shell.status_code == 200, path
+        assert b"data-loading-shell" in shell.data, path
+        full = client.get(path, headers={"X-Headroom-Page": "1", "Accept": "text/html"})
+        assert full.status_code == 200, path
+        assert b"data-loading-shell" not in full.data, path
+        assert b'<main id="main"' in full.data, path
+
+
+def test_display_report_tracks_scan_changes(tmp_path):
+    from headroom.storage import Store
+
+    store = Store(tmp_path / "headroom.db")
+    store.save_scan("/media", 10, [], 1, 0, {"junk": [], "videos": [1], "mtimes": {"a": 1}, "subtrees": {"a": 1}})
+    assert store.display_reclaim_report() == {"junk": [], "videos": [1]}
+    assert store.reclaim_report()["mtimes"] == {"a": 1}
+    with store._connect() as db:
+        db.execute("DELETE FROM reclaim_display")
+    assert store.display_reclaim_report() == {"junk": [], "videos": [1]}
+    store.clear_scan()
+    assert store.display_reclaim_report() is None
