@@ -217,7 +217,7 @@ def test_live_search_picks_a_smaller_release_and_grab_failure_deletes_nothing(tm
         assert found["releases"][0]["saved_bytes"] == 12 * GIB
         missing = replace.search(cfg, "movie-12", swap=True)
         assert missing["releases"] == []
-        assert missing["message"] == "No smaller release found"
+        assert missing["message"] == "Only larger releases"
 
         state["fail_grab"] = True
         try:

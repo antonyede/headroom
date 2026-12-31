@@ -1,5 +1,6 @@
 /* App shell only. Pages, login and library data stay network-only and are never cached. */
-var CACHE = "headroom-shell-v11";
+var VERSION = "__HEADROOM_ASSET_VERSION__";
+var CACHE = "headroom-shell-" + VERSION;
 var SHELL = [
   "static/preview/preview.css",
   "static/preview/preview.js",
@@ -18,7 +19,9 @@ function scopeUrl(path) {
 
 self.addEventListener("install", function (event) {
   event.waitUntil(caches.open(CACHE).then(function (cache) {
-    return cache.addAll(SHELL.map(scopeUrl));
+    return cache.addAll(SHELL.map(function (path) {
+      return new Request(scopeUrl(path) + "?v=" + encodeURIComponent(VERSION), { cache: "reload", credentials: "same-origin" });
+    }));
   }).then(function () { return self.skipWaiting(); }));
 });
 

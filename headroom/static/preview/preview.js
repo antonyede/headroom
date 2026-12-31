@@ -350,7 +350,12 @@
     if ("serviceWorker" in navigator) {
       var sw = document.body.getAttribute("data-sw");
       var scope = document.body.getAttribute("data-sw-scope") || "/";
-      if (sw) navigator.serviceWorker.register(sw, { scope: scope }).catch(function () {});
+      if (sw) navigator.serviceWorker.register(sw, { scope: scope, updateViaCache: "none" }).then(function (reg) {
+        reg.update().catch(function () {});
+        document.addEventListener("visibilitychange", function () {
+          if (document.visibilityState === "visible") reg.update().catch(function () {});
+        });
+      }).catch(function () {});
     }
 
     // Broken art falls back to the icon underneath.
@@ -2267,6 +2272,35 @@
     var chosen = null;
 
     function closeSheet() { if (sheet.open) sheet.close(); }
+    function searching(text) {
+      var line = el("span", "swap-searching");
+      var spin = el("span", "spinner");
+      spin.setAttribute("aria-hidden", "true");
+      line.appendChild(spin);
+      line.appendChild(el("span", "", text));
+      return line;
+    }
+    function swapLabel(count, saving) {
+      return "Swap " + count + " item" + (count === 1 ? "" : "s") + " · saves ~" + fmtSize(saving);
+    }
+    function readSearch(resp) {
+      return resp.json().catch(function () {
+        throw new Error("Couldn’t read the search response. Try again.");
+      }).then(function (data) {
+        if (!resp.ok || !data || data.error) {
+          throw new Error((data && data.error) || "Couldn’t look for smaller versions. Try again.");
+        }
+        return data;
+      });
+    }
+    function singleActions(label) {
+      var actions = el("div", "sheet-actions");
+      var cancel = el("button", "btn", label);
+      cancel.type = "button";
+      cancel.addEventListener("click", closeSheet);
+      actions.appendChild(cancel);
+      return actions;
+    }
     $$("[data-replace-close]").forEach(function (btn) { btn.addEventListener("click", closeSheet); });
 
     function paintReleases(data, meta) {
@@ -2279,7 +2313,7 @@
         body.appendChild(el("p", "card-sub", "Current: " + fmtSize(meta.bytes) + (meta.quality ? " · " + meta.quality : "")));
       }
       if (data.plex_only) {
-        body.appendChild(el("p", "", data.message || "Replace needs this title in Radarr or Sonarr."));
+        body.appendChild(el("p", "", data.message || "Not in Radarr or Sonarr."));
         if (data.can_add) {
           var add = el("button", "btn btn-primary", "Add to Radarr");
           add.type = "button";
@@ -2291,22 +2325,16 @@
           });
           body.appendChild(add);
         }
+        body.appendChild(singleActions("Close"));
         return;
       }
       var releases = data.releases || [];
       if (!releases.length) {
-        body.appendChild(el("p", "", "No smaller release found"));
-        body.appendChild(el("p", "card-sub", "The current file hasn’t changed."));
-        var again = el("button", "btn", "Try again");
-        again.type = "button";
-        again.addEventListener("click", function () { search(meta); });
-        var done = el("button", "btn btn-primary", "Done");
-        done.type = "button";
-        done.addEventListener("click", closeSheet);
-        body.appendChild(again);
-        body.appendChild(done);
+        body.appendChild(el("p", "", (data.message || "No smaller release found") + " — current file kept"));
+        body.appendChild(singleActions("Close"));
         return;
       }
+      if (data.message) body.appendChild(el("p", "card-sub", data.message));
       body.appendChild(el("p", "card-sub", "The current file stays until the smaller version is imported. If the grab fails, nothing is removed."));
       var list = el("ul", "group replace-list");
       list.setAttribute("role", "radiogroup");
@@ -2330,6 +2358,7 @@
           button.classList.add("is-on");
           button.setAttribute("aria-checked", "true");
           confirmBtn.disabled = false;
+          confirmBtn.textContent = swapLabel(1, chosen.saved_bytes);
         });
         if (index === 0) {
           chosen = release;
@@ -2344,7 +2373,7 @@
       var cancel = el("button", "btn", "Cancel");
       cancel.type = "button";
       cancel.addEventListener("click", closeSheet);
-      var confirmBtn = el("button", "btn btn-primary", "Swap");
+      var confirmBtn = el("button", "btn btn-primary", swapLabel(1, chosen.saved_bytes));
       confirmBtn.type = "button";
         confirmBtn.addEventListener("click", function () {
         if (!chosen) return;
@@ -2358,6 +2387,7 @@
           .then(function (result) {
             body.textContent = "";
             body.appendChild(el("p", "", result.message || "Grabbed."));
+            body.appendChild(singleActions("Close"));
             var mark = document.querySelector('[data-id="' + data.id + '"] [data-replace-pending]');
             if (mark) { mark.hidden = false; mark.textContent = result.state === "grabbed" ? "Grabbed" : "Downloading smaller version"; }
             var resultLine = $("[data-swap-result]");
@@ -2374,21 +2404,28 @@
     }
 
     var searchMeta = null;
+    var searchGeneration = 0;
+    sheet.addEventListener("close", function () { searchGeneration++; });
     function search(meta) {
       searchMeta = meta;
+      var generation = ++searchGeneration;
       body.textContent = "";
-      body.appendChild(el("p", "card-sub", "Looking for smaller versions of " + (meta.title || "this title") + "…"));
+      var heading = $("[data-replace-heading]");
+      if (heading) heading.textContent = meta.title ? "Swap " + meta.title : "Swap for a smaller version";
+      var progress = el("p", "card-sub");
+      progress.setAttribute("role", "status");
+      progress.appendChild(searching("Looking for smaller versions of " + (meta.title || "this title") + "…"));
+      body.appendChild(progress);
+      body.appendChild(singleActions("Cancel"));
       var url = sheet.getAttribute("data-search") + "?id=" + encodeURIComponent(meta.id) +
         (meta.efficient ? "&efficient=1" : "") + (meta.swap ? "&swap=1" : "");
-      fetch(url, { credentials: "same-origin" }).then(function (resp) { return resp.json(); })
-        .then(function (data) { paintReleases(data, meta); })
-        .catch(function () {
+      fetch(url, { credentials: "same-origin" }).then(readSearch)
+        .then(function (data) { if (generation === searchGeneration) paintReleases(data, meta); })
+        .catch(function (err) {
+          if (generation !== searchGeneration) return;
           body.textContent = "";
-          body.appendChild(el("p", "", "Couldn’t look for smaller versions. The current file hasn’t changed."));
-          var again = el("button", "btn btn-primary", "Try again");
-          again.type = "button";
-          again.addEventListener("click", function () { search(meta); });
-          body.appendChild(again);
+          body.appendChild(el("p", "", (err && err.message) || "Couldn’t look for smaller versions. The current file hasn’t changed."));
+          body.appendChild(singleActions("Close"));
         });
     }
 
@@ -2429,6 +2466,35 @@
       btn.addEventListener("click", function () { if (swapSheet) swapSheet.close(); });
     });
     if (bulk && swapSheet) {
+      var bulkGeneration = 0;
+      var bulkConfirm = $("[data-swap-confirm]");
+      var bulkCancel = $(".sheet-actions [data-swap-close]", swapSheet);
+      var bulkBusy = false;
+
+      function selectedSwaps() {
+        return bulkPlan.filter(function (row) {
+          var box = document.querySelector('[data-swap-pick="' + row.id + '"]');
+          return row.release && box && box.checked;
+        });
+      }
+      function updateBulkActions() {
+        var chosenRows = selectedSwaps();
+        var saving = chosenRows.reduce(function (sum, row) { return sum + (row.release.saved_bytes || 0); }, 0);
+        var available = chosenRows.length > 0 && !bulkBusy;
+        bulkConfirm.hidden = !available;
+        bulkConfirm.disabled = !available;
+        bulkConfirm.textContent = available ? swapLabel(chosenRows.length, saving) : "";
+        bulkCancel.hidden = false;
+        bulkCancel.textContent = available ? "Cancel" : "Close";
+      }
+      swapSheet.addEventListener("close", function () {
+        bulkGeneration++;
+        bulk.disabled = false;
+      });
+      $("[data-swap-list]").addEventListener("change", function (ev) {
+        if (ev.target.matches("[data-swap-pick]")) updateBulkActions();
+      });
+
       bulk.addEventListener("click", function () {
         var picked = $$("[data-swap]:checked");
         if (!picked.length) return;
@@ -2436,28 +2502,57 @@
           $("[data-swap-status]").textContent = document.body.getAttribute("data-delete-tip") || "Deletion is off until an admin password is set.";
           return;
         }
+        var generation = ++bulkGeneration;
         bulk.disabled = true;
-        $("[data-swap-progress]").textContent = "Searching…";
+        bulkPlan = [];
+        var progress = $("[data-swap-progress]");
+        progress.textContent = "";
+        progress.appendChild(searching("Searching…"));
         var list = $("[data-swap-list]");
         list.textContent = "";
+        bulkConfirm.hidden = true;
+        bulkConfirm.disabled = true;
+        bulkCancel.hidden = false;
+        bulkCancel.textContent = "Cancel";
         swapSheet.showModal();
         var swapQuery = bulk.getAttribute("data-swap-oversized") === "1" ? "&swap=1" : "&efficient=1";
-        Promise.all(picked.map(function (input) {
+        var results = new Array(picked.length);
+        var next = 0;
+        var completed = 0;
+        // Limit parallel indexer searches on the shared server.
+        function worker() {
+          if (generation !== bulkGeneration || next >= picked.length) return Promise.resolve();
+          var index = next++;
+          var input = picked[index];
+          var base = { id: input.value, title: input.getAttribute("data-title") || input.value,
+                       bytes: +input.getAttribute("data-bytes") || 0 };
           return fetch(sheet.getAttribute("data-search") + "?id=" + encodeURIComponent(input.value) + swapQuery, { credentials: "same-origin" })
-            .then(function (resp) { return resp.json(); })
+            .then(readSearch)
             .then(function (data) {
-              var best = (data.releases || [])[0] || null;
-              return { id: input.value, title: input.getAttribute("data-title") || input.value,
-                       bytes: +input.getAttribute("data-bytes") || 0, release: best };
+              base.release = (data.releases || [])[0] || null;
+              base.message = data.message || "";
             })
-            .catch(function () {
-              return { id: input.value, title: input.getAttribute("data-title") || input.value,
-                       bytes: +input.getAttribute("data-bytes") || 0, release: null, error: true };
+            .catch(function (err) {
+              base.release = null;
+              base.message = (err && err.message) || "Search failed. Try again.";
+            })
+            .then(function () {
+              results[index] = base;
+              completed++;
+              if (generation === bulkGeneration && picked.length > 1) {
+                progress.textContent = "";
+                progress.appendChild(searching("Searching… " + completed + " of " + picked.length));
+              }
+              return worker();
             });
-        })).then(function (rows) {
+        }
+        var workers = [];
+        for (var w = 0; w < Math.min(2, picked.length); w++) workers.push(worker());
+        Promise.all(workers).then(function () {
+          if (generation !== bulkGeneration) return;
           bulk.disabled = false;
-          bulkPlan = rows;
-          $("[data-swap-progress]").textContent = "";
+          var rows = bulkPlan = results;
+          progress.textContent = "";
           rows.forEach(function (row) {
             var li = el("li");
             if (row.release) {
@@ -2465,51 +2560,52 @@
               check.type = "checkbox";
               check.checked = true;
               check.setAttribute("data-swap-pick", row.id);
+              check.setAttribute("aria-label", "Swap " + row.title);
               li.appendChild(check);
             }
             var name = el("span", "name", row.title);
             name.appendChild(el("span", "tag", row.release
-              ? fmtSize(row.bytes) + " → " + fmtSize(row.release.bytes) + " · " + (row.release.quality || row.release.resolution || "") + " · " + (row.release.codec || "") + " · Saves " + fmtSize(row.release.saved_bytes)
-              : "No smaller release found — current file kept"));
+              ? fmtSize(row.bytes) + " → " + fmtSize(row.release.bytes) + " · " + (row.release.quality || row.release.resolution || "") + " · " + (row.release.codec || "") + " · Saves " + fmtSize(row.release.saved_bytes) +
+                (row.release.fallback ? " · No HEVC or AV1 at the same resolution" : "")
+              : (row.message || "No smaller release found") + (row.message && /current file/.test(row.message) ? "" : " — current file kept")));
             li.appendChild(name);
             list.appendChild(li);
           });
-          var readyRows = rows.filter(function (row) { return row.release; });
-          var saving = readyRows.reduce(function (sum, row) { return sum + (row.release.saved_bytes || 0); }, 0);
-          var heading = $("[data-swap-heading]");
-          var label = "Swap " + readyRows.length + " item" + (readyRows.length === 1 ? "" : "s") + " · saves ~" + fmtSize(saving);
-          if (heading) heading.textContent = label;
-          $("[data-swap-confirm]").textContent = label;
-          $("[data-swap-confirm]").disabled = !readyRows.length;
+          updateBulkActions();
         });
       });
-      $("[data-swap-confirm]").addEventListener("click", function () {
-        var chosenRows = bulkPlan.filter(function (row) {
-          var box = document.querySelector('[data-swap-pick="' + row.id + '"]');
-          return row.release && box && box.checked;
-        });
+      bulkConfirm.addEventListener("click", function () {
+        var chosenRows = selectedSwaps();
+        if (!chosenRows.length || bulkBusy) return;
         var chosenSave = chosenRows.reduce(function (sum, row) { return sum + (row.release.saved_bytes || 0); }, 0);
         if (bulk.getAttribute("data-swap-oversized") === "1" && chosenSave < 2 * GiB &&
             !window.confirm("These swaps save less than 2 GB. Swap anyway?")) return;
-        var confirmBtn = $("[data-swap-confirm]");
-        confirmBtn.disabled = true;
+        var generation = bulkGeneration;
+        bulkBusy = true;
+        bulkConfirm.hidden = true;
+        bulkConfirm.disabled = true;
+        $$("[data-swap-pick]", swapSheet).forEach(function (box) { box.disabled = true; });
         var started = 0, skipped = bulkPlan.length - chosenRows.length, failed = 0;
         var chain = Promise.resolve();
         chosenRows.forEach(function (row, index) {
           chain = chain.then(function () {
-            $("[data-swap-progress]").textContent = "Replacing " + (index + 1) + " of " + chosenRows.length + "…";
+            if (generation === bulkGeneration) $("[data-swap-progress]").textContent = "Replacing " + (index + 1) + " of " + chosenRows.length + "…";
             return postJson(sheet.getAttribute("data-grab"), { id: row.id, guid: row.release.guid, indexer_id: row.release.indexer_id, episodes: row.release.episodes || null })
               .then(function () { started++; })
               .catch(function () { failed++; });
           });
         });
         chain.then(function () {
-          confirmBtn.disabled = false;
+          bulkBusy = false;
           var summary = started + " grabbed. " +
-            (skipped ? skipped + " had no smaller release found. " : "") +
+            (skipped ? skipped + " kept unchanged. " : "") +
             (failed ? failed + " failed. The current file was left in place." : "");
-          $("[data-swap-progress]").textContent = summary;
           $("[data-swap-status]").textContent = summary;
+          if (generation === bulkGeneration) {
+            $("[data-swap-progress]").textContent = summary;
+            bulkPlan = [];
+            updateBulkActions();
+          }
         });
       });
     }
@@ -2772,6 +2868,8 @@
       clearSelection();
       refresh();
       ids.forEach(function (id) { setRowState(id, "fixing", "Fixing…"); });
+      var previousResults = $("[data-fix-progress]");
+      if (previousResults) previousResults.hidden = true;
       setBanner("Fixing " + ids.length + " item" + (ids.length === 1 ? "" : "s") + "…", true);
       showToast("Fixing " + ids.length + " item" + (ids.length === 1 ? "" : "s") + "…");
       send(apiUrl("data-run"), { ids: ids, group: chosenGroup }).then(function (data) {
@@ -2822,7 +2920,6 @@
           var panel = $("[data-fix-progress]");
           if (panel && (job.results || []).length) {
             panel.hidden = false;
-            $("[data-fix-progress-text]").textContent = summary;
             var list = $("[data-fix-results]");
             list.textContent = "";
             (job.results || []).forEach(function (row) {
@@ -2850,7 +2947,7 @@
         var best = cands[0];
         picker.innerHTML =
           '<div class="fix-show-card" data-show-confirm>' +
-          (best.poster ? '<img class="fix-cand-poster" src="' + escapeHtml(best.poster) + '" alt="" loading="lazy">' : '') +
+          (best.poster ? '<img class="fix-cand-poster" width="40" height="60" src="' + escapeHtml(best.poster) + '" alt="" loading="lazy">' : '') +
           '<div class="fix-cand-info"><strong class="fix-cand-title">' + escapeHtml(best.title) + (best.year ? ' (' + escapeHtml(String(best.year)) + ')' : '') + '</strong>' +
           (best.network ? '<span class="fix-cand-meta">' + escapeHtml(best.network) + '</span>' : '') + '</div>' +
           '<div class="fix-show-actions">' +
@@ -2864,7 +2961,7 @@
         ? '<ul class="fix-cand-list" data-cand-list>' + cands.map(function (c) {
             var idAttr = isTv ? ('data-tvdb="' + escapeHtml(String(c.tvdb_id || "")) + '"') : ('data-tmdb="' + escapeHtml(String(c.tmdb_id || "")) + '"');
             return '<li class="fix-cand">' +
-              (c.poster ? '<img class="fix-cand-poster" src="' + escapeHtml(c.poster) + '" alt="" loading="lazy">' : '') +
+              (c.poster ? '<img class="fix-cand-poster" width="40" height="60" src="' + escapeHtml(c.poster) + '" alt="" loading="lazy">' : '') +
               '<div class="fix-cand-info"><strong class="fix-cand-title">' + escapeHtml(c.title) + (c.year ? ' (' + escapeHtml(String(c.year)) + ')' : '') + '</strong>' +
               (c.network ? '<span class="fix-cand-meta">' + escapeHtml(c.network) + '</span>' : (c.overview ? '<span class="fix-cand-meta">' + escapeHtml(c.overview) + '</span>' : '')) +
               '</div><button type="button" class="btn btn-small" data-pick-match data-id="' + escapeHtml(itemId) + '" ' + idAttr + ' data-title="' + escapeHtml(c.title) + '" data-year="' + escapeHtml(String(c.year || 0)) + '">Choose</button></li>';

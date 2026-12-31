@@ -618,9 +618,15 @@ def test_links_config(env):
 
 def test_static_assets_are_cached(env):
     client = _client(env)
-    css = client.get("/headroom/static/preview/preview.css")
+    version = client.application.config["HEADROOM_ASSET_VERSION"]
+    css = client.get("/headroom/static/preview/preview.css?v=" + version)
     assert css.status_code == 200
-    assert "max-age=86400" in css.headers.get("Cache-Control", "")
+    assert "max-age=31536000" in css.headers.get("Cache-Control", "")
+    assert "immutable" in css.headers.get("Cache-Control", "")
+    for path in ("", "?v=1.2.4"):
+        stale = client.get("/headroom/static/preview/preview.css" + path)
+        assert stale.status_code == 200
+        assert stale.headers.get("Cache-Control") == "no-cache"
 
 
 def test_theme_defaults_to_system_and_phone_uses_one_more_menu(env):
