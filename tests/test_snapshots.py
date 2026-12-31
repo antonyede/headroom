@@ -1,4 +1,6 @@
 import sqlite3
+import threading
+import time
 import textwrap
 from datetime import datetime, timezone
 
@@ -218,6 +220,13 @@ def test_history_migration_rewrites_old_splits_once(live_env):
 
     cfg, store, mon, fake = live_env
     library.sync(cfg, store, full=True)
+    # The sync starts a warm-up that can also migrate history. Wait for it
+    # before resetting the schema version for this test.
+    deadline = time.monotonic() + 30
+    for thread in threading.enumerate():
+        if thread.name == "library-warm":
+            thread.join(max(0, deadline - time.monotonic()))
+            assert not thread.is_alive(), "Library warm-up did not finish"
     quota = (store.library_state() or {}).get("payloads", {}).get("quota.json") or {}
     store.set_schema_version(0)
     store.add_library_hourly(NOW - 2 * HOUR, 850 * GiB, 1000 * GiB, 8 * GiB, 8 * GiB, 834 * GiB)
