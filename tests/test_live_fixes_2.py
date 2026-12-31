@@ -401,7 +401,7 @@ def test_completed_swap_is_removed_from_candidate_lists(env):
     env.job(state="grabbed", new_bytes=4 * G)
     jobs = env.store.replace_jobs()
     assert replace.stale_completed({"id": "movie-1", "bytes": 20 * G}, jobs)
-    assert not replace.stale_completed({"id": "movie-1", "bytes": 4 * G}, jobs)
+    assert replace.stale_completed({"id": "movie-1", "bytes": 4 * G}, jobs)
 
 
 def test_swap_status_layout_is_separate_wrapping_row_and_page_cannot_scroll_sideways():

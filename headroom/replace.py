@@ -871,7 +871,7 @@ def advance_swap(cfg: Config, store, item_id: str) -> bool:
     """Move one swap forward. Returns True when the job is finished."""
     jobs = store.replace_jobs() if store is not None else {}
     job = dict(jobs.get(item_id) or {})
-    if job.get("state") in ("grabbed", "failed", "no_release"):
+    if swap_done(job) or job.get("state") in ("grabbed", "failed", "no_release"):
         return True
     if library.source_of(cfg) != "live":
         job["state"] = "grabbed"
@@ -944,9 +944,7 @@ def advance_swap(cfg: Config, store, item_id: str) -> bool:
         entry = {"id": item_id, "title": job.get("title") or item_id,
                  "bytes": current, "kind": "season" if item_id.startswith("season-") else "movie"}
     if now_bytes and current and now_bytes < current:
-        job["state"] = "grabbed"
-        job["message"] = "Grabbed. The smaller file is in the library."
-        job["new_bytes"] = now_bytes
+        _complete_swap(job, now_bytes)
         store.save_replace_job(item_id, job)
         library.invalidate()
         library.mark_dirty(store, "library")
@@ -984,9 +982,7 @@ def advance_swap(cfg: Config, store, item_id: str) -> bool:
             except ServiceError:
                 after = 0
             if after and current and after < current:
-                job["state"] = "grabbed"
-                job["message"] = "Grabbed. The smaller file is in the library."
-                job["new_bytes"] = after
+                _complete_swap(job, after)
                 store.save_replace_job(item_id, job)
                 library.invalidate()
                 library.mark_dirty(store, "library")
@@ -1007,8 +1003,11 @@ def advance_swap(cfg: Config, store, item_id: str) -> bool:
         store.save_replace_job(item_id, job)
         return True
     if imported == "imported":
-        job["state"] = "grabbed"
-        job["message"] = "Grabbed. The smaller file replaced the old one."
+        try:
+            latest = _current_bytes(cfg, item_id)
+        except ServiceError:
+            latest = 0
+        _complete_swap(job, latest)
         store.save_replace_job(item_id, job)
         library.invalidate()
         library.mark_dirty(store, "library")
@@ -1022,9 +1021,7 @@ def advance_swap(cfg: Config, store, item_id: str) -> bool:
     # A manual import overrides that check. Keep the old file until confirmed.
     latest = _current_bytes(cfg, item_id)
     if latest and current and latest < current:
-        job["state"] = "grabbed"
-        job["message"] = "Swapped"
-        job["new_bytes"] = latest
+        _complete_swap(job, latest)
         store.save_replace_job(item_id, job)
         library.invalidate()
         library.mark_dirty(store, "library")
@@ -1127,9 +1124,7 @@ def _advance_episode_swap(cfg: Config, store, item_id: str, job: Dict,
             latest = _current_bytes(cfg, item_id)
         except ServiceError:
             latest = now_bytes
-        job.update(state="grabbed", message="Grabbed. The smaller file is in the library.")
-        if latest and current and latest < current:
-            job["new_bytes"] = latest
+        _complete_swap(job, latest)
         store.save_replace_job(item_id, job)
         library.invalidate()
         library.mark_dirty(store, "library")
@@ -1617,8 +1612,7 @@ def _bg_one(cfg: Config, store, item_id: str) -> None:
                            message="Waiting for the smaller download. The current file is still here.")
             resumed.pop("import_retries", None)
             if completed:
-                resumed.update(state="grabbed", new_bytes=now_bytes,
-                               message="Grabbed. The smaller file is in the library.")
+                _complete_swap(resumed, now_bytes)
                 library.invalidate()
                 library.mark_dirty(store, "library")
             store.save_replace_job(item_id, resumed)
@@ -1779,7 +1773,7 @@ def _recover_failed_jobs(cfg: Config, store) -> None:
             updated.update(state="grabbed", new_bytes=now_bytes, dismissed=False,
                            recovered=True, notified=False,
                            saved_bytes=int(job["current_bytes"]) - now_bytes,
-                           message="Grabbed. The smaller file is in the library.")
+                           message="Swapped · saved %s" % _size_text(int(job["current_bytes"]) - now_bytes))
         elif legacy and any(not _queue_failed(row) for row in queued):
             updated = dict(job)
             updated.update(state="downloading", notified=False, dismissed=False, recovered=True,
@@ -1803,17 +1797,72 @@ def _recover_failed_jobs(cfg: Config, store) -> None:
 _FAILED_CHECKED: Dict[tuple, float] = {}
 
 
+def swap_done(job: Dict) -> bool:
+    """Recognise completed swaps, including jobs saved by earlier versions."""
+    if not job:
+        return False
+    state = job.get("state")
+    message = str(job.get("message") or "")
+    if "The sample keeps the current file" in message:
+        return False
+    completed_message = message.startswith("Swapped") or message in (
+        "Grabbed. The smaller file is in the library.",
+        "Grabbed. The smaller file replaced the old one.",
+    )
+    if state == "grabbed":
+        current = int(job.get("current_bytes") or 0)
+        new = int(job.get("new_bytes") or 0)
+        return bool(completed_message or (current and new and new < current) or
+                    (not message and job.get("background")))
+    # A saved completion message is authoritative even if an older record kept
+    # an active state. New queued swaps have their own messages.
+    return state in ("downloading", "grabbing", "pending", "waiting", "swapping") and completed_message and not job.get("import_pending")
+
+
+def completed_job(job: Dict) -> Dict:
+    if not swap_done(job):
+        return job
+    out = dict(job)
+    current = int(out.get("current_bytes") or 0)
+    new = int(out.get("new_bytes") or 0)
+    saved = int(out.get("saved_bytes") or 0)
+    if current and new and new < current:
+        saved = current - new
+    elif not saved:
+        release = int(out.get("release_bytes") or 0)
+        if current and release and release < current:
+            saved = current - release
+    out["state"] = "grabbed"
+    out["done"] = True
+    if saved > 0:
+        out["saved_bytes"] = saved
+        out["message"] = ("Swapped · saved about %s (sample data)" % _size_text(saved)
+                          if "(sample data)" in str(job.get("message") or "")
+                          else "Swapped · saved %s" % _size_text(saved))
+    else:
+        message = str(job.get("message") or "")
+        out["message"] = message if message.startswith("Swapped · saved ") else "Swapped"
+    return out
+
+
+def _complete_swap(job: Dict, new: int) -> None:
+    job.update(state="grabbed", message="Swapped")
+    if new:
+        job["new_bytes"] = int(new)
+    job.update(completed_job(dict(job, message="Swapped")))
+
+
 def stale_completed(item: Dict, jobs: Dict[str, Dict]) -> bool:
-    """The saved view still describes the file that a completed swap replaced."""
+    """Completed swaps leave the candidate lists, even when the cached size differs."""
     job = jobs.get(str(item.get("id") or "")) or {}
-    if job.get("state") != "grabbed" or not job.get("background"):
+    if not swap_done(job):
         return False
     current = int(job.get("current_bytes") or 0)
-    new = int(job.get("new_bytes") or 0)
     size = int(item.get("bytes") or 0)
-    if current and new and new < current and size == current:
-        return True
-    return False
+    # A later replacement larger than the original can become a candidate again.
+    if current and size > current * 1.02:
+        return False
+    return True
 
 
 def status(cfg: Config, store) -> Dict[str, Any]:
@@ -1829,7 +1878,7 @@ def status(cfg: Config, store) -> Dict[str, Any]:
         for item_id, job in list(jobs.items()):
             if job.get("background") and job.get("state") in _BG_ACTIVE:
                 continue
-            if job.get("state") in ("grabbing", "downloading", "pending", "waiting"):
+            if job.get("state") in ("grabbing", "downloading", "pending", "waiting") and not swap_done(job):
                 try:
                     # Completing a previous swap clears this thread's library view.
                     if model._RUNTIME.get("view") is None and model._RUNTIME.get("payloads") is None:
@@ -1848,7 +1897,9 @@ def status(cfg: Config, store) -> Dict[str, Any]:
     jobs = store.replace_jobs() if store is not None else jobs
     with _BG_LOCK:
         queued = len(_BG_QUEUE)
-    return {"jobs": jobs, "queued": queued}
+    displayed = {item_id: completed_job(job) for item_id, job in jobs.items()}
+    return {"jobs": displayed, "queued": queued,
+            "completed": sum(1 for job in displayed.values() if swap_done(job))}
 
 
 def check_background(cfg: Config, store) -> None:

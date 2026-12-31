@@ -165,7 +165,7 @@
     {% endif %}
     {% if look.h264.count %}
     <li>
-      <a class="row" href="{{ url_for('preview.reclaim_look', kind='older') }}">
+      <a class="row" href="{{ url_for('preview.reclaim_look', kind='older') }}" data-swap-summary-kind="older" data-swap-summary='{{ look.h264["items"]|swap_candidates|tojson|forceescape }}'>
         <span class="tile tile-plain">{{ icon('movie') }}</span>
         <span class="row-text"><span class="row-title">Older format</span><span class="row-sub">{{ look.h264.count }} titles · estimate</span></span>
         <span class="row-value">{{ look.h264.saving_bytes|compact }}</span>
@@ -185,7 +185,7 @@
     {% endif %}
     {% if summary.oversized_count %}
     <li>
-      <a class="row" href="{{ url_for('preview.oversized') }}">
+      <a class="row" href="{{ url_for('preview.oversized') }}" data-swap-summary-kind="oversized" data-swap-summary='{{ oversized|swap_candidates|tojson|forceescape }}'>
         <span class="tile tile-plain">{{ icon('oversized') }}</span>
         <span class="row-text"><span class="row-title">Oversized</span></span>
         <span class="row-value">{{ summary.oversized_bytes|compact }}</span>
