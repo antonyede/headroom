@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
+from pathlib import Path
 import logging
 import threading
 import time
@@ -79,6 +81,36 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
             return None
         return auth_mod.unauthenticated_response(request, cfg)
 
+    @app.before_request
+    def loading_shell():
+        """Return skeletons immediately for browser navigations; fetch the page next."""
+        if request.method != "GET" or request.headers.get("X-Headroom-Page") == "1":
+            return None
+        if request.args.get("_full") == "1":
+            return None
+        titles = {
+            "preview.overview": ("Overview", "overview"),
+            "preview.reclaim": ("Reclaim", "reclaim"),
+            "preview.reclaim_never": ("Never watched", "reclaim"),
+            "preview.fixes_page": ("Library fixes", "fixes"),
+            "preview.more": ("More", "more"),
+            "preview.settings": ("Settings", "settings"),
+            "preview.oversized": ("Oversized", "oversized"),
+            "preview.storage": ("Files", "storage"),
+            "preview.reclaim_look": ("Reclaim", "reclaim"),
+            "preview.reclaim_kept": ("Kept", "reclaim"),
+        }
+        page = titles.get(request.endpoint)
+        if not page:
+            return None
+        navigation = request.headers.get("Sec-Fetch-Mode") == "navigate"
+        accepts_html = "text/html" in (request.headers.get("Accept") or "")
+        if not navigation and not accepts_html:
+            return None
+        from flask import render_template
+        return render_template("preview/loading.html", loading_title=page[0],
+                               loading_kind=page[1], initial_skeleton=True)
+
     @app.after_request
     def no_cache(resp):
         refresh_token = getattr(g, "refresh_device_cookie", None)
@@ -89,9 +121,19 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
         if request.path.startswith("/api/") or request.path == "/login":
             resp.headers["Cache-Control"] = "no-store"
         elif request.path.startswith("/static/"):
-            resp.headers["Cache-Control"] = "public, max-age=86400"
+            if resp.status_code >= 400:
+                resp.headers["Cache-Control"] = "no-store"
+            elif request.args.get("v") == asset_version:
+                resp.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+            else:
+                resp.headers["Cache-Control"] = "no-cache"
         elif request.path in ("/sw.js", "/manifest.webmanifest"):
-            resp.headers["Cache-Control"] = "no-cache"
+            resp.headers["Cache-Control"] = "no-cache, max-age=0, must-revalidate"
+        elif resp.mimetype == "text/html":
+            resp.headers["Cache-Control"] = "no-cache, max-age=0, must-revalidate"
+            resp.vary.add("X-Headroom-Page")
+            resp.vary.add("Accept")
+            resp.vary.add("Sec-Fetch-Mode")
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         return resp
 
@@ -122,11 +164,29 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
         resp.headers["Content-Type"] = "application/manifest+json"
         return resp
 
+    # Compute once per process: every deployment restarts the service.
+    digest = hashlib.sha256()
+    package = Path(__file__).resolve().parent
+    for folder_name in ("static", "templates"):
+        folder = package / folder_name
+        for file in sorted(folder.rglob("*")):
+            if file.is_file():
+                digest.update(file.relative_to(package).as_posix().encode("utf-8"))
+                digest.update(b"\0")
+                digest.update(file.read_bytes())
+    asset_version = digest.hexdigest()[:16]
+    app.config["HEADROOM_ASSET_VERSION"] = asset_version
+
+    @app.url_defaults
+    def version_static_assets(endpoint, values):
+        if endpoint == "static" and "filename" in values:
+            values.setdefault("v", asset_version)
+
     @app.route("/sw.js")
     def service_worker():
-        folder = os.path.join(app.static_folder, "preview")
-        resp = send_from_directory(folder, "sw.js")
-        resp.headers["Content-Type"] = "application/javascript"
+        source = (package / "static" / "preview" / "sw.js").read_text(encoding="utf-8")
+        source = source.replace("__HEADROOM_ASSET_VERSION__", asset_version)
+        resp = Response(source, content_type="application/javascript")
         resp.headers["Service-Worker-Allowed"] = _app_root()
         return resp
 

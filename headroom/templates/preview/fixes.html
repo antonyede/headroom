@@ -22,6 +22,9 @@
     <span class="fix-banner-text" data-fix-banner-text></span>
     <button type="button" class="icon-btn" data-fix-banner-dismiss aria-label="Dismiss" hidden>{{ icon('close') }}</button>
   </div>
+  <div class="fix-banner-results" data-fix-progress hidden>
+    <ul class="fix-result-list" data-fix-results></ul>
+  </div>
 </section>
 
 {% if not library_fixes.count and not library_fixes.ignored %}
@@ -70,9 +73,12 @@
               {% elif item.warning %}
               <span class="tip-btn fix-warn-btn" data-tip="{{ item.warning }}" aria-label="{{ item.warning }}">{{ icon('alert') }}</span>
               {% endif %}
-              <span class="fix-row-status" data-fix-row-status hidden></span>
             </span>
-            <span class="watch-line">{% if item.last_watched_ts %}Last watched {{ item.last_watched_ts|ago }}{% else %}Never watched{% endif %}</span>
+            <span class="fix-row-status" data-fix-row-status hidden></span>
+            <span class="fix-foot">
+              <span class="watch-line">{% if item.last_watched_ts %}Last watched {{ item.last_watched_ts|ago }}{% else %}Never watched{% endif %}</span>
+              <span class="fix-size-mobile">{{ item.bytes|size }}</span>
+            </span>
             {% if item.added_ts %}<span class="watch-line added-line">Added {{ item.added_ts|ago }}</span>{% endif %}
           </span>
         </button>
@@ -90,7 +96,7 @@
           {% if item.warning_kind == 'confirm_show' and item.candidates %}
             {% set best = item.candidates[0] %}
             <div class="fix-show-card" data-show-confirm>
-              {% if best.poster %}<img class="fix-cand-poster" src="{{ best.poster }}" alt="" loading="lazy">{% endif %}
+              {% if best.poster %}<img class="fix-cand-poster" width="40" height="60" src="{{ best.poster }}" alt="" loading="lazy">{% endif %}
               <div class="fix-cand-info">
                 <strong class="fix-cand-title">{{ best.title }}{% if best.year %} ({{ best.year }}){% endif %}</strong>
                 {% if best.network %}<span class="fix-cand-meta">{{ best.network }}</span>{% endif %}
@@ -107,7 +113,7 @@
             <ul class="fix-cand-list" data-cand-list>
               {% for cand in item.candidates %}
               <li class="fix-cand">
-                {% if cand.poster %}<img class="fix-cand-poster" src="{{ cand.poster }}" alt="" loading="lazy">{% endif %}
+                {% if cand.poster %}<img class="fix-cand-poster" width="40" height="60" src="{{ cand.poster }}" alt="" loading="lazy">{% endif %}
                 <div class="fix-cand-info">
                   <strong class="fix-cand-title">{{ cand.title }}{% if cand.year %} ({{ cand.year }}){% endif %}</strong>
                   {% if cand.overview %}<span class="fix-cand-meta">{{ cand.overview }}</span>{% endif %}
@@ -195,11 +201,7 @@
 </details>
 {% endif %}
 
-<section class="card" data-fix-progress hidden>
-  <h2 class="card-title">Recent fix results</h2>
-  <p class="lede" data-fix-progress-text></p>
-  <ul class="group" data-fix-results></ul>
-</section>
+
 
 <div class="dock" data-fix-dock role="region" aria-label="Selected fixes" hidden
      data-plan="{{ url_for('preview.api_fixes_plan') }}"

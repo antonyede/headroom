@@ -15,7 +15,7 @@
   <link rel="manifest" href="{{ url_for('manifest') }}" crossorigin="use-credentials">
   <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='preview/icons/apple-touch-icon.png') }}">
   <link rel="icon" href="{{ url_for('static', filename='preview/icons/icon-192.png') }}" type="image/png">
-  <link rel="stylesheet" href="{{ url_for('static', filename='preview/preview.css') }}?v={{ version }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='preview/preview.css') }}">
   <script>
     try {
       var savedTheme = localStorage.getItem("headroom.theme");
@@ -31,9 +31,17 @@
   <a class="skip" href="#main">Skip to content</a>
   {% include "preview/_icons.html" %}
 
+  <div class="swap-pill" data-swap-pill role="status" aria-live="polite" hidden>
+    <span class="spinner" aria-hidden="true"></span><span data-swap-pill-text></span>
+  </div>
+  <div class="nav-progress" data-nav-progress aria-hidden="true" hidden></div>
+
   <div class="topbar" data-topbar>
     <span class="topbar-title" data-topbar-title></span>
   </div>
+
+  {% set loading_kind = active %}
+  {% include "preview/_skeleton.html" %}
 
   <div class="app">
     <nav class="nav" aria-label="Sections">
@@ -110,6 +118,6 @@
   </div>
 
   {% block overlays %}{% endblock %}
-  <script src="{{ url_for('static', filename='preview/preview.js') }}?v={{ version }}" defer></script>
+  <script src="{{ url_for('static', filename='preview/preview.js') }}" defer></script>
 </body>
 </html>

@@ -50,30 +50,58 @@ def section_has_file(base_url: str, token: str, section_id: str, path: str, titl
         return False
     target = os.path.normcase(os.path.normpath(path))
     base = os.path.basename(target)
-    queries = []
-    if title:
-        queries.append({"title": title})
-    queries.append({})
-    for query in queries:
-        url = base_url.rstrip("/") + "/library/sections/%s/all" % urllib.parse.quote(str(section_id))
+    root_url = base_url.rstrip("/")
+    section_url = root_url + "/library/sections/%s/all" % urllib.parse.quote(str(section_id))
+
+    def fetch(url: str, query=None):
         if query:
             url += "?" + urllib.parse.urlencode(query)
-        try:
-            raw = request_bytes("Plex", url, headers={"X-Plex-Token": token}, timeout=15, secrets=(token,))
-        except ServiceError:
-            return None
-        try:
-            root = ET.fromstring(raw)
-        except ET.ParseError:
-            continue
-        for part in root.iter("Part"):
-            part_file = part.attrib.get("file") or ""
-            if not part_file:
+        # request_bytes returns the response body and its content type.
+        raw, _content_type = request_bytes(
+            "Plex", url, headers={"X-Plex-Token": token}, timeout=15, secrets=(token,))
+        return ET.fromstring(raw)
+
+    def contains(root) -> bool:
+        for element in list(root):
+            if element.attrib.get("deletedAt"):
                 continue
-            norm = os.path.normcase(os.path.normpath(part_file))
-            if norm == target or (base and os.path.basename(norm) == base):
+            for media in element.iter("Media"):
+                if media.attrib.get("deletedAt"):
+                    continue
+                for part in media.iter("Part"):
+                    if part.attrib.get("deletedAt"):
+                        continue
+                    part_file = part.attrib.get("file") or ""
+                    if not part_file:
+                        continue
+                    norm = os.path.normcase(os.path.normpath(part_file))
+                    if norm == target or (base and os.path.basename(norm) == base):
+                        return True
+        return False
+
+    try:
+        root = fetch(section_url, {"title": title} if title else {})
+        if contains(root):
+            return True
+        # A TV section lists shows, which do not contain episode file paths.
+        shows = [el for el in root if el.tag == "Directory" and el.attrib.get("type") == "show"]
+        if shows:
+            if not title:
+                return contains(fetch(section_url, {"type": "4"}))
+            # One filtered request returns the episodes of every matching show.
+            episodes = fetch(section_url, {"type": "4", "show.title": title})
+            if contains(episodes):
                 return True
-        # If title query returned items without matching, still check full section only if title was empty
-        if query:
-            return False
-    return False
+            # Filtered episode results may omit a show whose title Plex matched differently.
+            found = {el.attrib.get("grandparentRatingKey") for el in episodes}
+            for show in shows:
+                key = show.attrib.get("ratingKey")
+                if key and key not in found:
+                    leaves = fetch(root_url + "/library/metadata/%s/allLeaves" % urllib.parse.quote(key))
+                    if contains(leaves):
+                        return True
+        return False
+    except ServiceError:
+        return None
+    except ET.ParseError:
+        return None

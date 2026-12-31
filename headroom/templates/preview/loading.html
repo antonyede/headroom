@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>{{ loading_title }} · Headroom</title>
+<style>
+:root { --bg:#f2f2f7; --surface:#fff; --fill:rgba(120,120,128,.12); --fill-strong:rgba(120,120,128,.2); --text:#111113; --accent:#0062c4; }
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#000;--surface:#1c1c1e;--fill:rgba(120,120,128,.24);--fill-strong:rgba(120,120,128,.35);--text:#f5f5f7;--accent:#55a9ff;}}
+:root[data-theme="dark"]{--bg:#000;--surface:#1c1c1e;--fill:rgba(120,120,128,.24);--fill-strong:rgba(120,120,128,.35);--text:#f5f5f7;--accent:#55a9ff;}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+[hidden]{display:none!important}
+.nav-progress{background:var(--fill);position:fixed;z-index:60;top:0;left:0;right:0;height:3px;overflow:hidden}
+.nav-progress::before{content:"";display:block;height:100%;width:40%;background:var(--accent);animation:progress 1.1s ease-in-out infinite}
+@keyframes progress{from{transform:translateX(-100%)}to{transform:translateX(350%)}}
+.skeleton-screen {
+  position: fixed; z-index: 30; inset: 0;
+  padding: calc(28px + env(safe-area-inset-top)) 20px 100px;
+  background: var(--bg); overflow: hidden;
+}
+@media (min-width: 900px) { .skeleton-screen { left: 258px; padding-left: 40px; } }
+.sk {
+  background: linear-gradient(90deg, var(--fill) 25%, var(--fill-strong) 37%, var(--fill) 63%);
+  background-size: 400% 100%;
+  animation: sk-shimmer 1.3s ease infinite;
+  border-radius: 8px;
+}
+@keyframes sk-shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
+.sk-title { width: 52%; height: 34px; margin-bottom: 12px; }
+.skeleton-screen > .sk-line { width: 78%; height: 14px; margin-bottom: 22px; }
+.sk-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 22px; }
+.sk-tile { height: 76px; border-radius: 16px; }
+.sk-charts { display: flex; justify-content: center; align-items: center; gap: 24px; margin-bottom: 22px; }
+.sk-chart { display: flex; flex-direction: column; align-items: center; gap: 12px; min-width: 0; }
+.sk-ring { width: 112px; height: 112px; border-radius: 50%; margin: 0; border: 14px solid var(--fill-strong); border-top-color: var(--fill); background: transparent; }
+.sk-sunburst { width: 152px; height: 152px; flex: none; border-radius: 50%; position: relative;
+  background: repeating-conic-gradient(var(--fill-strong) 0deg 48deg, var(--bg) 48deg 51deg, var(--fill) 51deg 88deg, var(--bg) 88deg 90deg); }
+.sk-sunburst::before { content: ""; position: absolute; inset: 23px; border-radius: 50%; border: 3px solid var(--bg);
+  background: repeating-conic-gradient(var(--fill) 0deg 110deg, var(--bg) 110deg 115deg, var(--fill-strong) 115deg 176deg, var(--bg) 176deg 180deg); }
+.sk-sunburst::after { content: ""; position: absolute; inset: 53px; border-radius: 50%; background: var(--bg); border: 20px solid var(--fill); box-sizing: border-box; }
+.sk-label { width: 72px; height: 12px; }
+.sk-card { background: var(--surface); border-radius: 18px; padding: 6px 14px; }
+.sk-row { display: flex; gap: 12px; align-items: center; padding: 10px 0; }
+.sk-poster { width: 40px; height: 60px; flex: none; border-radius: 6px; }
+.sk-lines { flex: 1; display: flex; flex-direction: column; gap: 8px; }
+.sk-lines .sk-line { display: block; height: 13px; width: 70%; }
+.sk-lines .short { width: 42%; }
+
+.loading-side{display:none}
+@media(min-width:900px){.loading-side{display:block;position:fixed;inset:0 auto 0 0;width:240px;background:var(--surface);padding:28px 24px}.loading-side strong{display:block;margin-bottom:30px}.loading-side a{display:block;color:var(--text);text-decoration:none;padding:12px 8px;border-radius:10px}.loading-side a:active{opacity:.55}}
+.loading-status{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.loading-error{position:fixed;z-index:70;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;background:var(--bg);text-align:center}
+.loading-error button{font:inherit;padding:12px 22px;border:0;border-radius:12px;background:var(--accent);color:white;cursor:pointer}
+.loading-bottom{display:flex;position:fixed;z-index:40;bottom:0;left:0;right:0;justify-content:space-around;padding:8px 8px calc(8px + env(safe-area-inset-bottom));background:var(--surface)}
+.loading-bottom a{padding:12px 6px;color:var(--accent);text-decoration:none;font-size:13px}.loading-bottom a:active{opacity:.55}
+@media(min-width:900px){.loading-bottom{display:none}}
+@media(max-width:350px){.sk-sunburst{transform:scale(.85)}.sk-charts{gap:12px}}
+@media(prefers-reduced-motion:reduce){.sk,.nav-progress::before{animation:none}}
+</style>
+<script>
+try {
+  var savedTheme = localStorage.getItem("headroom.theme");
+  if (savedTheme === "light" || savedTheme === "dark") document.documentElement.setAttribute("data-theme", savedTheme);
+} catch (err) {}
+</script>
+</head>
+<body data-loading-shell aria-busy="true">
+<div class="nav-progress" data-nav-progress aria-hidden="true"></div>
+<nav class="loading-side" aria-label="Sections"><strong>Headroom</strong>
+{% for label, endpoint in [('Overview','preview.overview'),('Reclaim','preview.reclaim'),('Library fixes','preview.fixes_page'),('Oversized','preview.oversized'),('Files','preview.storage'),('More','preview.more')] %}
+<a href="{{ url_for(endpoint) }}">{{ label }}</a>
+{% endfor %}
+</nav>
+{% include "preview/_skeleton.html" %}
+<p class="loading-status" role="status">Loading {{ loading_title }}…</p>
+<nav class="loading-bottom" aria-label="Sections">
+{% for label, endpoint in [('Overview','preview.overview'),('Reclaim','preview.reclaim'),('Fixes','preview.fixes_page'),('More','preview.more')] %}
+<a href="{{ url_for(endpoint) }}">{{ label }}</a>
+{% endfor %}
+</nav>
+<div class="loading-error" data-loading-error role="alert" hidden><p data-loading-message></p><button type="button" data-loading-retry>Try again</button></div>
+<noscript><div class="loading-error"><p>Enable JavaScript to use Headroom, or <a href="{{ request.script_root }}{{ request.path }}?{{ request.query_string.decode('utf-8') }}&amp;_full=1">open this page without the loading screen</a>.</p></div></noscript>
+<script>
+(function () {
+  var retry = document.querySelector("[data-loading-retry]");
+  var errorBox = document.querySelector("[data-loading-error]");
+  function load() {
+    errorBox.hidden = true;
+    document.querySelector("[data-nav-progress]").hidden = false;
+    var controller = window.AbortController ? new AbortController() : null;
+    var timer = controller ? setTimeout(function () { controller.abort(); }, 60000) : null;
+    fetch(location.href, {
+      credentials: "same-origin",
+      headers: { "X-Headroom-Page": "1", "Accept": "text/html" },
+      signal: controller ? controller.signal : undefined
+    }).then(function (response) {
+      if (response.redirected) {
+        clearTimeout(timer);
+        location.replace(response.url);
+        return null;
+      }
+      if (!response.ok) throw new Error(response.status === 401 || response.status === 403
+        ? "Your session has ended. Sign in again."
+        : "Couldn’t load this page (" + response.status + ").");
+      return response.text();
+    }).then(function (html) {
+      clearTimeout(timer);
+      if (html === null) return;
+      // Write a complete document so the page's existing scripts initialize once.
+      var parsed = new DOMParser().parseFromString(html, "text/html");
+      var external = Array.prototype.slice.call(parsed.querySelectorAll("script[src]"));
+      var links = Array.prototype.slice.call(parsed.querySelectorAll('link[rel="stylesheet"]'));
+      var waits = links.map(function (link) {
+        return fetch(link.getAttribute("href"), { credentials: "same-origin" }).then(function () { return null; }).catch(function () { return null; });
+      }).concat(external.map(function (script) {
+        return fetch(script.getAttribute("src"), { credentials: "same-origin" }).then(function (r) {
+          if (!r.ok) throw new Error("Couldn’t load the page script.");
+          return r.text();
+        });
+      }));
+      return Promise.all(waits).then(function (results) {
+        external.forEach(function (script, index) {
+          var code = results[links.length + index];
+          script.removeAttribute("src");
+          script.removeAttribute("defer");
+          script.removeAttribute("async");
+          script.textContent = code.replace(/<\/script/gi, "<\\/script");
+        });
+        document.open();
+        document.write("<!doctype html>" + parsed.documentElement.outerHTML);
+        document.close();
+        if (location.hash) {
+          try {
+            var target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+            if (target) target.scrollIntoView();
+          } catch (err) {}
+        }
+      });
+    }).catch(function (err) {
+      clearTimeout(timer);
+      document.querySelector("[data-nav-progress]").hidden = true;
+      document.querySelector("[data-loading-message]").textContent =
+        err && err.name === "AbortError" ? "This page took too long to load." : ((err && err.message) || "Couldn’t load this page.");
+      errorBox.hidden = false;
+    });
+  }
+  retry.addEventListener("click", load);
+  load();
+})();
+</script>
+</body>
+</html>

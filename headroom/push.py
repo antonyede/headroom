@@ -106,7 +106,7 @@ def _chmod_private(path: Path) -> None:
         pass
 
 
-def send_one(data_dir: str, subscription: Dict[str, Any], payload: Dict[str, Any]) -> int:
+def send_one(data_dir: str, subscription: Dict[str, Any], payload: Dict[str, Any], subject: str = "") -> int:
     """Send one notification. Returns the HTTP status, or 0 on a transport error."""
     info = {
         "endpoint": subscription["endpoint"],
@@ -116,18 +116,28 @@ def send_one(data_dir: str, subscription: Dict[str, Any], payload: Dict[str, Any
         response = webpush(
             subscription_info=info,
             data=json.dumps(payload),
-            vapid_private_key=private_pem(data_dir),
-            vapid_claims={"sub": "mailto:headroom@localhost"},
+            # pywebpush reads a PEM string as base64 DER and fails before sending.
+            # A Vapid object built from the stored PEM signs correctly.
+            vapid_private_key=Vapid.from_pem(private_pem(data_dir).encode("utf-8")),
+            vapid_claims={"sub": subject or "https://github.com/antonyede/headroom"},
             ttl=86400,
+            timeout=15,
         )
     except WebPushException as exc:
         status = getattr(getattr(exc, "response", None), "status_code", None)
         if status in (404, 410):
             return int(status)
-        log.warning("Web Push failed with status %s", status or "unknown")
+        reason = ""
+        try:
+            reply = getattr(getattr(exc, "response", None), "json", lambda: {})()
+            if isinstance(reply, dict):
+                reason = str(reply.get("reason") or reply.get("error") or "")[:100]
+        except Exception:
+            pass
+        log.warning("Web Push failed with status %s%s", status or "unknown", (": " + reason) if reason else "")
         return int(status or 0)
-    except Exception:
-        log.warning("Web Push failed")
+    except Exception as exc:
+        log.warning("Web Push failed: %s: %s", type(exc).__name__, str(exc)[:200])
         return 0
     status = getattr(response, "status_code", 201)
     return int(status or 201)
@@ -135,7 +145,11 @@ def send_one(data_dir: str, subscription: Dict[str, Any], payload: Dict[str, Any
 
 def deliver(cfg, store, payload: Dict[str, Any], sender=None) -> int:
     """Send `payload` to every stored subscription. Drop endpoints that return 404 or 410."""
-    sender = sender or send_one
+    if sender is None:
+        # Apple rejects VAPID subjects such as mailto:headroom@localhost.
+        origin = str(getattr(cfg, "origin", "") or "").rstrip("/")
+        subject = origin if origin.startswith("https://") and "localhost" not in origin and "127.0.0.1" not in origin else "https://github.com/antonyede/headroom"
+        sender = lambda data_dir, row, body: send_one(data_dir, row, body, subject=subject)
     sent = 0
     for row in store.list_push_subscriptions():
         status = sender(cfg.data_dir, row, payload)

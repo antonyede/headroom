@@ -9,11 +9,15 @@ monitored. There is no undo.
 
 from __future__ import annotations
 
+import logging
+import re
 import threading
 import time
 from typing import Any, Dict, List, Optional
+from collections import Counter
+from contextvars import ContextVar
 
-from . import library, match, transmission
+from . import library, match, push, transmission
 from .config import Config
 from .preview import model
 from .radarr import Radarr
@@ -22,6 +26,8 @@ from .sonarr import Sonarr, attach_episode_files
 
 # A candidate must be clearly smaller, and not a big resolution drop.
 MIN_SAVE_RATIO = 0.15
+RELEASE_SEARCH_TIMEOUT = 180
+_DIAG: ContextVar = ContextVar("replacement_diagnostics", default=None)
 _QUEUE_GAP = 15
 _queue_checked = {"at": 0.0}
 
@@ -129,7 +135,16 @@ def _candidate(release: Dict, current_bytes: int, current_res: int,
             return None
         if current_res and res and res < current_res and not (current_res >= 2160 and res >= 1080):
             return None
+    codec_text = " ".join([str(release.get("videoCodec") or ""), str(release.get("title") or "")]).lower()
     codec = model.codec_family(release.get("videoCodec") or release.get("title"))
+    if re.search(r"(?:^|[^a-z0-9])av1(?:[^a-z0-9]|$)", codec_text):
+        codec = "AV1"
+    elif re.search(r"(?:x265|h[ ._-]?265|hevc)", codec_text):
+        codec = "HEVC"
+    elif re.search(r"(?:x264|h[ ._-]?264|avc)", codec_text):
+        codec = "H.264"
+    elif not release.get("videoCodec"):
+        codec = ""
     return {
         "guid": release.get("guid"),
         "indexer_id": release.get("indexerId"),
@@ -169,7 +184,89 @@ def _target_save(entry: Dict, swap: bool) -> Optional[int]:
     return max(int(size * MIN_SAVE_RATIO), 1)
 
 
+def _is_timeout(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "timed out" in text or "timeout" in text or getattr(exc, "status", None) in (408, 504)
+
+
+def _no_release_reason(diag: Dict, efficient: bool, swap: bool) -> str:
+    groups = diag.get("groups") or []
+    if not any(raw for raw, _current, _res in groups):
+        return "No releases from indexers"
+    counts: Counter = Counter()
+    for raw, current, current_res in groups:
+        for release in raw:
+            size = int(release.get("size") or 0)
+            quality = ((release.get("quality") or {}).get("quality")) or {}
+            res = _swap_resolution_rank(
+                quality.get("resolution") or release.get("qualityName") or release.get("title"))
+            blockers = _blocking_rejections(release)
+            if size <= 0:
+                reason = "Release size unknown"
+            elif size >= current:
+                reason = "Only larger releases"
+            elif current_res and (res != current_res if (swap or efficient) else (res and res < current_res)):
+                reason = "No releases at the same resolution" if (swap or efficient) else "Only lower-resolution releases"
+            elif (swap or efficient) and size >= current:
+                reason = "Only larger releases"
+            elif efficient and not swap and not _codec_ok(release, True):
+                reason = "No smaller HEVC or AV1 releases"
+            elif blockers:
+                if any("seeders" in b.lower() for b in blockers):
+                    reason = "No seeded releases available"
+                else:
+                    reason = "Releases rejected by " + (diag.get("service") or "Radarr")
+            elif swap and diag.get("hdr") and not _release_hdr(release):
+                reason = "No HDR releases"
+            elif swap or size >= current * (1 - MIN_SAVE_RATIO):
+                reason = "Only releases that are not small enough"
+            else:
+                reason = "No suitable release available for download"
+            counts[reason] += 1
+
+    # Prefer the most informative explanation of otherwise comparable releases.
+    all_rows = [(x, current) for raw, current, _res in groups for x in raw]
+    if all(int(x.get("size") or 0) >= current > 0 for x, current in all_rows):
+        return "Only larger releases"
+    for priority in (
+        "No seeded releases available",
+        "Releases rejected by " + (diag.get("service") or "Radarr"),
+        "No HDR releases",
+        "Only releases that are not small enough",
+    ):
+        if counts[priority]:
+            if priority.startswith("Releases rejected by"):
+                details: Counter = Counter()
+                for raw, current, current_res in groups:
+                    for x in raw:
+                        size = int(x.get("size") or 0)
+                        if 0 < size < current:
+                            quality = ((x.get("quality") or {}).get("quality")) or {}
+                            res = _swap_resolution_rank(quality.get("resolution") or x.get("qualityName") or x.get("title"))
+                            if current_res and res != current_res and (swap or efficient):
+                                continue
+                            if efficient and not swap and not _codec_ok(x, True):
+                                continue
+                            details.update(_blocking_rejections(x))
+                if details:
+                    return priority + ": " + details.most_common(1)[0][0]
+            return priority
+    return counts.most_common(1)[0][0] if counts else "No suitable releases"
+
+
 def search(cfg: Config, item_id: str, efficient: bool = False, swap: bool = False) -> Dict[str, Any]:
+    diag = {
+        "groups": [], "fallback": [],
+        "service": "Sonarr" if str(item_id).startswith("season-") else "Radarr",
+    }
+    token = _DIAG.set(diag)
+    try:
+        return _search(cfg, item_id, efficient, swap, diag)
+    finally:
+        _DIAG.reset(token)
+
+
+def _search(cfg: Config, item_id: str, efficient: bool, swap: bool, diag: Dict) -> Dict[str, Any]:
     entry = _entry(item_id)
     if str(item_id).startswith("plex-"):
         return {
@@ -177,7 +274,7 @@ def search(cfg: Config, item_id: str, efficient: bool = False, swap: bool = Fals
             "title": entry.get("title"),
             "plex_only": True,
             "can_add": bool(_tmdb_id(entry)),
-            "message": "Replace needs this film in Radarr. Add it, then search again.",
+            "message": "Not in Radarr. Add this film to Radarr, then search again.",
             "releases": [],
         }
     current = int(entry.get("bytes") or 0)
@@ -203,11 +300,21 @@ def search(cfg: Config, item_id: str, efficient: bool = False, swap: bool = Fals
         if swap and not releases:
             payload["message"] = "No smaller release found"
         return payload
+    diag["hdr"] = hdr
     try:
         found = _live_candidates(
             cfg, entry, current, current_res, efficient, target, expected, hdr, swap, basis)
     except ServiceError as exc:
-        raise ReplaceError(str(exc), 502) from None
+        service = diag["service"]
+        if exc.status == 404:
+            return {
+                "id": item_id, "title": entry.get("title"), "releases": [],
+                "plex_only": False, "current_bytes": current, "target_save": target,
+                "message": "Not in " + service,
+            }
+        if _is_timeout(exc):
+            raise ReplaceError(service + " search timed out. Try again.", 504) from None
+        raise ReplaceError(service + " search failed: " + str(exc), 502) from None
     payload = {
         "id": item_id,
         "title": entry.get("title"),
@@ -216,17 +323,89 @@ def search(cfg: Config, item_id: str, efficient: bool = False, swap: bool = Fals
         "current_bytes": current,
         "target_save": target,
     }
-    if swap and not payload["releases"]:
-        payload["message"] = "No smaller release found"
+    if not payload["releases"] and efficient and not swap and str(item_id).startswith("movie-") and diag["fallback"]:
+        payload["releases"] = _rank(diag["fallback"])[:12]
+        payload["message"] = "No HEVC or AV1 release at the same resolution. A smaller copy in another format is available."
+    if not payload["releases"]:
+        payload["message"] = _no_release_reason(diag, efficient, swap)
+        if not any(raw for raw, _c, _r in diag["groups"]) and str(item_id).startswith("movie-"):
+            try:
+                movie = Radarr(cfg.radarr_url, cfg.radarr_api_key, timeout=15).movie(
+                    int(str(item_id).split("-", 1)[1]))
+                if not movie:
+                    payload["message"] = "Not in Radarr"
+                elif movie.get("isAvailable") is False or movie.get("status") in ("announced", "inCinemas", "tba"):
+                    status = str(movie.get("status") or "")
+                    if status == "inCinemas":
+                        payload["message"] = "No releases from indexers — film is only in cinemas according to Radarr"
+                    elif status in ("announced", "tba"):
+                        payload["message"] = "Film not released yet according to Radarr — no releases from indexers"
+                    else:
+                        payload["message"] = "Film is not yet available in Radarr — no releases from indexers"
+            except ServiceError as exc:
+                if exc.status == 404:
+                    payload["message"] = "Not in Radarr"
+                elif _is_timeout(exc):
+                    payload["message"] = "No releases from indexers; checking film availability in Radarr timed out"
     return payload
+
+
+# Radarr and Sonarr reject these because they do not consider the release an
+# upgrade. Headroom deliberately replaces such files and handles the import
+# after the new download is on disk. Keep every other rejection.
+_UPGRADE_REJECTION = re.compile(
+    r"^(?:"
+    r"existing file meets cutoff\b"
+    r"|existing file and the (?:quality|language) profile does not allow upgrades\b"
+    r"|existing (?:movie |episode )?file(?: on disk)? is of equal or higher (?:preference|quality)\b"
+    r"|not an upgrade for existing (?:movie |episode )?file\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _blocking_rejections(release: Dict) -> List[str]:
+    if not release.get("rejected"):
+        return []
+    reasons = release.get("rejections") or []
+    if isinstance(reasons, str):
+        reasons = [reasons]
+    reasons = [str(r.get("reason") or r) if isinstance(r, dict) else str(r) for r in reasons]
+    if not reasons:
+        return ["Rejected without a stated reason"]
+    return [r for r in reasons if not _UPGRADE_REJECTION.search(r.strip())]
+
+
+def _record(raw: List[Dict], current: int, current_res: int) -> List[Dict]:
+    diag = _DIAG.get()
+    if diag is not None:
+        diag["groups"].append((raw, current, current_res))
+    return raw
 
 
 def _accept(release: Dict, current: int, current_res: int, efficient: bool,
             target: Optional[int], expected: Optional[int] = None, hdr: bool = False,
             swap: bool = False) -> Optional[Dict]:
-    if release.get("rejected"):
+    if _blocking_rejections(release):
         return None
-    if not swap and not _codec_ok(release, efficient):
+    if efficient and not swap:
+        diag = _DIAG.get()
+        actual_res = _swap_resolution_rank(
+            (((release.get("quality") or {}).get("quality")) or {}).get("resolution")
+            or release.get("qualityName") or release.get("title"))
+        if current_res and actual_res != current_res:
+            return None
+        if not _codec_ok(release, True):
+            # Keep a substantially smaller copy as a last resort, clearly marked.
+            if diag is not None:
+                fallback = _candidate(release, current, current_res, None, None, hdr, False)
+                if fallback and fallback.get("guid") and fallback.get("indexer_id") is not None:
+                    fallback["fallback"] = True
+                    diag["fallback"].append(fallback)
+            return None
+        modern = _candidate(release, current, current_res, 1, None, hdr, False)
+        if modern and modern.get("guid") and modern.get("indexer_id") is not None:
+            return modern
         return None
     row = _candidate(release, current, current_res, target, expected, hdr, swap)
     if row and row.get("guid") and row.get("indexer_id") is not None:
@@ -252,18 +431,18 @@ def _live_candidates(cfg: Config, entry: Dict, current: int, current_res: int,
                      hdr: bool = False, swap: bool = False, basis: Optional[Dict] = None) -> List[Dict]:
     item_id = str(entry.get("id") or "")
     if item_id.startswith("movie-"):
-        radarr = Radarr(cfg.radarr_url, cfg.radarr_api_key, timeout=90)
-        raw = radarr.releases(int(item_id.split("-", 1)[1]))
+        radarr = Radarr(cfg.radarr_url, cfg.radarr_api_key, timeout=RELEASE_SEARCH_TIMEOUT)
+        raw = _record(radarr.releases(int(item_id.split("-", 1)[1])), current, current_res)
         return [row for row in (
             _accept(item, current, current_res, efficient, target, expected, hdr, swap) for item in raw
         ) if row]
     if not item_id.startswith("season-"):
         raise ReplaceError("This item cannot be replaced.")
     _prefix, series_id, season = item_id.split("-")
-    sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key, timeout=90)
+    sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key, timeout=RELEASE_SEARCH_TIMEOUT)
     partial = bool((basis or {}).get("partial_season"))
     if not partial:
-        packs = sonarr.releases(series_id=int(series_id), season_number=int(season))
+        packs = _record(sonarr.releases(series_id=int(series_id), season_number=int(season)), current, current_res)
         found = [row for row in (
             _accept(item, current, current_res, efficient, target, expected, hdr, swap) for item in packs
         ) if row]
@@ -302,20 +481,43 @@ def _episode_bundle(sonarr: Sonarr, series_id: int, season: int, current: int, c
     if not episodes:
         return []
     chosen = []
-    for episode in episodes:
-        raw = sonarr.releases(episode_id=int(episode["id"]))
+
+    def episode_search(episode):
         info = episode.get("episodeFile") or {}
         file_bytes = int(info.get("size") or 0) or max(current // max(len(episodes), 1), 1)
-        episode_expected = _episode_expected(episode) if swap else None
-        options = []
-        for release in raw:
-            row = _accept(release, file_bytes, current_res, efficient, None, episode_expected, hdr, swap)
-            if row:
-                options.append(row)
-        if not options:
-            return []
-        options.sort(key=lambda row: (-int(row["saved_bytes"]), -int(row["seeders"])))
-        chosen.append(options[0])
+        expected_file = _episode_expected(episode) if swap else None
+        return sonarr.releases(episode_id=int(episode["id"])), file_bytes, expected_file
+
+    # Sonarr can take more than a minute per episode. Search at most three
+    # episodes at once, and stop if an episode has no suitable replacement.
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+
+    for offset in range(0, len(episodes), 3):
+        deadline = _SEARCH_DEADLINE.get()
+        if deadline is not None and time.monotonic() >= deadline:
+            raise ReplaceError("The search took too long and was stopped. The current file was kept.", 504)
+        batch = episodes[offset:offset + 3]
+        if len(batch) == 1:
+            results = [episode_search(batch[0])]
+        else:
+            pool = ThreadPoolExecutor(max_workers=len(batch))
+            try:
+                futures = [pool.submit(copy_context().run, episode_search, ep) for ep in batch]
+                results = [future.result() for future in futures]
+            finally:
+                pool.shutdown(wait=True, cancel_futures=True)
+        for raw, file_bytes, episode_expected in results:
+            _record(raw, file_bytes, current_res)
+            options = []
+            for release in raw:
+                row = _accept(release, file_bytes, current_res, efficient, None, episode_expected, hdr, swap)
+                if row:
+                    options.append(row)
+            if not options:
+                return []
+            options.sort(key=lambda row: (-int(row["saved_bytes"]), -int(row["seeders"])))
+            chosen.append(options[0])
     new_bytes = sum(int(row["bytes"]) for row in chosen)
     saved = current - new_bytes
     if saved <= 0:
@@ -324,6 +526,9 @@ def _episode_bundle(sonarr: Sonarr, series_id: int, season: int, current: int, c
         if new_bytes > int(current * 0.70):
             return []
         if expected and new_bytes > int(expected * 1.25):
+            return []
+    elif efficient and not swap:
+        if new_bytes >= current:
             return []
     elif target is not None and saved < int(target):
         return []
@@ -359,6 +564,13 @@ def grab(cfg: Config, store, item_id: str, guid: str, indexer_id: int,
         "guid": guid,
         "indexer_id": indexer_id,
     }
+    previous = dict((store.replace_jobs() if store is not None else {}).get(item_id) or {})
+    if previous.get("background"):
+        for key in ("background", "swap", "efficient", "notified", "saved_bytes", "release_bytes", "release_title"):
+            if key in previous:
+                job[key] = previous[key]
+        if previous.get("title"):
+            job["title"] = previous["title"]
     if library.source_of(cfg) != "live":
         job["state"] = "grabbed"
         job["message"] = "Grabbed. The sample keeps the current file until a smaller version would be imported."
@@ -370,11 +582,10 @@ def grab(cfg: Config, store, item_id: str, guid: str, indexer_id: int,
         _grab_release(cfg, item_id, guid, indexer_id, episodes)
     except ServiceError as exc:
         if store is not None:
-            store.save_replace_job(item_id, {
-                "state": "failed", "title": entry.get("title"), "at": int(time.time()),
-                "current_bytes": current,
-                "message": "The grab failed, so the current file was left in place.",
-            })
+            failed = dict(job)
+            failed.update({"state": "failed",
+                           "message": "The grab failed, so the current file was left in place."})
+            store.save_replace_job(item_id, failed)
         raise ReplaceError("The grab failed, so the current file was left in place. %s" % exc, 502) from None
     job["state"] = "downloading"
     job["message"] = "Grabbed. The current file stays until the smaller version is imported."
@@ -411,7 +622,10 @@ def _finish_swap(cfg: Config, store, item_id: str) -> None:
     for _ in range(40):
         time.sleep(3)
         try:
+            if library.source_of(cfg) == "live":
+                library.activate(cfg, store)
             if advance_swap(cfg, store, item_id):
+                _finish_notice(cfg, store, item_id)
                 return
         except Exception:
             return
@@ -680,7 +894,243 @@ def add_to_radarr(cfg: Config, item_id: str) -> Dict[str, Any]:
     return {"ok": True, "message": "Added to Radarr and left monitored. Search again to pick a smaller file."}
 
 
+# Background swaps. One worker searches and grabs, so a busy seedbox sees at
+# most one swap search at a time (episode searches inside it stay capped at 3).
+_BG_LOCK = threading.Lock()
+_BG_QUEUE: List[str] = []
+_BG_RUNNING = {"on": False}
+_BG_ACTIVE = ("queued", "searching", "swapping")
+FIXTURE_SEARCH_SECONDS = 2.5
+BACKGROUND_SEARCH_SECONDS = 15 * 60
+BACKGROUND_QUEUE_SECONDS = 24 * 60 * 60
+_START_LOCK = threading.RLock()
+_NOTICE_LOCK = threading.Lock()
+_SEARCH_DEADLINE: ContextVar = ContextVar("replacement_search_deadline", default=None)
+log = logging.getLogger("headroom.replace")
+
+
+def _display_title(entry: Dict[str, Any]) -> str:
+    title = str(entry.get("title") or "This title")
+    season = entry.get("season")
+    if isinstance(season, dict):
+        number = season.get("season")
+        match_id = re.match(r"season-\d+-(\d+)$", str(entry.get("id") or ""))
+        if number is None and match_id:
+            number = int(match_id.group(1))
+        sub = "S%s" % number if number is not None else str(season.get("subtitle") or "")
+        if sub and sub not in title:
+            title = "%s %s" % (title, sub)
+    return title
+
+
+def _size_text(value: int) -> str:
+    return model.format_size(int(value or 0)).replace("\u00a0", " ")
+
+
+def _notify(cfg: Config, store, body: str, item_id: str = "") -> None:
+    try:
+        if store is None or library.source_of(cfg) != "live":
+            return
+        root = (cfg.base_url or "").rstrip("/")
+        push.deliver(cfg, store, {"title": "Headroom swaps", "body": body,
+                                  "url": (root + "/oversized") if root else "/oversized",
+                                  "tag": "headroom-swap-" + item_id if item_id else "headroom-swap"})
+    except Exception:
+        pass
+
+
+def _save_bg(store, item_id: str, **fields) -> Dict[str, Any]:
+    jobs = store.replace_jobs() if store is not None else {}
+    job = dict(jobs.get(item_id) or {})
+    job.update(fields)
+    job["background"] = True
+    job["updated"] = int(time.time())
+    if store is not None:
+        store.save_replace_job(item_id, job)
+    return job
+
+
+def start_background(cfg: Config, store, ids: List[str], swap: bool = False,
+                     efficient: bool = False) -> Dict[str, Any]:
+    with _START_LOCK:
+        return _start_background(cfg, store, list(dict.fromkeys(str(i) for i in ids if i)), swap, efficient)
+
+
+def _start_background(cfg: Config, store, ids: List[str], swap: bool = False,
+                      efficient: bool = False) -> Dict[str, Any]:
+    """Queue swaps that search and grab the best smaller release on their own."""
+    if store is None:
+        raise ReplaceError("Swaps cannot be queued right now.", 503)
+    accepted = []
+    jobs = store.replace_jobs()
+    for item_id in ids:
+        item_id = str(item_id or "")
+        if not item_id:
+            continue
+        if (jobs.get(item_id) or {}).get("state") in _BG_ACTIVE + ("downloading", "grabbing"):
+            continue
+        try:
+            entry = _entry(item_id)
+            title = _display_title(entry)
+        except ReplaceError:
+            title = item_id
+        now = int(time.time())
+        store.save_replace_job(item_id, {
+            "background": True, "state": "queued", "title": title, "at": now,
+            "updated": time.time(), "swap": bool(swap), "efficient": bool(efficient),
+            "notified": False, "message": "Queued",
+        })
+        jobs[item_id] = {"state": "queued"}
+        accepted.append(item_id)
+    with _BG_LOCK:
+        for item_id in accepted:
+            if item_id not in _BG_QUEUE:
+                _BG_QUEUE.append(item_id)
+        if accepted and not _BG_RUNNING["on"]:
+            _BG_RUNNING["on"] = True
+            threading.Thread(target=_bg_worker, args=(cfg, store), daemon=True,
+                             name="headroom-swaps").start()
+    return {"ok": True, "queued": accepted, "jobs": store.replace_jobs()}
+
+
+def _resume_background(cfg: Config, store) -> None:
+    """Requeue jobs left queued or searching by a restart."""
+    if store is None:
+        return
+    with _BG_LOCK:
+        if _BG_RUNNING["on"]:
+            return
+        saved = store.replace_jobs()
+        for item_id, job in saved.items():
+            if job.get("background") and job.get("state") == "swapping":
+                _save_bg(store, item_id, state="failed",
+                         message="Headroom restarted while starting this swap. Check Radarr or Sonarr before trying again.")
+        stale = [item_id for item_id, job in saved.items()
+                 if job.get("background") and job.get("state") in ("queued", "searching")]
+        if not stale:
+            return
+        stale.sort(key=lambda i: int((saved.get(i) or {}).get("at") or 0))
+        _BG_QUEUE.extend(i for i in stale if i not in _BG_QUEUE)
+        _BG_RUNNING["on"] = True
+    threading.Thread(target=_bg_worker, args=(cfg, store), daemon=True,
+                     name="headroom-swaps").start()
+
+
+def _bg_worker(cfg: Config, store) -> None:
+    while True:
+        with _BG_LOCK:
+            if not _BG_QUEUE:
+                _BG_RUNNING["on"] = False
+                return
+            item_id = _BG_QUEUE.pop(0)
+        try:
+            # The library view is stored per thread, and new worker threads start empty.
+            if library.source_of(cfg) == "live":
+                library.activate(cfg, store)
+            _bg_one(cfg, store, item_id)
+        except Exception:
+            log.exception("Background swap failed for %s", item_id)
+            try:
+                current = store.replace_jobs().get(item_id) or {}
+                if current.get("state") in ("downloading", "grabbed"):
+                    continue
+                _save_bg(store, item_id, state="failed",
+                         message="The swap failed. The current file was left in place.")
+                _finish_notice(cfg, store, item_id)
+            except Exception:
+                log.exception("Could not record background swap failure for %s", item_id)
+
+
+def _bg_one(cfg: Config, store, item_id: str) -> None:
+    job = dict((store.replace_jobs() or {}).get(item_id) or {})
+    if not job.get("background") or job.get("state") not in ("queued", "searching"):
+        return
+    title = job.get("title") or item_id
+    swap = bool(job.get("swap"))
+    efficient = bool(job.get("efficient"))
+
+    def fail(message: str) -> None:
+        _save_bg(store, item_id, state="failed", message=message, notified=False)
+        _finish_notice(cfg, store, item_id)
+
+    if time.time() - float(job.get("at") or time.time()) > BACKGROUND_QUEUE_SECONDS:
+        fail("This swap waited in the queue for more than 24 hours. The current file was kept.")
+        return
+    _save_bg(store, item_id, state="searching", message="Searching…")
+    if library.source_of(cfg) != "live":
+        time.sleep(FIXTURE_SEARCH_SECONDS)
+    deadline = time.monotonic() + BACKGROUND_SEARCH_SECONDS
+    token = _SEARCH_DEADLINE.set(deadline)
+    try:
+        found = search(cfg, item_id, efficient=efficient, swap=swap)
+        if time.monotonic() > deadline:
+            raise ReplaceError("The search took too long and was stopped. The current file was kept.", 504)
+    except ReplaceError as exc:
+        fail(str(exc))
+        return
+    finally:
+        _SEARCH_DEADLINE.reset(token)
+    releases = found.get("releases") or []
+    current_bytes = int(found.get("current_bytes") or 0)
+    # Never grab a candidate that isn't smaller than the current file.
+    releases = [r for r in releases if int(r.get("saved_bytes") or 0) > 0
+                and int(r.get("bytes") or 0) > 0
+                and (not current_bytes or int(r.get("bytes") or 0) < current_bytes)]
+    if found.get("plex_only") or not releases:
+        reason = found.get("message") or "No smaller release found"
+        _save_bg(store, item_id, state="no_release", message=reason, notified=True,
+                 can_add=bool(found.get("plex_only") and found.get("can_add")))
+        _notify(cfg, store, "%s · %s. The current file was kept." % (title, reason.rstrip(".")), item_id)
+        return
+    best = releases[0]
+    _save_bg(store, item_id, state="swapping", message="Swapping…",
+             release_bytes=int(best.get("bytes") or 0),
+             saved_bytes=int(best.get("saved_bytes") or 0),
+             release_title=best.get("title") or "")
+    if library.source_of(cfg) != "live" and FIXTURE_SEARCH_SECONDS:
+        time.sleep(min(1.0, FIXTURE_SEARCH_SECONDS))
+    try:
+        grab(cfg, store, item_id, str(best.get("guid") or ""), int(best.get("indexer_id") or 0),
+             episodes=best.get("episodes") if isinstance(best.get("episodes"), list) else None)
+    except ReplaceError as exc:
+        fail(str(exc))
+        return
+    after = dict((store.replace_jobs() or {}).get(item_id) or {})
+    if after.get("state") == "grabbed" and library.source_of(cfg) != "live":
+        saved = int(best.get("saved_bytes") or 0)
+        _save_bg(store, item_id, notified=True,
+                 message="Swapped · saved about %s (sample data)" % _size_text(saved))
+        return
+    _finish_notice(cfg, store, item_id)
+
+
+def _finish_notice(cfg: Config, store, item_id: str) -> None:
+    with _NOTICE_LOCK:
+        _send_finish_notice(cfg, store, item_id)
+
+
+def _send_finish_notice(cfg: Config, store, item_id: str) -> None:
+    job = dict((store.replace_jobs() or {}).get(item_id) or {})
+    if not job.get("background") or job.get("notified"):
+        return
+    if job.get("state") not in ("grabbed", "failed"):
+        return
+    title = job.get("title") or item_id
+    if job.get("state") == "grabbed":
+        current = int(job.get("current_bytes") or 0)
+        new = int(job.get("new_bytes") or 0)
+        saved = current - new if current and new and new < current else int(job.get("saved_bytes") or 0)
+        body = "Swapped %s · saved %s" % (title, _size_text(saved))
+        _save_bg(store, item_id, notified=True, saved_bytes=saved,
+                 message="Swapped · saved %s" % _size_text(saved))
+    else:
+        body = "%s · %s" % (title, job.get("message") or "The swap failed.")
+        _save_bg(store, item_id, notified=True)
+    _notify(cfg, store, body, item_id)
+
+
 def status(cfg: Config, store) -> Dict[str, Any]:
+    _resume_background(cfg, store)
     jobs = store.replace_jobs() if store is not None else {}
     if not jobs:
         return {"jobs": {}}
@@ -688,13 +1138,30 @@ def status(cfg: Config, store) -> Dict[str, Any]:
     if library.source_of(cfg) == "live" and now - _queue_checked["at"] >= _QUEUE_GAP:
         _queue_checked["at"] = now
         for item_id, job in list(jobs.items()):
+            if job.get("background") and job.get("state") in _BG_ACTIVE:
+                continue
             if job.get("state") in ("grabbing", "downloading", "pending", "waiting"):
                 try:
                     advance_swap(cfg, store, item_id)
                 except ServiceError:
                     break
         jobs = store.replace_jobs()
-    return {"jobs": jobs}
+    for item_id, job in list(jobs.items()):
+        if job.get("background") and not job.get("notified") and job.get("state") in ("grabbed", "failed"):
+            _finish_notice(cfg, store, item_id)
+    jobs = store.replace_jobs() if store is not None else jobs
+    with _BG_LOCK:
+        queued = len(_BG_QUEUE)
+    return {"jobs": jobs, "queued": queued}
+
+
+def check_background(cfg: Config, store) -> None:
+    """Advance queued swaps and downloads even when no browser is open."""
+    if store is None:
+        return
+    if store.replace_jobs():
+        library.activate(cfg, store)
+        status(cfg, store)
 
 
 def _refresh_jobs(cfg: Config, store, jobs: Dict[str, Dict]) -> None:

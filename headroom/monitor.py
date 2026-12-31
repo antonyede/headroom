@@ -225,6 +225,14 @@ class Monitor:
                 log.exception("Library alert check failed")
             self._stop.wait(15)
 
+    def _swap_loop(self) -> None:
+        from . import replace
+        while not self._stop.wait(15):
+            try:
+                replace.check_background(self.cfg, self.store)
+            except Exception:
+                log.exception("Background swap check failed")
+
     def rescan(self) -> bool:
         """Start a scan now in the background. False if one is running."""
         if not self._claim_scan():
@@ -238,6 +246,7 @@ class Monitor:
         targets = [self._poll_loop]
         if library.source_of(self.cfg) == "live":
             targets.append(self._library_loop)
+            targets.append(self._swap_loop)
         if self.cfg.scan_enabled:
             targets.append(self._scan_loop)
         for target in targets:

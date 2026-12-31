@@ -48,6 +48,7 @@
         <span class="item-size">{{ item.bytes|size }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </button>
+      <span class="item-meta swap-row-status" data-replace-pending hidden>Downloading smaller version</span>
       <div class="compare" role="img" tabindex="0" aria-label="{{ item.bytes|size }} on disk, typical is {{ item.typical_bytes|size }}"
            data-tip="{{ item.bytes|size }} on disk&#10;Typical {{ item.typical_bytes|size }} ({{ '%.1f'|format(item.ratio) }}× over)">
         <span class="compare-track">
@@ -65,7 +66,6 @@
         <div class="detail-foot">
           {{ row_menu(item.title, item.links, item.resolution ~ ' · ' ~ item.codec) }}
           <button type="button" class="btn btn-small" data-replace data-swap-one="1" data-id="{{ item.id }}" data-efficient="0" data-title="{{ item.title }}" data-bytes="{{ item.bytes }}" data-quality="{{ item.quality or '' }}" data-save="{{ item.savings_bytes }}">Swap for a smaller version</button>
-          <span class="item-meta" data-replace-pending hidden>Downloading smaller version</span>
         </div>
       </div>
     </li>
@@ -91,36 +91,9 @@
   </div>
 </dialog>
 
-<dialog class="sheet" data-replace-sheet aria-labelledby="replace-title"
-        data-search="{{ url_for('preview.api_replace_search') }}"
-        data-grab="{{ url_for('preview.api_replace_grab') }}"
-        data-add="{{ url_for('preview.api_replace_add') }}"
-        data-status="{{ url_for('preview.api_replace_status') }}">
-  <div class="sheet-inner">
-    <header class="sheet-head">
-      <h2 id="replace-title" data-replace-heading>Swap for a smaller version</h2>
-      <button type="button" class="icon-btn" data-replace-close aria-label="Cancel">{{ icon('close') }}</button>
-    </header>
-    <div class="sheet-scroll" data-replace-body>
-      <p class="card-sub">Searching…</p>
-    </div>
-  </div>
-</dialog>
+<div hidden data-replace-config
+     data-add="{{ url_for('preview.api_replace_add') }}"
+     data-status="{{ url_for('preview.api_replace_status') }}"
+     data-start="{{ url_for('preview.api_replace_start') }}"></div>
 
-<dialog class="sheet" data-swap-sheet aria-labelledby="swap-title">
-  <div class="sheet-inner">
-    <header class="sheet-head">
-      <h2 id="swap-title" data-swap-heading>Swap for a smaller version</h2>
-      <button type="button" class="icon-btn" data-swap-close aria-label="Cancel">{{ icon('close') }}</button>
-    </header>
-    <div class="sheet-scroll">
-      <p class="card-sub" data-swap-progress></p>
-      <ul class="sheet-list" data-swap-list></ul>
-    </div>
-    <footer class="sheet-actions">
-      <button type="button" class="btn" data-swap-close>Cancel</button>
-      <button type="button" class="btn btn-primary" data-swap-confirm>Swap</button>
-    </footer>
-  </div>
-</dialog>
 {% endblock %}
