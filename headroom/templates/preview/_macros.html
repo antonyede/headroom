@@ -188,7 +188,7 @@
 {%- endmacro %}
 
 {% macro entry_row(e) %}
-<li class="item" data-id="{{ e.id }}" data-quality="{{ e.quality or '' }}" data-codec="{{ e.codec or '' }}" data-added="{{ e.added_ts|day }}" data-manager="{{ e.manager or '' }}" data-path="{{ e.path or '' }}" data-year="{{ e.year or '' }}"{% if e.last_watched_ts %} data-last="{{ e.last_watched_ts }}"{% endif %}>
+<li class="item" data-id="{{ e.id }}" data-bytes="{{ e.bytes or 0 }}" data-quality="{{ e.quality or '' }}" data-codec="{{ e.codec or '' }}" data-added="{{ e.added_ts|day }}" data-manager="{{ e.manager or '' }}" data-path="{{ e.path or '' }}" data-year="{{ e.year or '' }}"{% if e.last_watched_ts %} data-last="{{ e.last_watched_ts }}"{% endif %}>
   <div class="item-row">
     <label class="check">
       <input type="checkbox" data-select>
@@ -223,7 +223,7 @@
 {% endmacro %}
 
 {% macro season_row(e) %}
-<li class="item season-item" data-id="{{ e.id }}" data-show="{{ e.show_id }}" data-quality="{{ e.quality or '' }}" data-codec="{{ e.codec or '' }}" data-added="{{ e.added_ts|day }}" data-manager="{{ e.manager or '' }}" data-path="{{ e.path or '' }}" data-year="{{ e.year or '' }}"{% if e.last_watched_ts %} data-last="{{ e.last_watched_ts }}"{% endif %}>
+<li class="item season-item" data-id="{{ e.id }}" data-bytes="{{ e.bytes or 0 }}" data-show="{{ e.show_id }}" data-quality="{{ e.quality or '' }}" data-codec="{{ e.codec or '' }}" data-added="{{ e.added_ts|day }}" data-manager="{{ e.manager or '' }}" data-path="{{ e.path or '' }}" data-year="{{ e.year or '' }}"{% if e.last_watched_ts %} data-last="{{ e.last_watched_ts }}"{% endif %}>
   <div class="item-row">
     <label class="check">
       <input type="checkbox" data-select>

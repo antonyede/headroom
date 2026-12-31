@@ -73,6 +73,10 @@ class Sonarr(ArrClient):
     def root_folders(self) -> List[Dict]:
         return list(self.get("/api/v3/rootfolder") or [])
 
+    def language_profiles(self) -> List[Dict]:
+        # Sonarr v3 requires a language profile. Sonarr v4 removed this endpoint.
+        return list(self.get("/api/v3/languageprofile") or [])
+
     def quality_profiles(self) -> List[Dict]:
         return list(self.get("/api/v3/qualityprofile") or [])
 

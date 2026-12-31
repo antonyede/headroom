@@ -1758,3 +1758,88 @@ body:has(.swap-pill:not([hidden])) .toast-region {
   body:has(.swap-pill:not([hidden])) .toast-region { bottom: 100px; }
 }
 .nav-progress { background: var(--accent-tint); }
+
+/* Keep swap status separate from metadata, across the full row. */
+html, body {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-x: clip;
+  background: var(--bg);
+}
+.app, .main, .main > * { min-width: 0; max-width: 100%; }
+.app, .main { width: 100%; }
+.group > li[data-id] { min-width: 0; max-width: 100%; }
+.group > li[data-id] > .swap-row-status,
+li[data-id] > [data-replace-pending] {
+  grid-column: 1 / -1;
+  grid-row: auto;
+  grid-area: auto;
+  grid-column: 1 / -1;
+  align-self: stretch;
+  justify-self: stretch;
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 0 var(--space-4) var(--space-3);
+  color: var(--text-2);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  text-align: left;
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+li[data-id] > [data-replace-pending] .spinner {
+  display: inline-block;
+  vertical-align: -2px;
+  margin-right: 6px;
+}
+li[data-id] > [data-replace-pending][data-swap-state="failed"] { color: var(--text); }
+li[data-id] > [data-replace-pending] button {
+  display: inline-flex;
+  max-width: 100%;
+  margin: 6px 0 0 6px;
+  white-space: normal;
+}
+li[data-id] > [data-replace-pending][hidden] { display: none !important; }
+
+/* The progress summary takes its own space in the page instead of covering rows. */
+.main > .swap-pill {
+  position: static;
+  z-index: auto;
+  transform: none;
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 0 var(--space-4);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-shadow: none;
+}
+.main > .swap-pill[hidden] { display: none !important; }
+
+@media (max-width: 560px) {
+  .app { display: block; }
+  .item-text { grid-template-columns: auto minmax(0, 1fr); }
+  .item-text > .item-meta {
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .big-item .compare-legend, .save-about {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .item-trail { min-width: 0; }
+  .look-item > .row, .big-item > .item-main { min-width: 0; max-width: 100%; }
+  .fix-item .fix-row-error {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}

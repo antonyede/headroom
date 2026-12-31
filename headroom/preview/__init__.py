@@ -355,6 +355,27 @@ def _context(active):
         data["entries"], data["oversized"], links, _poster_url)
     _apply_keeps(entries)
     oversized = _without_kept(oversized, entries)
+    swap_store = _store()
+    swap_jobs = swap_store.replace_jobs() if swap_store is not None and mode == "live" else {}
+    look_data = data.get("look") or model.build_look([])
+    if swap_jobs:
+        oversized = [row for row in oversized if not replace.stale_completed(row, swap_jobs)]
+        look_data = json_copy(look_data)
+        for key in ("h264", "uhd"):
+            block = look_data.get(key)
+            if not block:
+                continue
+            before = list(block.get("items") or [])
+            after = [row for row in before if not replace.stale_completed(row, swap_jobs)]
+            removed = [row for row in before if replace.stale_completed(row, swap_jobs)]
+            if removed:
+                block["items"] = after
+                block["count"] = len(after)
+                block["bytes"] = max(0, int(block.get("bytes") or 0) - sum(int(row.get("bytes") or 0) for row in removed))
+                if "saving_bytes" in block:
+                    block["saving_bytes"] = max(0, int(block.get("saving_bytes") or 0) -
+                                                sum(int(row.get("saving_bytes") or 0) for row in removed))
+        data["look"] = look_data
     data["summary"] = dict(data.get("summary") or {})
     data["summary"]["oversized_count"] = len(oversized)
     data["summary"]["oversized_bytes"] = sum(int(row.get("savings_bytes") or 0) for row in oversized)

@@ -2330,7 +2330,7 @@
     var state = job.state;
     var busy = swapBusy.indexOf(state) !== -1;
     mark.hidden = false;
-    mark.classList.add("swap-inline");
+    mark.className = "swap-inline swap-row-status";
     mark.setAttribute("data-swap-state", state);
     mark.textContent = "";
     if (busy) {
@@ -2369,6 +2369,49 @@
     }
   }
 
+  function placeSwapMark(row, create) {
+    var mark = row.querySelector("[data-replace-pending]");
+    if (!mark) {
+      if (!create) return null;
+      mark = el("div", "swap-row-status");
+      mark.setAttribute("data-replace-pending", "");
+      mark.hidden = true;
+    }
+    if (mark.parentElement === row) return mark;
+    var anchor = null;
+    Array.prototype.some.call(row.children, function (child) {
+      if (child.matches(".item-row, .row, .item-main")) { anchor = child; return true; }
+      return false;
+    });
+    if (anchor) anchor.insertAdjacentElement("afterend", mark);
+    else row.appendChild(mark);
+    return mark;
+  }
+
+  function syncCompletedSwap(row, job) {
+    var current = Number(job.current_bytes || 0);
+    var next = Number(job.new_bytes || job.release_bytes || 0);
+    if (!job.background || job.state !== "grabbed" || !current || !next || next >= current) return;
+    var shown = Number(row.getAttribute("data-bytes") || 0);
+    if (shown !== current) return;
+    if (row.hasAttribute("data-swap-candidate")) {
+      row.hidden = true;
+      $$("input[data-swap]", row).forEach(function (input) {
+        if (input.checked) {
+          input.checked = false;
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        input.disabled = true;
+      });
+      return;
+    }
+    if (row.classList.contains("fix-item") || row.querySelector("[data-duplicate]")) return;
+    $$("[data-size]", row).forEach(function (node) {
+      if (node.closest("li") === row) node.textContent = fmtSize(next);
+    });
+    row.setAttribute("data-bytes", String(next));
+  }
+
   var swapAdded = {};
   function paintSwapJobs(jobs) {
     var active = 0, queued = 0, notices = [];
@@ -2383,20 +2426,28 @@
       if (busy) active++;
       if (state === "queued") queued++;
       swapRowsFor(id).forEach(function (row) {
-        var mark = row.querySelector("[data-replace-pending]");
-        if (!mark) {
-          mark = el("span", "item-meta");
-          mark.setAttribute("data-replace-pending", "");
-          mark.hidden = true;
-          var host = row.querySelector(".item-text, .row-text") || row;
-          host.appendChild(mark);
+        var dismissed = !!job.dismissed && (state === "failed" || state === "no_release");
+        if (dismissed) {
+          var oldMark = row.querySelector("[data-replace-pending]");
+          if (oldMark) {
+            oldMark.hidden = true;
+            oldMark.textContent = "";
+            oldMark.removeAttribute("data-swap-state");
+            oldMark._swapSignature = null;
+          }
+        } else {
+          var mark = placeSwapMark(row, true);
+          var signature = [state, job.message || "", !!job.can_add].join("|");
+          if (mark._swapSignature !== signature) {
+            renderSwapMark(mark, id, job);
+            mark._swapSignature = signature;
+          }
         }
-        var signature = [state, job.message || "", !!job.can_add].join("|");
-        if (mark._swapSignature !== signature) {
-          renderSwapMark(mark, id, job);
-          mark._swapSignature = signature;
-        }
+        syncCompletedSwap(row, job);
         $$("[data-replace]", row).forEach(function (btn) { btn.disabled = busy || (job.background && state === "grabbed"); });
+        if (state === "failed" || state === "no_release") {
+          $$("input[data-swap]", row).forEach(function (input) { input.disabled = false; });
+        }
       });
       var key = String(job.at || "") + "|" + state;
       var previous = swapStatusSeen[id];
@@ -2490,7 +2541,7 @@
       var existing = swapLastJobs[id];
       if (existing && swapBusy.indexOf(existing.state) !== -1) return;
       swapRowsFor(id).forEach(function (row) {
-        var mark = row.querySelector("[data-replace-pending]");
+        var mark = placeSwapMark(row, true);
         if (mark) {
           renderSwapMark(mark, id, { state: "queued" });
           mark._swapSignature = null;
