@@ -2318,6 +2318,7 @@
 
 
   var swapStatusSeen = {};
+  var MAX_SWAP_ATTEMPTS = 3;
   var swapBusy = ["queued", "searching", "swapping", "grabbing", "downloading", "pending", "waiting"];
   try {
     swapStatusSeen = JSON.parse(sessionStorage.getItem("headroom.swaps.seen") || "{}") || {};
@@ -2330,7 +2331,7 @@
     var state = job.state;
     var busy = swapBusy.indexOf(state) !== -1;
     mark.hidden = false;
-    mark.classList.add("swap-inline");
+    mark.className = "swap-inline swap-row-status";
     mark.setAttribute("data-swap-state", state);
     mark.textContent = "";
     if (busy) {
@@ -2345,6 +2346,28 @@
       state === "grabbed" ? (job.message || "Swapped") :
       state === "no_release" ? ((job.message || "No smaller release found") + " — current file kept") :
       (job.message || "Swap failed");
+    if (busy && state !== "queued" && state !== "searching" && state !== "swapping") {
+      var dl = job.download_status;
+      var attempt = Number((dl && dl.attempt) || job.attempt || 1);
+      if (job.stall_pending && job.stall_pending.length) {
+        var next = Number(job.stall_pending[0].next_attempt || (Number(job.stall_pending[0].attempt || 1) + 1));
+        label = next > 3 ? "Removing the stalled download…" :
+          "Trying release " + next + " of " + MAX_SWAP_ATTEMPTS + " · searching…";
+      } else if (dl) {
+        var parts = [];
+        if (attempt > 1) parts.push("Trying release " + attempt + " of " + (dl.max_attempts || 3));
+        parts.push("Downloading");
+        var pct = dl.episodes && dl.first_progress != null ? dl.first_progress : dl.progress;
+        parts.push(Math.floor(Number(pct) || 0) + "%");
+        if (dl.deadline) {
+          var remaining = Math.max(0, Number(dl.deadline) * 1000 - Date.now());
+          var mins = Math.ceil(remaining / 60000);
+          var when = mins >= 60 ? Math.ceil(mins / 60) + "h" : Math.max(1, mins) + "m";
+          parts.push((attempt >= 3 ? "giving up in " : "trying another release in ") + when);
+        }
+        label = parts.join(" · ");
+      }
+    }
     mark.appendChild(document.createTextNode(label));
     mark.classList.toggle("is-busy", busy);
     if (job.can_add && state === "no_release") {
@@ -2369,6 +2392,49 @@
     }
   }
 
+  function placeSwapMark(row, create) {
+    var mark = row.querySelector("[data-replace-pending]");
+    if (!mark) {
+      if (!create) return null;
+      mark = el("div", "swap-row-status");
+      mark.setAttribute("data-replace-pending", "");
+      mark.hidden = true;
+    }
+    if (mark.parentElement === row) return mark;
+    var anchor = null;
+    Array.prototype.some.call(row.children, function (child) {
+      if (child.matches(".item-row, .row, .item-main")) { anchor = child; return true; }
+      return false;
+    });
+    if (anchor) anchor.insertAdjacentElement("afterend", mark);
+    else row.appendChild(mark);
+    return mark;
+  }
+
+  function syncCompletedSwap(row, job) {
+    var current = Number(job.current_bytes || 0);
+    var next = Number(job.new_bytes || job.release_bytes || 0);
+    if (!job.background || job.state !== "grabbed" || !current || !next || next >= current) return;
+    var shown = Number(row.getAttribute("data-bytes") || 0);
+    if (shown !== current) return;
+    if (row.hasAttribute("data-swap-candidate")) {
+      row.hidden = true;
+      $$("input[data-swap]", row).forEach(function (input) {
+        if (input.checked) {
+          input.checked = false;
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        input.disabled = true;
+      });
+      return;
+    }
+    if (row.classList.contains("fix-item") || row.querySelector("[data-duplicate]")) return;
+    $$("[data-size]", row).forEach(function (node) {
+      if (node.closest("li") === row) node.textContent = fmtSize(next);
+    });
+    row.setAttribute("data-bytes", String(next));
+  }
+
   var swapAdded = {};
   function paintSwapJobs(jobs) {
     var active = 0, queued = 0, notices = [];
@@ -2383,24 +2449,36 @@
       if (busy) active++;
       if (state === "queued") queued++;
       swapRowsFor(id).forEach(function (row) {
-        var mark = row.querySelector("[data-replace-pending]");
-        if (!mark) {
-          mark = el("span", "item-meta");
-          mark.setAttribute("data-replace-pending", "");
-          mark.hidden = true;
-          var host = row.querySelector(".item-text, .row-text") || row;
-          host.appendChild(mark);
+        var dismissed = !!job.dismissed && (state === "failed" || state === "no_release");
+        if (dismissed) {
+          var oldMark = row.querySelector("[data-replace-pending]");
+          if (oldMark) {
+            oldMark.hidden = true;
+            oldMark.textContent = "";
+            oldMark.removeAttribute("data-swap-state");
+            oldMark._swapSignature = null;
+          }
+        } else {
+          var mark = placeSwapMark(row, true);
+          var signature = [state, job.message || "", !!job.can_add,
+                          JSON.stringify(job.download_status || null),
+                          JSON.stringify((job.stall_pending || []).map(function (p) { return [p.stage, p.attempt, p.next_attempt]; })),
+                          job.download_status ? Math.floor(Date.now() / 60000) : 0].join("|");
+          if (mark._swapSignature !== signature) {
+            renderSwapMark(mark, id, job);
+            mark._swapSignature = signature;
+          }
         }
-        var signature = [state, job.message || "", !!job.can_add].join("|");
-        if (mark._swapSignature !== signature) {
-          renderSwapMark(mark, id, job);
-          mark._swapSignature = signature;
-        }
+        syncCompletedSwap(row, job);
         $$("[data-replace]", row).forEach(function (btn) { btn.disabled = busy || (job.background && state === "grabbed"); });
+        if (state === "failed" || state === "no_release") {
+          $$("input[data-swap]", row).forEach(function (input) { input.disabled = false; });
+        }
       });
       var key = String(job.at || "") + "|" + state;
       var previous = swapStatusSeen[id];
-      if (!busy && previous && previous.busy) {
+      if (!busy && ((previous && previous.busy) ||
+          (job.gave_up && !job.dismissed && previous && !previous.gaveUp))) {
         var title = job.title || id;
         if (state === "grabbed") {
           var saved = job.message || "";
@@ -2411,7 +2489,7 @@
           notices.push(title + " · " + (job.message || "Swap failed"));
         }
       }
-      swapStatusSeen[id] = { key: key, busy: busy };
+      swapStatusSeen[id] = { key: key, busy: busy, gaveUp: !!job.gave_up };
     });
     try { sessionStorage.setItem("headroom.swaps.seen", JSON.stringify(swapStatusSeen)); } catch (err) {}
     if (notices.length) {
@@ -2490,7 +2568,7 @@
       var existing = swapLastJobs[id];
       if (existing && swapBusy.indexOf(existing.state) !== -1) return;
       swapRowsFor(id).forEach(function (row) {
-        var mark = row.querySelector("[data-replace-pending]");
+        var mark = placeSwapMark(row, true);
         if (mark) {
           renderSwapMark(mark, id, { state: "queued" });
           mark._swapSignature = null;

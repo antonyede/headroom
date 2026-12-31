@@ -714,6 +714,9 @@ def sync(cfg: Config, store, full: Optional[bool] = None, force: bool = False) -
             failures=0, next_at=None, dirty=None, view=view, **marks
         )
         invalidate()
+        if view is not None:
+            from . import replace
+            replace.clear_stale_failures(store)
         snapshots.migrate_history(store)
         start_warm(cfg, store)
         log.info("Library %s sync finished in %.1fs with %d calls", kind, duration, calls)

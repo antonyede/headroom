@@ -31,9 +31,6 @@
   <a class="skip" href="#main">Skip to content</a>
   {% include "preview/_icons.html" %}
 
-  <div class="swap-pill" data-swap-pill role="status" aria-live="polite" hidden>
-    <span class="spinner" aria-hidden="true"></span><span data-swap-pill-text></span>
-  </div>
   <div class="nav-progress" data-nav-progress aria-hidden="true" hidden></div>
 
   <div class="topbar" data-topbar>
@@ -108,6 +105,9 @@
     </nav>
 
     <main id="main" class="main" tabindex="-1">
+  <div class="swap-pill" data-swap-pill role="status" aria-live="polite" hidden>
+    <span class="spinner" aria-hidden="true"></span><span data-swap-pill-text></span>
+  </div>
       {% block content %}{% endblock %}
       {% if fixture_mode %}<footer class="page-foot">{{ preview_menu(active, state) }}</footer>{% endif %}
     </main>

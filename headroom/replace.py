@@ -9,7 +9,9 @@ monitored. There is no undo.
 
 from __future__ import annotations
 
+import functools
 import logging
+import os
 import re
 import threading
 import time
@@ -28,6 +30,7 @@ from .sonarr import Sonarr, attach_episode_files
 MIN_SAVE_RATIO = 0.15
 RELEASE_SEARCH_TIMEOUT = 180
 _DIAG: ContextVar = ContextVar("replacement_diagnostics", default=None)
+_STALL_SEARCH: ContextVar = ContextVar("replacement_stall_search", default=None)
 _QUEUE_GAP = 15
 _queue_checked = {"at": 0.0}
 
@@ -52,6 +55,9 @@ def _entry(item_id: str) -> Dict[str, Any]:
                 row["codec"] = season.get("codec") or entry.get("codec") or ""
                 row["quality"] = season.get("quality") or ""
                 return row
+    context = _STALL_SEARCH.get()
+    if context and context.get("item_id") == item_id and context.get("entry"):
+        return dict(context["entry"])
     raise ReplaceError("Unknown title.", 404)
 
 
@@ -160,7 +166,9 @@ def _candidate(release: Dict, current_bytes: int, current_res: int,
 
 
 def _rank(rows: List[Dict]) -> List[Dict]:
-    rows.sort(key=lambda row: (-int(row["saved_bytes"]), -int(row["seeders"]), row["bytes"]))
+    # Clean names first, then reputable releases, then the greatest saving.
+    rows.sort(key=lambda row: (_release_preference(row), -int(row["saved_bytes"]),
+                               -int(row["seeders"]), row["bytes"]))
     if rows:
         rows[0]["recommended"] = True
     return rows
@@ -255,6 +263,14 @@ def _no_release_reason(diag: Dict, efficient: bool, swap: bool) -> str:
 
 
 def search(cfg: Config, item_id: str, efficient: bool = False, swap: bool = False) -> Dict[str, Any]:
+    language_token = _LANGUAGE_CONTEXT.set(None)
+    try:
+        return _search_with_diagnostics(cfg, item_id, efficient, swap)
+    finally:
+        _LANGUAGE_CONTEXT.reset(language_token)
+
+
+def _search_with_diagnostics(cfg: Config, item_id: str, efficient: bool = False, swap: bool = False) -> Dict[str, Any]:
     diag = {
         "groups": [], "fallback": [],
         "service": "Sonarr" if str(item_id).startswith("season-") else "Radarr",
@@ -383,11 +399,180 @@ def _record(raw: List[Dict], current: int, current_res: int) -> List[Dict]:
     return raw
 
 
+_LANGUAGES = {
+    "english": ("english", "eng"),
+    "french": ("french", "fra", "fre", "francais", "français", "truefrench", "vf", "vff", "vfq", "vfi", "vf2"),
+    "german": ("german", "ger", "deu", "deutsch"),
+    "italian": ("italian", "ita", "italiano"),
+    "spanish": ("spanish", "espanol", "español", "castellano", "latino"),
+    "portuguese": ("portuguese", "pt-br", "dublado"),
+    "russian": ("russian", "rus"),
+    "japanese": ("japanese", "jpn"),
+    "korean": ("korean", "kor"),
+    "chinese": ("chinese", "chi", "zho", "mandarin", "cantonese"),
+    "hindi": ("hindi",),
+    "dutch": ("dutch", "nld"),
+    "polish": ("polish", "lektor"),
+    "swedish": ("swedish", "swe"),
+    "norwegian": ("norwegian",),
+    "danish": ("danish",),
+    "finnish": ("finnish",),
+    "turkish": ("turkish", "tur"),
+    "czech": ("czech", "cze"),
+    "hungarian": ("hungarian", "hun"),
+    "arabic": ("arabic", "ara"),
+    "thai": ("thai",),
+    "nordic": ("nordic", "nordics"),
+    "ukrainian": ("ukrainian", "ukr"),
+    "romanian": ("romanian",),
+    "greek": ("greek",),
+    "tamil": ("tamil",),
+    "telugu": ("telugu",),
+}
+_LANGUAGE_CONTEXT: ContextVar = ContextVar("headroom_release_languages", default=None)
+
+_SITE_PREFIX = re.compile(
+    r"^\s*(?:"
+    r"[\[(]?(?:www\.|https?://)?[a-z0-9][a-z0-9-]*\."
+    r"(?:com|org|net|to|tv|me|mx|cc|info|io|se|co|ws|biz|in|xyz)(?![a-z0-9])"
+    r"|[\[][^\]]+[\]]"
+    r"|www\."
+    r"|(?:yts|yify|rarbg|ettv|eztv|tgx|torrentgalaxy|1337x|limetorrents|uindex|scenetime)(?![a-z0-9])"
+    r")",
+    re.IGNORECASE,
+)
+
+_REPUTABLE_GROUPS = {
+    "ntb", "flux", "cmrg", "framestor", "psa", "qxr", "tigole", "megusta", "sparks",
+    "geckos", "rarbg", "yts", "yts.mx", "yify", "ettv", "hallowed", "kitsune",
+    "ion10", "ninja", "tgx", "d3g", "playweb", "joy", "successfulcrab", "tayto",
+    "alsa", "bhdstudio", "ctrlhd", "don", "hifi", "lol", "rartv", "cakes", "trollhd",
+}
+
+
+def _language_name(value: Any) -> str:
+    if isinstance(value, dict):
+        value = value.get("name") or ""
+    name = str(value or "").strip().lower()
+    if name in ("portuguese (brazil)", "portuguese (portugal)"):
+        return "portuguese"
+    return name
+
+
+def _set_language_context(entry: Dict, metadata: Optional[Dict], client: Any) -> None:
+    metadata = metadata or {}
+    original = _language_name(metadata.get("originalLanguage") or entry.get("original_language")) or "english"
+    allowed = {original}
+    profile_id = metadata.get("qualityProfileId")
+    try:
+        profiles = client.quality_profiles() if hasattr(client, "quality_profiles") else []
+        for profile in profiles or []:
+            if profile_id is not None and profile.get("id") == profile_id:
+                name = _language_name(profile.get("language"))
+                if name == "original":
+                    allowed.add(original)
+                elif name and name not in ("any", "unknown"):
+                    allowed.add(name)
+                break
+        language_id = metadata.get("languageProfileId")
+        if language_id and hasattr(client, "language_profiles"):
+            for profile in client.language_profiles() or []:
+                if profile.get("id") == language_id:
+                    for item in profile.get("languages") or []:
+                        if item.get("allowed"):
+                            name = _language_name(item.get("language"))
+                            if name == "original":
+                                allowed.add(original)
+                            elif name and name not in ("any", "unknown"):
+                                allowed.add(name)
+                    break
+    except ServiceError:
+        # The original language remains a safe default.
+        pass
+    _LANGUAGE_CONTEXT.set((allowed, str(metadata.get("title") or entry.get("title") or "")))
+
+
+def _release_language_problem(release: Dict) -> str:
+    context = _LANGUAGE_CONTEXT.get() or ({"english"}, "")
+    allowed, title = context
+    text = str(release.get("title") or "").lower()
+    text = _SITE_PREFIX.sub(" ", text)
+    normalized_title = " ".join(re.findall(r"\w+", title.lower().replace("_", " ")))
+    normalized = " ".join(re.findall(r"\w+", text.replace("_", " ")))
+    if normalized_title:
+        normalized = re.sub(r"(?<!\w)" + re.escape(normalized_title) + r"(?!\w)", " ", normalized, count=1)
+
+    # Subtitle labels do not describe the audio track.
+    aliases = sorted({token for tokens in _LANGUAGES.values() for token in tokens}, key=len, reverse=True)
+    alias_pattern = "|".join(re.escape(token) for token in aliases)
+    normalized = re.sub(
+        r"(?<!\w)(?:" + alias_pattern + r")\s+(?:subs?|subtitles?|subbed)(?!\w)",
+        " ", normalized)
+    # MULTI-SUBS and SUBBED indicate subtitles only.
+    normalized = re.sub(r"(?<!\w)(?:multi|dual)\s*(?:subs?|subtitles?)(?!\w)", " ", normalized)
+
+    words = set(normalized.split())
+    tagged = set()
+    for lang, tokens in _LANGUAGES.items():
+        for token in tokens:
+            parts = set(re.findall(r"\w+", token))
+            if parts and parts <= words:
+                tagged.add(lang)
+                break
+
+    metadata = release.get("languages")
+    if not isinstance(metadata, list):
+        metadata = [release.get("language")] if release.get("language") else []
+    listed = {_language_name(v) for v in metadata}
+    listed -= {"", "unknown", "any"}
+
+    multi = bool(words & {"multi", "dual", "dualaudio"})
+    dubbed = bool(words & {"dubbed", "dub", "dublado", "dublagem"})
+
+    if "nordic" in tagged and not (tagged & allowed):
+        # NORDiC releases are packaged for Scandinavian audio or subtitles.
+        return "Language does not match"
+    if tagged:
+        if tagged & allowed:
+            return ""
+        # The manager explicitly identified an additional audio track.
+        # A single default language from Radarr is not enough to override a tag.
+        if multi and listed & allowed and len(listed) > 1:
+            return ""
+        return "Language does not match"
+    if multi or dubbed:
+        # Require explicit confirmation for generic multi-language or dubbed names.
+        if multi and listed & allowed and len(listed) > 1:
+            return ""
+        return "Language does not match"
+    if listed and not (listed & allowed):
+        return "Language does not match"
+    return ""
+
+
+def _site_prefixed(row: Dict) -> bool:
+    return bool(_SITE_PREFIX.search(str(row.get("title") or "")))
+
+
+def _release_preference(row: Dict) -> tuple:
+    title = str(row.get("title") or "")
+    match_group = re.search(r"-([a-z0-9.]+)(?:\.(?:mkv|mp4|avi))?$", title.strip(), re.IGNORECASE)
+    group = match_group.group(1).lower() if match_group else ""
+    if "yts" in title.lower():
+        group = "yts"
+    reputable = group in _REPUTABLE_GROUPS
+    return (1 if _site_prefixed(row) else 0, 0 if reputable else 1)
+
 def _accept(release: Dict, current: int, current_res: int, efficient: bool,
             target: Optional[int], expected: Optional[int] = None, hdr: bool = False,
             swap: bool = False) -> Optional[Dict]:
-    if _blocking_rejections(release):
+    if _blocking_rejections(release) or _release_language_problem(release):
         return None
+    stall_context = _STALL_SEARCH.get()
+    if stall_context:
+        from . import stalls
+        if stalls.excluded(release, stall_context):
+            return None
     if efficient and not swap:
         diag = _DIAG.get()
         actual_res = _swap_resolution_rank(
@@ -433,6 +618,15 @@ def _live_candidates(cfg: Config, entry: Dict, current: int, current_res: int,
     if item_id.startswith("movie-"):
         radarr = Radarr(cfg.radarr_url, cfg.radarr_api_key, timeout=RELEASE_SEARCH_TIMEOUT)
         raw = _record(radarr.releases(int(item_id.split("-", 1)[1])), current, current_res)
+        metadata = {}
+        if raw:
+            try:
+                metadata = radarr.movie(int(item_id.split("-", 1)[1]))
+            except ServiceError as exc:
+                if _is_timeout(exc):
+                    raise
+                metadata = {}
+        _set_language_context(entry, metadata, radarr)
         return [row for row in (
             _accept(item, current, current_res, efficient, target, expected, hdr, swap) for item in raw
         ) if row]
@@ -440,7 +634,18 @@ def _live_candidates(cfg: Config, entry: Dict, current: int, current_res: int,
         raise ReplaceError("This item cannot be replaced.")
     _prefix, series_id, season = item_id.split("-")
     sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key, timeout=RELEASE_SEARCH_TIMEOUT)
+    metadata = {}
+    if hasattr(sonarr, "series_one"):
+        try:
+            metadata = sonarr.series_one(int(series_id))
+        except ServiceError as exc:
+            if _is_timeout(exc):
+                raise
+    _set_language_context(entry, metadata, sonarr)
     partial = bool((basis or {}).get("partial_season"))
+    stall_context = _STALL_SEARCH.get()
+    if stall_context and stall_context.get("episode_id") is not None:
+        partial = True
     if not partial:
         packs = _record(sonarr.releases(series_id=int(series_id), season_number=int(season)), current, current_res)
         found = [row for row in (
@@ -473,7 +678,11 @@ def _episode_bundle(sonarr: Sonarr, series_id: int, season: int, current: int, c
         ep for ep in raw_episodes
         if int(ep.get("seasonNumber") or -1) == season and ep.get("hasFile") and ep.get("id")
     ]
-    if wanted:
+    stall_context = _STALL_SEARCH.get()
+    if stall_context and stall_context.get("episode_id") is not None:
+        episodes = [ep for ep in episodes
+                    if int(ep["id"]) == int(stall_context["episode_id"])]
+    elif wanted:
         episodes = [
             ep for ep in episodes
             if match.norm_path(((ep.get("episodeFile") or {}).get("path")) or "") in wanted
@@ -507,7 +716,7 @@ def _episode_bundle(sonarr: Sonarr, series_id: int, season: int, current: int, c
                 results = [future.result() for future in futures]
             finally:
                 pool.shutdown(wait=True, cancel_futures=True)
-        for raw, file_bytes, episode_expected in results:
+        for episode, (raw, file_bytes, episode_expected) in zip(batch, results):
             _record(raw, file_bytes, current_res)
             options = []
             for release in raw:
@@ -516,8 +725,11 @@ def _episode_bundle(sonarr: Sonarr, series_id: int, season: int, current: int, c
                     options.append(row)
             if not options:
                 return []
-            options.sort(key=lambda row: (-int(row["saved_bytes"]), -int(row["seeders"])))
-            chosen.append(options[0])
+            options.sort(key=lambda row: (_release_preference(row), -int(row["saved_bytes"]),
+                                          -int(row["seeders"])))
+            selected = dict(options[0])
+            selected["episode_id"] = int(episode["id"])
+            chosen.append(selected)
     new_bytes = sum(int(row["bytes"]) for row in chosen)
     saved = current - new_bytes
     if saved <= 0:
@@ -587,6 +799,14 @@ def grab(cfg: Config, store, item_id: str, guid: str, indexer_id: int,
                            "message": "The grab failed, so the current file was left in place."})
             store.save_replace_job(item_id, failed)
         raise ReplaceError("The grab failed, so the current file was left in place. %s" % exc, 502) from None
+    if job.get("background"):
+        grabbed_at = time.time()
+        job.update(grabbed_at=grabbed_at, attempt=1)
+        if episodes:
+            job["episode_releases"] = [
+                {"episode_id": row.get("episode_id"), "guid": row.get("guid"), "title": row.get("title")}
+                for row in episodes
+            ]
     job["state"] = "downloading"
     job["message"] = "Grabbed. The current file stays until the smaller version is imported."
     if store is not None:
@@ -631,6 +851,22 @@ def _finish_swap(cfg: Config, store, item_id: str) -> None:
             return
 
 
+def _serialized_swap(fn):
+    @functools.wraps(fn)
+    def wrapped(cfg, store, item_id):
+        key = (str(getattr(store, "path", id(store))), str(item_id))
+        with _ADVANCE_GUARD:
+            lock = _ADVANCE_LOCKS.setdefault(key, threading.RLock())
+        with lock:
+            return fn(cfg, store, item_id)
+    return wrapped
+
+
+_ADVANCE_GUARD = threading.Lock()
+_ADVANCE_LOCKS = {}
+
+
+@_serialized_swap
 def advance_swap(cfg: Config, store, item_id: str) -> bool:
     """Move one swap forward. Returns True when the job is finished."""
     jobs = store.replace_jobs() if store is not None else {}
@@ -641,23 +877,60 @@ def advance_swap(cfg: Config, store, item_id: str) -> bool:
         job["state"] = "grabbed"
         store.save_replace_job(item_id, job)
         return True
+    entry = None
     try:
+        if model._RUNTIME.get("view") is None and model._RUNTIME.get("payloads") is None:
+            _activate_library(cfg, store)
         entry = _entry(item_id)
     except ReplaceError:
-        job["state"] = "failed"
-        job["message"] = "The title is no longer in the library. The current file was not removed by this swap."
-        store.save_replace_job(item_id, job)
-        return True
-    current = int(job.get("current_bytes") or entry.get("bytes") or 0)
-    now_bytes = _current_bytes(cfg, item_id)
+        if _activate_library(cfg, store):
+            try:
+                entry = _entry(item_id)
+            except ReplaceError:
+                entry = None
+    current = int(job.get("current_bytes") or (entry or {}).get("bytes") or 0)
+    try:
+        now_bytes = _current_bytes(cfg, item_id)
+    except ServiceError as exc:
+        if entry is None and exc.status == 404:
+            job["state"] = "failed"
+            job["message"] = MISSING_TITLE_MESSAGE
+            store.save_replace_job(item_id, job)
+            return True
+        raise
+    if job.get("background"):
+        from . import stalls
+        if stalls.check(cfg, store, item_id, job, current, now_bytes):
+            return False
+    if item_id.startswith("season-") and (job.get("season_imports") or job.get("individual_episodes") or
+            (job.get("release_title") == "Smaller episode releases")):
+        return _advance_episode_swap(cfg, store, item_id, job, current, now_bytes)
+    if item_id.startswith("season-"):
+        season_queue = _queue_rows(cfg, item_id)
+        if len({_output_folder(row) for row in season_queue if _output_folder(row)}) > 1:
+            return _advance_episode_swap(cfg, store, item_id, job, current, now_bytes)
+
+    if entry is None:
+        # The saved view can omit a title that Radarr or Sonarr still manages.
+        # Continue following the existing download instead of abandoning it.
+        entry = {"id": item_id, "title": job.get("title") or item_id,
+                 "bytes": current, "kind": "season" if item_id.startswith("season-") else "movie"}
     if now_bytes and current and now_bytes < current:
         job["state"] = "grabbed"
         job["message"] = "Grabbed. The smaller file is in the library."
         job["new_bytes"] = now_bytes
         store.save_replace_job(item_id, job)
         library.invalidate()
+        library.mark_dirty(store, "library")
         return True
     queued = _queue_rows(cfg, item_id)
+    if any(str(row.get("trackedDownloadState") or "").lower() in ("importing", "imported") for row in queued):
+        # Radarr or Sonarr is importing this download itself. Let it finish.
+        job["state"] = "downloading"
+        job["message"] = "Waiting for the smaller download to be imported. "
+        job["message"] += "The current file stays until the replacement is imported."
+        store.save_replace_job(item_id, job)
+        return False
     if any(_queue_failed(row) for row in queued):
         job["state"] = "failed"
         job["message"] = "The download failed. The current file was left in place."
@@ -675,6 +948,32 @@ def advance_swap(cfg: Config, store, item_id: str) -> bool:
     try:
         imported = _import_replacement(cfg, item_id, folder)
     except (ServiceError, ReplaceError) as exc:
+        if isinstance(exc, ServiceError) and _import_race(exc):
+            # The manager may have imported the download while we were asking
+            # about it. Check again now and retry on a later poll.
+            try:
+                after = _current_bytes(cfg, item_id)
+            except ServiceError:
+                after = 0
+            if after and current and after < current:
+                job["state"] = "grabbed"
+                job["message"] = "Grabbed. The smaller file is in the library."
+                job["new_bytes"] = after
+                store.save_replace_job(item_id, job)
+                library.invalidate()
+                library.mark_dirty(store, "library")
+                return True
+            attempts = int(job.get("import_retries") or 0) + 1
+            job["import_retries"] = attempts
+            if attempts <= 8:
+                job["state"] = "downloading"
+                job["message"] = "Waiting for the library to finish importing the smaller download."
+                store.save_replace_job(item_id, job)
+                return False
+            job["message"] = "The replacement downloaded, but the import could not be confirmed. %s" % exc
+            job["state"] = "failed"
+            store.save_replace_job(item_id, job)
+            return True
         job["state"] = "failed"
         job["message"] = "The replacement downloaded, but it could not be imported. The current file was left in place. %s" % exc
         store.save_replace_job(item_id, job)
@@ -684,6 +983,7 @@ def advance_swap(cfg: Config, store, item_id: str) -> bool:
         job["message"] = "Grabbed. The smaller file replaced the old one."
         store.save_replace_job(item_id, job)
         library.invalidate()
+        library.mark_dirty(store, "library")
         return True
     if imported != "needs_replace":
         job["state"] = "downloading"
@@ -692,8 +992,17 @@ def advance_swap(cfg: Config, store, item_id: str) -> bool:
         return False
     # The download is on disk, and the manager will not replace the current file.
     # Only now remove the old file, then import again.
+    latest = _current_bytes(cfg, item_id)
+    if latest and current and latest < current:
+        job["state"] = "grabbed"
+        job["message"] = "Grabbed. The smaller file is in the library."
+        job["new_bytes"] = latest
+        store.save_replace_job(item_id, job)
+        library.invalidate()
+        library.mark_dirty(store, "library")
+        return True
     try:
-        _remove_current(cfg, store, entry)
+        _remove_current(cfg, store, entry, folder=folder)
         imported = _import_replacement(cfg, item_id, folder)
     except (ServiceError, transmission.TransmissionError, ReplaceError) as exc:
         job["state"] = "failed"
@@ -705,11 +1014,88 @@ def advance_swap(cfg: Config, store, item_id: str) -> bool:
         job["message"] = "Grabbed. The smaller file replaced the old one."
         store.save_replace_job(item_id, job)
         library.invalidate()
+        library.mark_dirty(store, "library")
         return True
     job["state"] = "failed"
     job["message"] = "The replacement downloaded, but the library file did not change."
     store.save_replace_job(item_id, job)
     return True
+
+
+def _advance_episode_swap(cfg: Config, store, item_id: str, job: Dict,
+                          current: int, now_bytes: int) -> bool:
+    """Import individual episode downloads without removing unrelated episodes."""
+    queued = _queue_rows(cfg, item_id)
+    done = list(job.get("season_imports") or [])
+    failed = []
+    pending = []
+    seen = set()
+    for row in queued:
+        folder = _output_folder(row)
+        if folder and folder in seen:
+            continue
+        if folder:
+            seen.add(folder)
+        if folder and folder in done:
+            continue
+        tracked = str(row.get("trackedDownloadState") or "").lower()
+        if _queue_failed(row):
+            failed.append(row)
+            continue
+        if tracked in ("importing", "imported") or not _download_ready(row) or not folder:
+            pending.append(row)
+            continue
+        try:
+            result = _import_replacement(cfg, item_id, folder)
+            if result == "needs_replace":
+                _remove_current(cfg, store, {"id": item_id}, folder=folder)
+                result = _import_replacement(cfg, item_id, folder)
+            if result == "imported":
+                done.append(folder)
+                job["season_imports"] = done
+                store.save_replace_job(item_id, job)
+            else:
+                pending.append(row)
+        except (ServiceError, transmission.TransmissionError, ReplaceError) as exc:
+            if isinstance(exc, ServiceError) and _import_race(exc):
+                attempts = int(job.get("import_retries") or 0) + 1
+                job["import_retries"] = attempts
+                if attempts <= 8:
+                    pending.append(row)
+                    continue
+            job.update(state="failed", message="The replacement downloaded, but it could not be imported. %s" % exc,
+                       season_imports=done)
+            store.save_replace_job(item_id, job)
+            return True
+    if pending:
+        job.update(state="downloading", message="Waiting for the smaller download. Each current episode stays until its replacement is ready.")
+        if done:
+            job["season_imports"] = done
+        store.save_replace_job(item_id, job)
+        return False
+    if any(t.get("gave_up") for t in (job.get("downloads") or {}).values()):
+        from . import stalls
+        stalls.give_up(cfg, store, item_id, job)
+        return True
+    if failed:
+        job.update(state="failed", message="The download failed. The current file was left in place.")
+        store.save_replace_job(item_id, job)
+        return True
+    if done or (current and now_bytes and now_bytes < current):
+        try:
+            latest = _current_bytes(cfg, item_id)
+        except ServiceError:
+            latest = now_bytes
+        job.update(state="grabbed", message="Grabbed. The smaller file is in the library.")
+        if latest and current and latest < current:
+            job["new_bytes"] = latest
+        store.save_replace_job(item_id, job)
+        library.invalidate()
+        library.mark_dirty(store, "library")
+        return True
+    job.update(state="downloading", message="Waiting for the smaller download. The current file is still here.")
+    store.save_replace_job(item_id, job)
+    return False
 
 
 def _current_bytes(cfg: Config, item_id: str) -> int:
@@ -736,8 +1122,19 @@ def _queue_rows(cfg: Config, item_id: str) -> List[Dict]:
                 rows.append(row)
     elif item_id.startswith("season-") and cfg.sonarr_url:
         _prefix, series_id, season = item_id.split("-")
-        for row in Sonarr(cfg.sonarr_url, cfg.sonarr_api_key).queue():
-            if int(row.get("seriesId") or 0) == int(series_id) and int(row.get("seasonNumber") or -1) == int(season):
+        sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key)
+        episodes = None
+        for row in sonarr.queue():
+            if int(row.get("seriesId") or 0) != int(series_id):
+                continue
+            season_no = row.get("seasonNumber")
+            # Sonarr v3 omits seasonNumber on individual episode downloads.
+            if season_no is None and row.get("episodeId"):
+                if episodes is None:
+                    episodes = {int(ep["id"]): ep.get("seasonNumber")
+                                for ep in sonarr.episodes(int(series_id)) if ep.get("id") is not None}
+                season_no = episodes.get(int(row["episodeId"]))
+            if season_no is not None and int(season_no) == int(season):
                 rows.append(row)
     return rows
 
@@ -767,11 +1164,70 @@ def _rejection_needs_replace(rows: List[Dict]) -> bool:
     return False
 
 
+MISSING_TITLE_MESSAGE = "The title is no longer in the library. The current file was not removed by this swap."
+
+
+def _activate_library(cfg: Config, store) -> bool:
+    if store is None or library.source_of(cfg) != "live":
+        return False
+    try:
+        library.activate(cfg, store)
+        return True
+    except library.LibraryError:
+        return False
+
+
+def _import_race(exc: ServiceError) -> bool:
+    text = str(exc).lower()
+    return any(token in text for token in (
+        "file doesn't exist", "file does not exist", "could not find file",
+        "could not find a part of the path", "directory not found",
+    ))
+
+
+def _download_imports(found: List[Dict], folder: str, library_folder: str = "") -> List[Dict]:
+    """Use only files from the download, including its subfolders."""
+    root = os.path.normpath(folder)
+    out = []
+    for row in found or []:
+        path = str(row.get("path") or "")
+        if not path:
+            # Older responses may omit the path; preserve compatibility.
+            out.append(row)
+            continue
+        path = os.path.normpath(path)
+        inside = path == root or path.startswith(root.rstrip("/") + "/")
+        if not inside:
+            continue
+        if library_folder:
+            lib = os.path.normpath(library_folder)
+            if path == lib or path.startswith(lib.rstrip("/") + "/"):
+                # A manager download folder should not be the library itself.
+                continue
+        if os.path.exists(root) and not os.path.exists(path):
+            continue
+        out.append(row)
+    if out and any(str(row.get("path") or "") for row in out):
+        # Prefer the main video over samples and extras when several are returned.
+        primary = [row for row in out if not re.search(
+            r"(?:^|[._ -])(sample|trailer)(?:[._ -]|$)",
+            os.path.basename(str(row.get("path") or "")), re.IGNORECASE)]
+        if primary:
+            out = primary
+    return out
+
+
 def _import_replacement(cfg: Config, item_id: str, folder: str) -> str:
     if item_id.startswith("movie-"):
         radarr = Radarr(cfg.radarr_url, cfg.radarr_api_key)
         movie_id = int(item_id.split("-", 1)[1])
         found = radarr.manual_import(folder, movie_id)
+        if found:
+            movie = radarr.movie(movie_id)
+            raw_found = found
+            found = _download_imports(found, folder, str(movie.get("path") or ""))
+            if raw_found and not found:
+                return "waiting"
         if not found:
             radarr.downloaded_movies_scan()
             return "waiting"
@@ -784,6 +1240,19 @@ def _import_replacement(cfg: Config, item_id: str, folder: str) -> str:
     _prefix, series_id, season = item_id.split("-")
     sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key)
     found = sonarr.manual_import(folder, int(series_id))
+    if found:
+        root = os.path.normpath(folder)
+        filtered = []
+        for row in found:
+            path = str(row.get("path") or "")
+            if path:
+                path = os.path.normpath(path)
+                if path != root and not path.startswith(root.rstrip("/") + "/"):
+                    continue
+            filtered.append(row)
+        if not filtered:
+            return "waiting"
+        found = filtered
     if not found:
         sonarr.downloaded_episodes_scan()
         return "waiting"
@@ -795,7 +1264,7 @@ def _import_replacement(cfg: Config, item_id: str, folder: str) -> str:
     return "imported"
 
 
-def _remove_current(cfg: Config, store, entry: Dict) -> None:
+def _remove_current(cfg: Config, store, entry: Dict, folder: str = "") -> None:
     item_id = str(entry.get("id") or "")
     paths = []
     if item_id.startswith("movie-"):
@@ -818,6 +1287,26 @@ def _remove_current(cfg: Config, store, entry: Dict) -> None:
         sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key)
         files = sonarr.episode_files(int(series_id))
         episodes = {int(ep["id"]): ep for ep in sonarr.episodes(int(series_id)) if ep.get("id")}
+        if folder:
+            root = os.path.normpath(folder)
+            wanted = set()
+            for candidate in sonarr.manual_import(folder, int(series_id)) or []:
+                path = str(candidate.get("path") or "")
+                if path:
+                    path = os.path.normpath(path)
+                    if path != root and not path.startswith(root.rstrip("/") + "/"):
+                        continue
+                if re.search(r"(?:^|[._ -])(sample|trailer)(?:[._ -]|$)",
+                             os.path.basename(path), re.IGNORECASE):
+                    continue
+                for ep in candidate.get("episodes") or []:
+                    if isinstance(ep, dict) and ep.get("id") is not None:
+                        wanted.add(int(ep["id"]))
+            if not wanted:
+                raise ReplaceError("Sonarr could not match the download to episodes. The current files were left in place.")
+            linked = {int(ep.get("episodeFileId") or 0) for ident, ep in episodes.items() if ident in wanted}
+            files = [f for f in files if int(f.get("id") or 0) in linked
+                     or int(f.get("episodeId") or 0) in wanted]
         removed = 0
         for episode_file in files:
             season_no = episode_file.get("seasonNumber")
@@ -975,11 +1464,21 @@ def _start_background(cfg: Config, store, ids: List[str], swap: bool = False,
         except ReplaceError:
             title = item_id
         now = int(time.time())
-        store.save_replace_job(item_id, {
+        queued_job = {
             "background": True, "state": "queued", "title": title, "at": now,
             "updated": time.time(), "swap": bool(swap), "efficient": bool(efficient),
             "notified": False, "message": "Queued",
-        })
+        }
+        previous = dict(jobs.get(item_id) or {})
+        if previous.get("retry_previous"):
+            previous = dict(previous["retry_previous"])
+        if (library.source_of(cfg) == "live" and previous.get("state") == "failed"
+                and previous.get("guid")
+                and not previous.get("gave_up")
+                and not str(previous.get("message") or "").startswith((
+                    "The grab failed", "The download failed"))):
+            queued_job["retry_previous"] = previous
+        store.save_replace_job(item_id, queued_job)
         jobs[item_id] = {"state": "queued"}
         accepted.append(item_id)
     with _BG_LOCK:
@@ -1057,6 +1556,34 @@ def _bg_one(cfg: Config, store, item_id: str) -> None:
         fail("This swap waited in the queue for more than 24 hours. The current file was kept.")
         return
     _save_bg(store, item_id, state="searching", message="Searching…")
+    previous = job.get("retry_previous")
+    if previous and library.source_of(cfg) == "live":
+        # A previous attempt may already have downloaded a replacement.
+        # Resume that download rather than grabbing another copy.
+        try:
+            current = int(previous.get("current_bytes") or 0)
+            now_bytes = _current_bytes(cfg, item_id)
+            queued = _queue_rows(cfg, item_id)
+        except ServiceError as exc:
+            fail("Could not check the previous download. Try again. %s" % exc)
+            _save_bg(store, item_id, retry_previous=previous)
+            return
+        completed = bool(current and now_bytes and now_bytes < current)
+        if completed or any(not _queue_failed(row) for row in queued):
+            resumed = dict(previous)
+            resumed.update(state="downloading", notified=False, dismissed=False,
+                           message="Waiting for the smaller download. The current file is still here.")
+            resumed.pop("import_retries", None)
+            if completed:
+                resumed.update(state="grabbed", new_bytes=now_bytes,
+                               message="Grabbed. The smaller file is in the library.")
+                library.invalidate()
+                library.mark_dirty(store, "library")
+            store.save_replace_job(item_id, resumed)
+            if completed:
+                _finish_notice(cfg, store, item_id)
+            return
+        _save_bg(store, item_id, retry_previous=None)
     if library.source_of(cfg) != "live":
         time.sleep(FIXTURE_SEARCH_SECONDS)
     deadline = time.monotonic() + BACKGROUND_SEARCH_SECONDS
@@ -1129,6 +1656,124 @@ def _send_finish_notice(cfg: Config, store, item_id: str) -> None:
     _notify(cfg, store, body, item_id)
 
 
+def clear_stale_failures(store) -> None:
+    """Hide earlier failures after a successful sync, retaining download details for retries."""
+    if store is None:
+        return
+    with _START_LOCK:
+        for item_id, job in store.replace_jobs().items():
+            if job.get("state") in ("failed", "no_release") and not job.get("dismissed"):
+                if _recoverable_failure(job):
+                    continue
+                job = dict(job)
+                job["dismissed"] = True
+                store.save_replace_job(item_id, job)
+
+
+def _recoverable_failure(job: Dict) -> bool:
+    if job.get("state") != "failed" or job.get("recovered") or not job.get("guid"):
+        return False
+    message = str(job.get("message") or "")
+    if message == MISSING_TITLE_MESSAGE:
+        return True
+    if message.startswith("The replacement downloaded, but it could not be imported."):
+        return _import_race(ServiceError("Radarr", message))
+    return False
+
+
+def _replacement_confirmed(cfg: Config, item_id: str, job: Dict, now_bytes: int) -> bool:
+    """Whether the manager now holds a smaller file from the grabbed replacement."""
+    current = int(job.get("current_bytes") or 0)
+    if not (current and now_bytes and now_bytes < current):
+        return False
+    if not item_id.startswith("movie-"):
+        return True
+    movie = Radarr(cfg.radarr_url, cfg.radarr_api_key).movie(int(item_id.split("-", 1)[1]))
+    file = movie.get("movieFile") or {}
+    expected = int(job.get("release_bytes") or 0)
+    if expected and abs(now_bytes - expected) <= max(1024 * 1024, expected * 0.02):
+        return True
+    release = re.sub(r"[^a-z0-9]", "", str(job.get("release_title") or "").lower())
+    names = " ".join(str(file.get(k) or "") for k in ("sceneName", "relativePath", "originalFilePath"))
+    names = re.sub(r"[^a-z0-9]", "", names.lower())
+    if release and release in names:
+        return True
+    # Without release details, the smaller size recorded by the manager is the
+    # same evidence used for an ordinary active swap.
+    return not release and not expected
+
+
+def _recover_failed_jobs(cfg: Config, store) -> None:
+    """Reconcile saved failures with the manager without grabbing another release."""
+    checked = False
+    now = time.time()
+    for item_id, original in list(store.replace_jobs().items()):
+        job = dict(original)
+        if job.get("state") != "failed" or not job.get("guid"):
+            continue
+        if job.get("gave_up") and item_id.startswith("season-"):
+            continue
+        if not (item_id.startswith("movie-") or item_id.startswith("season-")):
+            continue
+        key = (str(getattr(store, "path", id(store))), item_id)
+        checked_key = key + (str(job.get("guid")), str(job.get("at")), str(job.get("message")))
+        last = _FAILED_CHECKED.get(checked_key, 0)
+        legacy = _recoverable_failure(job)
+        if not legacy and last and now - last < 60:
+            continue
+        checked = True
+        try:
+            now_bytes = _current_bytes(cfg, item_id)
+            completed = _replacement_confirmed(cfg, item_id, job, now_bytes)
+            queued = _queue_rows(cfg, item_id) if legacy and not completed else []
+        except ServiceError as exc:
+            # Keep the saved job and try again on a later monitor pass.
+            log.warning("Could not reconcile failed swap %s: %s", item_id, exc)
+            continue
+        _FAILED_CHECKED[checked_key] = now
+        updated = None
+        if completed:
+            updated = dict(job)
+            updated.update(state="grabbed", new_bytes=now_bytes, dismissed=False,
+                           recovered=True, notified=False,
+                           saved_bytes=int(job["current_bytes"]) - now_bytes,
+                           message="Grabbed. The smaller file is in the library.")
+        elif legacy and any(not _queue_failed(row) for row in queued):
+            updated = dict(job)
+            updated.update(state="downloading", notified=False, dismissed=False, recovered=True,
+                           message="Waiting for the smaller download. The current file is still here.")
+            updated.pop("import_retries", None)
+        if updated is not None:
+            with _START_LOCK:
+                # Do not overwrite a retry that the user started meanwhile.
+                if store.replace_jobs().get(item_id) != original:
+                    continue
+                store.save_replace_job(item_id, updated)
+        if completed:
+            library.invalidate()
+            library.mark_dirty(store, "library")
+    if len(_FAILED_CHECKED) > 1000:
+        for key, stamp in list(_FAILED_CHECKED.items()):
+            if now - stamp >= 60:
+                _FAILED_CHECKED.pop(key, None)
+
+
+_FAILED_CHECKED: Dict[tuple, float] = {}
+
+
+def stale_completed(item: Dict, jobs: Dict[str, Dict]) -> bool:
+    """The saved view still describes the file that a completed swap replaced."""
+    job = jobs.get(str(item.get("id") or "")) or {}
+    if job.get("state") != "grabbed" or not job.get("background"):
+        return False
+    current = int(job.get("current_bytes") or 0)
+    new = int(job.get("new_bytes") or 0)
+    size = int(item.get("bytes") or 0)
+    if current and new and new < current and size == current:
+        return True
+    return False
+
+
 def status(cfg: Config, store) -> Dict[str, Any]:
     _resume_background(cfg, store)
     jobs = store.replace_jobs() if store is not None else {}
@@ -1137,11 +1782,20 @@ def status(cfg: Config, store) -> Dict[str, Any]:
     now = time.time()
     if library.source_of(cfg) == "live" and now - _queue_checked["at"] >= _QUEUE_GAP:
         _queue_checked["at"] = now
+        _recover_failed_jobs(cfg, store)
+        jobs = store.replace_jobs()
         for item_id, job in list(jobs.items()):
             if job.get("background") and job.get("state") in _BG_ACTIVE:
                 continue
             if job.get("state") in ("grabbing", "downloading", "pending", "waiting"):
                 try:
+                    # Completing a previous swap clears this thread's library view.
+                    if model._RUNTIME.get("view") is None and model._RUNTIME.get("payloads") is None:
+                        _activate_library(cfg, store)
+                    elif library.published_view(store) is not None:
+                        view = library.published_view(store)
+                        model.set_live(True)
+                        model.use_runtime(None, int(time.time()), view)
                     advance_swap(cfg, store, item_id)
                 except ServiceError:
                     break

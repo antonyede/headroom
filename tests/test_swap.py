@@ -119,7 +119,7 @@ class FakeArr(BaseHTTPRequestHandler):
             self.state["queue"] = [{
                 "movieId": 11, "seriesId": 21, "seasonNumber": 1,
                 "status": "completed", "trackedDownloadState": "importPending",
-                "outputPath": "/data/downloads/small",
+                "outputPath": "/data/downloads/small.mkv",
             }]
             self._send({})
             return

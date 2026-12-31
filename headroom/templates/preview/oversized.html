@@ -33,7 +33,7 @@
   <h2 class="sr-only">Oversized</h2>
   <ul class="group">
     {% for item in oversized %}
-    <li class="item big-item" data-id="{{ item.id }}" data-savings="{{ item.savings_bytes }}">
+    <li class="item big-item" data-swap-candidate data-bytes="{{ item.bytes }}" data-id="{{ item.id }}" data-savings="{{ item.savings_bytes }}">
       <label class="check swap-check">
         <input type="checkbox" data-swap value="{{ item.id }}" data-save="{{ item.savings_bytes }}" data-title="{{ item.title }}{% if item.subtitle %} {{ item.subtitle }}{% endif %}" data-bytes="{{ item.bytes }}">
         <span class="sr-only">Select {{ item.title }}</span>
@@ -48,7 +48,7 @@
         <span class="item-size">{{ item.bytes|size }}</span>
         {{ icon('chevron', 'row-chevron') }}
       </button>
-      <span class="item-meta swap-row-status" data-replace-pending hidden>Downloading smaller version</span>
+      <span data-replace-pending hidden>Downloading smaller version</span>
       <div class="compare" role="img" tabindex="0" aria-label="{{ item.bytes|size }} on disk, typical is {{ item.typical_bytes|size }}"
            data-tip="{{ item.bytes|size }} on disk&#10;Typical {{ item.typical_bytes|size }} ({{ '%.1f'|format(item.ratio) }}× over)">
         <span class="compare-track">

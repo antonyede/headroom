@@ -664,15 +664,24 @@ def _add_series(cfg, item) -> int:
     if existing:
         return int(existing[0]["id"])
     body = dict(lookup)
+    body.pop("id", None)
+    body["tvdbId"] = int(tvdb_found) if tvdb_found.isdigit() else lookup.get("tvdbId")
     body["qualityProfileId"] = _sonarr_profile(sonarr)
     body["rootFolderPath"] = _sonarr_root(cfg, sonarr)
     body["seasonFolder"] = True
     body["monitored"] = False
+    body["seriesType"] = body.get("seriesType") or "standard"
+    body["tags"] = list(body.get("tags") or [])
     body["addOptions"] = {
         "monitor": "none",
         "searchForMissingEpisodes": False,
         "searchForCutoffUnmetEpisodes": False,
     }
+    language = _sonarr_language_profile(sonarr)
+    if language is not None:
+        body["languageProfileId"] = language
+    else:
+        body.pop("languageProfileId", None)
     added = sonarr.add_series(body)
     series_id = int(added.get("id") or 0)
     if series_id <= 0:
@@ -680,32 +689,60 @@ def _add_series(cfg, item) -> int:
     return series_id
 
 
-def _sonarr_profile(sonarr: Sonarr) -> int:
+def _preferred_id(available: List[Dict], used: List[int]) -> Optional[int]:
+    valid = [int(row["id"]) for row in available or []
+             if isinstance(row, dict) and row.get("id") is not None and int(row["id"]) > 0]
+    if not valid:
+        return None
     counts: Dict[int, int] = {}
-    for show in sonarr.series():
-        ident = int(show.get("qualityProfileId") or 0)
-        if ident:
+    for ident in used:
+        if ident in valid:
             counts[ident] = counts.get(ident, 0) + 1
     if counts:
-        return max(counts, key=counts.get)
-    profiles = sonarr.quality_profiles()
-    if profiles:
-        return int(profiles[0]["id"])
+        return max(valid, key=lambda ident: counts.get(ident, 0))
+    return valid[0]
+
+
+def _sonarr_language_profile(sonarr: Sonarr) -> Optional[int]:
+    getter = getattr(sonarr, "language_profiles", None)
+    if getter is None:
+        return None
+    try:
+        profiles = getter()
+    except ServiceError as exc:
+        if exc.status in (404, 405):
+            return None
+        raise
+    chosen = _preferred_id(profiles, [int(show.get("languageProfileId") or 0) for show in sonarr.series()])
+    if chosen is None:
+        raise RuntimeError("Sonarr has no language profile.")
+    return chosen
+
+
+def _sonarr_profile(sonarr: Sonarr) -> int:
+    used = [int(show.get("qualityProfileId") or 0) for show in sonarr.series()]
+    chosen = _preferred_id(sonarr.quality_profiles(), [ident for ident in used if ident])
+    if chosen is not None:
+        return chosen
     raise RuntimeError("Sonarr has no quality profile.")
 
 
 def _sonarr_root(cfg, sonarr: Sonarr) -> str:
-    folders = sonarr.root_folders()
+    available = [str(folder.get("path") or "") for folder in sonarr.root_folders()]
+    available = [path for path in available if path]
+    if not available:
+        raise RuntimeError("Sonarr has no root folder.")
     counts: Dict[str, int] = {}
     for show in sonarr.series():
         path = str(show.get("rootFolderPath") or "") or os.path.dirname(str(show.get("path") or ""))
         if path:
-            counts[path] = counts.get(path, 0) + 1
-    if counts:
-        return max(counts, key=counts.get)
-    if folders:
-        return str(folders[0].get("path") or "")
-    raise RuntimeError("Sonarr has no root folder.")
+            key = os.path.normpath(path)
+            counts[key] = counts.get(key, 0) + 1
+    mapped = str(getattr(cfg, "tv_root", "") or "")
+    return max(available, key=lambda path: (
+        counts.get(os.path.normpath(path), 0),
+        bool(mapped and os.path.normpath(path) == os.path.normpath(mapped)),
+    ))
 
 
 def _radarr_root_paths(radarr: Radarr) -> set:

@@ -92,7 +92,7 @@
 {% endif %}
 <ul class="group">
   {% for item in block['items'] %}
-  <li class="look-item" data-id="{{ item.id }}" data-quality="{{ item.quality or '' }}" data-path="">
+  <li class="look-item" data-id="{{ item.id }}" data-bytes="{{ item.bytes }}"{% if look_kind == 'h264' or look_kind == 'uhd' %} data-swap-candidate{% endif %} data-quality="{{ item.quality or '' }}" data-path="">
     <div class="row look-row">
       {% if look_kind == 'h264' %}
       <label class="check"><input type="checkbox" data-swap value="{{ item.id }}" data-save="{{ item.saving_bytes }}" data-title="{{ item.title }}" data-bytes="{{ item.bytes }}"><span class="sr-only">Select {{ item.title }}</span></label>
@@ -108,7 +108,7 @@
       {% endif %}
     </div>
     {{ row_menu(item.title or item.name, item.links) }}
-    <span class="item-meta" data-replace-pending hidden>Downloading smaller version</span>
+    <span data-replace-pending hidden>Downloading smaller version</span>
   </li>
   {% endfor %}
 </ul>
