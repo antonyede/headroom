@@ -199,7 +199,7 @@ def _live_storage(data):
     if store is None or library.source_of(_cfg()) != "live":
         return data
     info = store.scan_info()
-    report = store.reclaim_report()
+    report = store.display_reclaim_report()
     if info:
         data["scan"] = {"ts": int(info["ts"]), "total": int(info["total"])}
     if report:
@@ -858,8 +858,37 @@ def api_replace_add():
         return jsonify({"error": str(exc)}), exc.status
 
 
+@bp.route("/api/replace/start", methods=["POST"])
+def api_replace_start():
+    denied = _require_delete()
+    if denied:
+        return denied
+    _prepare()
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        return jsonify({"error": "Pick at least one title."}), 400
+    ids = body.get("ids") or []
+    if not isinstance(ids, list):
+        return jsonify({"error": "Pick at least one title."}), 400
+    if body.get("id"):
+        ids = list(ids) + [body.get("id")]
+    ids = list(dict.fromkeys(str(i) for i in ids if i))
+    if not ids:
+        return jsonify({"error": "Pick at least one title."}), 400
+    if len(ids) > 200:
+        return jsonify({"error": "Pick no more than 200 titles at a time."}), 400
+    try:
+        return jsonify(replace.start_background(
+            _cfg(), _store(), ids, swap=bool(body.get("swap")),
+            efficient=bool(body.get("efficient"))))
+    except replace.ReplaceError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+
+
 @bp.route("/api/replace/status")
 def api_replace_status():
+    if _store() is not None and not _store().replace_jobs():
+        return jsonify({"jobs": {}})
     _prepare()
     return jsonify(replace.status(_cfg(), _store()))
 

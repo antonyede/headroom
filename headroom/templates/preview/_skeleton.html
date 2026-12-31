@@ -1,0 +1,18 @@
+<div class="skeleton-screen" data-skeleton aria-hidden="true"{% if not initial_skeleton %} hidden{% endif %}>
+  <div class="sk-title sk"></div>
+  <div class="sk-line sk"></div>
+  <div data-sk-charts{% if loading_kind not in ('overview', 'storage') %} hidden{% endif %}>
+    <div class="sk-tiles">
+      <div class="sk-tile sk"></div><div class="sk-tile sk"></div><div class="sk-tile sk"></div>
+    </div>
+    <div class="sk-charts">
+      <div class="sk-chart"><div class="sk-ring"></div><div class="sk sk-label"></div></div>
+      <div class="sk-chart"><div class="sk-sunburst"></div><div class="sk sk-label"></div></div>
+    </div>
+  </div>
+  <div class="sk-card">
+    {% for n in range(5) %}
+    <div class="sk-row"><span class="sk sk-poster"></span><span class="sk-lines"><span class="sk sk-line"></span><span class="sk sk-line short"></span></span></div>
+    {% endfor %}
+  </div>
+</div>

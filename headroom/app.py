@@ -81,6 +81,36 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
             return None
         return auth_mod.unauthenticated_response(request, cfg)
 
+    @app.before_request
+    def loading_shell():
+        """Return skeletons immediately for browser navigations; fetch the page next."""
+        if request.method != "GET" or request.headers.get("X-Headroom-Page") == "1":
+            return None
+        if request.args.get("_full") == "1":
+            return None
+        titles = {
+            "preview.overview": ("Overview", "overview"),
+            "preview.reclaim": ("Reclaim", "reclaim"),
+            "preview.reclaim_never": ("Never watched", "reclaim"),
+            "preview.fixes_page": ("Library fixes", "fixes"),
+            "preview.more": ("More", "more"),
+            "preview.settings": ("Settings", "settings"),
+            "preview.oversized": ("Oversized", "oversized"),
+            "preview.storage": ("Files", "storage"),
+            "preview.reclaim_look": ("Reclaim", "reclaim"),
+            "preview.reclaim_kept": ("Kept", "reclaim"),
+        }
+        page = titles.get(request.endpoint)
+        if not page:
+            return None
+        navigation = request.headers.get("Sec-Fetch-Mode") == "navigate"
+        accepts_html = "text/html" in (request.headers.get("Accept") or "")
+        if not navigation and not accepts_html:
+            return None
+        from flask import render_template
+        return render_template("preview/loading.html", loading_title=page[0],
+                               loading_kind=page[1], initial_skeleton=True)
+
     @app.after_request
     def no_cache(resp):
         refresh_token = getattr(g, "refresh_device_cookie", None)
@@ -101,6 +131,9 @@ def create_app(cfg: Config, store: Store, monitor: Monitor) -> Flask:
             resp.headers["Cache-Control"] = "no-cache, max-age=0, must-revalidate"
         elif resp.mimetype == "text/html":
             resp.headers["Cache-Control"] = "no-cache, max-age=0, must-revalidate"
+            resp.vary.add("X-Headroom-Page")
+            resp.vary.add("Accept")
+            resp.vary.add("Sec-Fetch-Mode")
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         return resp
 

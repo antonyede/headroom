@@ -1877,7 +1877,7 @@ def _with_disk_movies(cfg, store, payloads: Dict[str, Any]) -> Dict[str, Any]:
 
 def disk_movie_rows(cfg, store, movies, plex_items, mappings, movie_roots) -> Dict[str, List]:
     """Video files from the last scan that the library list does not already chart."""
-    report = store.reclaim_report() if store is not None else None
+    report = store.display_reclaim_report() if store is not None else None
     root = str((report or {}).get("scan_root") or getattr(cfg, "scan_path", "") or "")
     accounted = _accounted_movie_paths(movies, plex_items, mappings)
     copies = []

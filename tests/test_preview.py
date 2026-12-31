@@ -889,7 +889,9 @@ def test_design_review_pages_keep_labels_and_add_structure(env):
     assert "‹ Reclaim" in look
     assert "Review deletion…" in look
     h264 = client.get("/headroom/look/h264", follow_redirects=True).data.decode("utf-8")
-    assert "data-swap-sheet" in h264
+    assert "data-swap-sheet" not in h264
+    assert "data-replace-sheet" not in h264
+    assert "data-replace-config" in h264
     assert "Swap" in h264
 
 

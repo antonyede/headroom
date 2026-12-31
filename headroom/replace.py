@@ -9,6 +9,7 @@ monitored. There is no undo.
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 import time
@@ -16,7 +17,7 @@ from typing import Any, Dict, List, Optional
 from collections import Counter
 from contextvars import ContextVar
 
-from . import library, match, transmission
+from . import library, match, push, transmission
 from .config import Config
 from .preview import model
 from .radarr import Radarr
@@ -493,6 +494,9 @@ def _episode_bundle(sonarr: Sonarr, series_id: int, season: int, current: int, c
     from contextvars import copy_context
 
     for offset in range(0, len(episodes), 3):
+        deadline = _SEARCH_DEADLINE.get()
+        if deadline is not None and time.monotonic() >= deadline:
+            raise ReplaceError("The search took too long and was stopped. The current file was kept.", 504)
         batch = episodes[offset:offset + 3]
         if len(batch) == 1:
             results = [episode_search(batch[0])]
@@ -560,6 +564,13 @@ def grab(cfg: Config, store, item_id: str, guid: str, indexer_id: int,
         "guid": guid,
         "indexer_id": indexer_id,
     }
+    previous = dict((store.replace_jobs() if store is not None else {}).get(item_id) or {})
+    if previous.get("background"):
+        for key in ("background", "swap", "efficient", "notified", "saved_bytes", "release_bytes", "release_title"):
+            if key in previous:
+                job[key] = previous[key]
+        if previous.get("title"):
+            job["title"] = previous["title"]
     if library.source_of(cfg) != "live":
         job["state"] = "grabbed"
         job["message"] = "Grabbed. The sample keeps the current file until a smaller version would be imported."
@@ -571,11 +582,10 @@ def grab(cfg: Config, store, item_id: str, guid: str, indexer_id: int,
         _grab_release(cfg, item_id, guid, indexer_id, episodes)
     except ServiceError as exc:
         if store is not None:
-            store.save_replace_job(item_id, {
-                "state": "failed", "title": entry.get("title"), "at": int(time.time()),
-                "current_bytes": current,
-                "message": "The grab failed, so the current file was left in place.",
-            })
+            failed = dict(job)
+            failed.update({"state": "failed",
+                           "message": "The grab failed, so the current file was left in place."})
+            store.save_replace_job(item_id, failed)
         raise ReplaceError("The grab failed, so the current file was left in place. %s" % exc, 502) from None
     job["state"] = "downloading"
     job["message"] = "Grabbed. The current file stays until the smaller version is imported."
@@ -613,6 +623,7 @@ def _finish_swap(cfg: Config, store, item_id: str) -> None:
         time.sleep(3)
         try:
             if advance_swap(cfg, store, item_id):
+                _finish_notice(cfg, store, item_id)
                 return
         except Exception:
             return
@@ -881,7 +892,240 @@ def add_to_radarr(cfg: Config, item_id: str) -> Dict[str, Any]:
     return {"ok": True, "message": "Added to Radarr and left monitored. Search again to pick a smaller file."}
 
 
+# Background swaps. One worker searches and grabs, so a busy seedbox sees at
+# most one swap search at a time (episode searches inside it stay capped at 3).
+_BG_LOCK = threading.Lock()
+_BG_QUEUE: List[str] = []
+_BG_RUNNING = {"on": False}
+_BG_ACTIVE = ("queued", "searching", "swapping")
+FIXTURE_SEARCH_SECONDS = 2.5
+BACKGROUND_SEARCH_SECONDS = 15 * 60
+BACKGROUND_QUEUE_SECONDS = 24 * 60 * 60
+_START_LOCK = threading.RLock()
+_NOTICE_LOCK = threading.Lock()
+_SEARCH_DEADLINE: ContextVar = ContextVar("replacement_search_deadline", default=None)
+log = logging.getLogger("headroom.replace")
+
+
+def _display_title(entry: Dict[str, Any]) -> str:
+    title = str(entry.get("title") or "This title")
+    season = entry.get("season")
+    if isinstance(season, dict):
+        number = season.get("season")
+        match_id = re.match(r"season-\d+-(\d+)$", str(entry.get("id") or ""))
+        if number is None and match_id:
+            number = int(match_id.group(1))
+        sub = "S%s" % number if number is not None else str(season.get("subtitle") or "")
+        if sub and sub not in title:
+            title = "%s %s" % (title, sub)
+    return title
+
+
+def _size_text(value: int) -> str:
+    return model.format_size(int(value or 0)).replace("\u00a0", " ")
+
+
+def _notify(cfg: Config, store, body: str, item_id: str = "") -> None:
+    try:
+        if store is None or library.source_of(cfg) != "live":
+            return
+        root = (cfg.base_url or "").rstrip("/")
+        push.deliver(cfg, store, {"title": "Headroom swaps", "body": body,
+                                  "url": (root + "/oversized") if root else "/oversized",
+                                  "tag": "headroom-swap-" + item_id if item_id else "headroom-swap"})
+    except Exception:
+        pass
+
+
+def _save_bg(store, item_id: str, **fields) -> Dict[str, Any]:
+    jobs = store.replace_jobs() if store is not None else {}
+    job = dict(jobs.get(item_id) or {})
+    job.update(fields)
+    job["background"] = True
+    job["updated"] = int(time.time())
+    if store is not None:
+        store.save_replace_job(item_id, job)
+    return job
+
+
+def start_background(cfg: Config, store, ids: List[str], swap: bool = False,
+                     efficient: bool = False) -> Dict[str, Any]:
+    with _START_LOCK:
+        return _start_background(cfg, store, list(dict.fromkeys(str(i) for i in ids if i)), swap, efficient)
+
+
+def _start_background(cfg: Config, store, ids: List[str], swap: bool = False,
+                      efficient: bool = False) -> Dict[str, Any]:
+    """Queue swaps that search and grab the best smaller release on their own."""
+    if store is None:
+        raise ReplaceError("Swaps cannot be queued right now.", 503)
+    accepted = []
+    jobs = store.replace_jobs()
+    for item_id in ids:
+        item_id = str(item_id or "")
+        if not item_id:
+            continue
+        if (jobs.get(item_id) or {}).get("state") in _BG_ACTIVE + ("downloading", "grabbing"):
+            continue
+        try:
+            entry = _entry(item_id)
+            title = _display_title(entry)
+        except ReplaceError:
+            title = item_id
+        now = int(time.time())
+        store.save_replace_job(item_id, {
+            "background": True, "state": "queued", "title": title, "at": now,
+            "updated": time.time(), "swap": bool(swap), "efficient": bool(efficient),
+            "notified": False, "message": "Queued",
+        })
+        jobs[item_id] = {"state": "queued"}
+        accepted.append(item_id)
+    with _BG_LOCK:
+        for item_id in accepted:
+            if item_id not in _BG_QUEUE:
+                _BG_QUEUE.append(item_id)
+        if accepted and not _BG_RUNNING["on"]:
+            _BG_RUNNING["on"] = True
+            threading.Thread(target=_bg_worker, args=(cfg, store), daemon=True,
+                             name="headroom-swaps").start()
+    return {"ok": True, "queued": accepted, "jobs": store.replace_jobs()}
+
+
+def _resume_background(cfg: Config, store) -> None:
+    """Requeue jobs left queued or searching by a restart."""
+    if store is None:
+        return
+    with _BG_LOCK:
+        if _BG_RUNNING["on"]:
+            return
+        saved = store.replace_jobs()
+        for item_id, job in saved.items():
+            if job.get("background") and job.get("state") == "swapping":
+                _save_bg(store, item_id, state="failed",
+                         message="Headroom restarted while starting this swap. Check Radarr or Sonarr before trying again.")
+        stale = [item_id for item_id, job in saved.items()
+                 if job.get("background") and job.get("state") in ("queued", "searching")]
+        if not stale:
+            return
+        stale.sort(key=lambda i: int((saved.get(i) or {}).get("at") or 0))
+        _BG_QUEUE.extend(i for i in stale if i not in _BG_QUEUE)
+        _BG_RUNNING["on"] = True
+    threading.Thread(target=_bg_worker, args=(cfg, store), daemon=True,
+                     name="headroom-swaps").start()
+
+
+def _bg_worker(cfg: Config, store) -> None:
+    while True:
+        with _BG_LOCK:
+            if not _BG_QUEUE:
+                _BG_RUNNING["on"] = False
+                return
+            item_id = _BG_QUEUE.pop(0)
+        try:
+            _bg_one(cfg, store, item_id)
+        except Exception:
+            log.exception("Background swap failed for %s", item_id)
+            try:
+                current = store.replace_jobs().get(item_id) or {}
+                if current.get("state") in ("downloading", "grabbed"):
+                    continue
+                _save_bg(store, item_id, state="failed",
+                         message="The swap failed. The current file was left in place.")
+                _finish_notice(cfg, store, item_id)
+            except Exception:
+                log.exception("Could not record background swap failure for %s", item_id)
+
+
+def _bg_one(cfg: Config, store, item_id: str) -> None:
+    job = dict((store.replace_jobs() or {}).get(item_id) or {})
+    if not job.get("background") or job.get("state") not in ("queued", "searching"):
+        return
+    title = job.get("title") or item_id
+    swap = bool(job.get("swap"))
+    efficient = bool(job.get("efficient"))
+
+    def fail(message: str) -> None:
+        _save_bg(store, item_id, state="failed", message=message, notified=False)
+        _finish_notice(cfg, store, item_id)
+
+    if time.time() - float(job.get("at") or time.time()) > BACKGROUND_QUEUE_SECONDS:
+        fail("This swap waited in the queue for more than 24 hours. The current file was kept.")
+        return
+    _save_bg(store, item_id, state="searching", message="Searching…")
+    if library.source_of(cfg) != "live":
+        time.sleep(FIXTURE_SEARCH_SECONDS)
+    deadline = time.monotonic() + BACKGROUND_SEARCH_SECONDS
+    token = _SEARCH_DEADLINE.set(deadline)
+    try:
+        found = search(cfg, item_id, efficient=efficient, swap=swap)
+        if time.monotonic() > deadline:
+            raise ReplaceError("The search took too long and was stopped. The current file was kept.", 504)
+    except ReplaceError as exc:
+        fail(str(exc))
+        return
+    finally:
+        _SEARCH_DEADLINE.reset(token)
+    releases = found.get("releases") or []
+    current_bytes = int(found.get("current_bytes") or 0)
+    # Never grab a candidate that isn't smaller than the current file.
+    releases = [r for r in releases if int(r.get("saved_bytes") or 0) > 0
+                and int(r.get("bytes") or 0) > 0
+                and (not current_bytes or int(r.get("bytes") or 0) < current_bytes)]
+    if found.get("plex_only") or not releases:
+        reason = found.get("message") or "No smaller release found"
+        _save_bg(store, item_id, state="no_release", message=reason, notified=True,
+                 can_add=bool(found.get("plex_only") and found.get("can_add")))
+        _notify(cfg, store, "%s · %s. The current file was kept." % (title, reason.rstrip(".")), item_id)
+        return
+    best = releases[0]
+    _save_bg(store, item_id, state="swapping", message="Swapping…",
+             release_bytes=int(best.get("bytes") or 0),
+             saved_bytes=int(best.get("saved_bytes") or 0),
+             release_title=best.get("title") or "")
+    if library.source_of(cfg) != "live" and FIXTURE_SEARCH_SECONDS:
+        time.sleep(min(1.0, FIXTURE_SEARCH_SECONDS))
+    try:
+        grab(cfg, store, item_id, str(best.get("guid") or ""), int(best.get("indexer_id") or 0),
+             episodes=best.get("episodes") if isinstance(best.get("episodes"), list) else None)
+    except ReplaceError as exc:
+        fail(str(exc))
+        return
+    after = dict((store.replace_jobs() or {}).get(item_id) or {})
+    if after.get("state") == "grabbed" and library.source_of(cfg) != "live":
+        saved = int(best.get("saved_bytes") or 0)
+        _save_bg(store, item_id, notified=True,
+                 message="Swapped · saved about %s (sample data)" % _size_text(saved))
+        return
+    _finish_notice(cfg, store, item_id)
+
+
+def _finish_notice(cfg: Config, store, item_id: str) -> None:
+    with _NOTICE_LOCK:
+        _send_finish_notice(cfg, store, item_id)
+
+
+def _send_finish_notice(cfg: Config, store, item_id: str) -> None:
+    job = dict((store.replace_jobs() or {}).get(item_id) or {})
+    if not job.get("background") or job.get("notified"):
+        return
+    if job.get("state") not in ("grabbed", "failed"):
+        return
+    title = job.get("title") or item_id
+    if job.get("state") == "grabbed":
+        current = int(job.get("current_bytes") or 0)
+        new = int(job.get("new_bytes") or 0)
+        saved = current - new if current and new and new < current else int(job.get("saved_bytes") or 0)
+        body = "Swapped %s · saved %s" % (title, _size_text(saved))
+        _save_bg(store, item_id, notified=True, saved_bytes=saved,
+                 message="Swapped · saved %s" % _size_text(saved))
+    else:
+        body = "%s · %s" % (title, job.get("message") or "The swap failed.")
+        _save_bg(store, item_id, notified=True)
+    _notify(cfg, store, body, item_id)
+
+
 def status(cfg: Config, store) -> Dict[str, Any]:
+    _resume_background(cfg, store)
     jobs = store.replace_jobs() if store is not None else {}
     if not jobs:
         return {"jobs": {}}
@@ -889,13 +1133,30 @@ def status(cfg: Config, store) -> Dict[str, Any]:
     if library.source_of(cfg) == "live" and now - _queue_checked["at"] >= _QUEUE_GAP:
         _queue_checked["at"] = now
         for item_id, job in list(jobs.items()):
+            if job.get("background") and job.get("state") in _BG_ACTIVE:
+                continue
             if job.get("state") in ("grabbing", "downloading", "pending", "waiting"):
                 try:
                     advance_swap(cfg, store, item_id)
                 except ServiceError:
                     break
         jobs = store.replace_jobs()
-    return {"jobs": jobs}
+    for item_id, job in list(jobs.items()):
+        if job.get("background") and not job.get("notified") and job.get("state") in ("grabbed", "failed"):
+            _finish_notice(cfg, store, item_id)
+    jobs = store.replace_jobs() if store is not None else jobs
+    with _BG_LOCK:
+        queued = len(_BG_QUEUE)
+    return {"jobs": jobs, "queued": queued}
+
+
+def check_background(cfg: Config, store) -> None:
+    """Advance queued swaps and downloads even when no browser is open."""
+    if store is None:
+        return
+    if store.replace_jobs():
+        library.activate(cfg, store)
+        status(cfg, store)
 
 
 def _refresh_jobs(cfg: Config, store, jobs: Dict[str, Dict]) -> None:

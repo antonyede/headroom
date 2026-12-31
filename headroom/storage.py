@@ -237,6 +237,18 @@ class Store:
                 for name in ("music", "downloads", "junk"):
                     if name not in cols:
                         db.execute("ALTER TABLE %s ADD COLUMN %s INTEGER NOT NULL DEFAULT 0" % (table, name))
+            # Keep a small copy for pages. The full scan report contains hundreds
+            # of thousands of directory timestamps that only scans need.
+            db.execute("CREATE TABLE IF NOT EXISTS reclaim_display (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS reclaim_revision (id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL)")
+            db.execute("INSERT OR IGNORE INTO reclaim_revision (id, revision) SELECT 1, 0 WHERE NOT EXISTS (SELECT 1 FROM reclaim_revision WHERE id = 1)")
+            for op in ("INSERT", "UPDATE", "DELETE"):
+                db.execute(
+                    "CREATE TRIGGER IF NOT EXISTS reclaim_display_%s AFTER %s ON reclaim BEGIN "
+                    "DELETE FROM reclaim_display; "
+                    "UPDATE reclaim_revision SET revision = revision + 1 WHERE id = 1; "
+                    "END" % (op.lower(), op)
+                )
             self._migrate_library_blobs(db)
             db.execute(
                 "CREATE TABLE IF NOT EXISTS library_fix_log ("
@@ -255,10 +267,14 @@ class Store:
 
     @contextmanager
     def _connect(self):
-        db = sqlite3.connect(str(self.path), timeout=5)
+        db = sqlite3.connect(str(self.path), timeout=30)
         try:
-            db.execute("PRAGMA busy_timeout=5000")
-            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA busy_timeout=30000")
+            # journal_mode=WAL needs a lock. Skip it once the database is in WAL,
+            # so readers do not fail while a long write holds the database.
+            mode = db.execute("PRAGMA journal_mode").fetchone()
+            if not mode or str(mode[0]).lower() != "wal":
+                db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA synchronous=NORMAL")
             yield db
             db.commit()
@@ -873,6 +889,8 @@ class Store:
             if report is not None:
                 db.execute("INSERT INTO reclaim (id, json) VALUES (1, ?)",
                            (json.dumps(report),))
+                db.execute("INSERT OR REPLACE INTO reclaim_display (id, json) VALUES (1, ?)",
+                           (json.dumps(self._display_part(report)),))
             from . import scan_cache_version
             db.execute(
                 "INSERT OR REPLACE INTO dir_scan (id, ts, root, total, duration, version) "
@@ -899,6 +917,34 @@ class Store:
         with self._connect() as db:
             row = db.execute("SELECT json FROM reclaim").fetchone()
         return json.loads(row[0]) if row else None
+
+    @staticmethod
+    def _display_part(report: Dict) -> Dict:
+        return {key: value for key, value in report.items() if key not in ("mtimes", "subtrees")}
+
+    def display_reclaim_report(self) -> Optional[Dict]:
+        """Report data needed by the library UI, without incremental-scan caches."""
+        with self._connect() as db:
+            row = db.execute("SELECT json FROM reclaim_display WHERE id = 1").fetchone()
+            if row:
+                return json.loads(row[0])
+            db.execute("BEGIN")
+            revision = db.execute("SELECT revision FROM reclaim_revision WHERE id = 1").fetchone()[0]
+            row = db.execute("SELECT json FROM reclaim WHERE id = 1").fetchone()
+        if not row:
+            return None
+        report = self._display_part(json.loads(row[0]))
+        try:
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                current = db.execute("SELECT revision FROM reclaim_revision WHERE id = 1").fetchone()[0]
+                if current == revision:
+                    db.execute("INSERT OR REPLACE INTO reclaim_display (id, json) VALUES (1, ?)",
+                               (json.dumps(report),))
+        except sqlite3.OperationalError:
+            # Returning the report is still safe if the cache cannot be stored yet.
+            pass
+        return report
 
     def scan_previous(self) -> Optional[Dict]:
         """Directory mtimes and subtree totals from the last scan, for a cheap rescan."""

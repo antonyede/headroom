@@ -134,21 +134,10 @@
   </div>
 </dialog>
 
-<dialog class="sheet" data-replace-sheet aria-labelledby="replace-title"
-        data-search="{{ url_for('preview.api_replace_search') }}"
-        data-grab="{{ url_for('preview.api_replace_grab') }}"
-        data-add="{{ url_for('preview.api_replace_add') }}"
-        data-status="{{ url_for('preview.api_replace_status') }}">
-  <div class="sheet-inner">
-    <header class="sheet-head">
-      <h2 id="replace-title" data-replace-heading>Replace with smaller</h2>
-      <button type="button" class="icon-btn" data-replace-close aria-label="Cancel">{{ icon('close') }}</button>
-    </header>
-    <div class="sheet-scroll" data-replace-body>
-      <p class="card-sub">Searching…</p>
-    </div>
-  </div>
-</dialog>
+<div hidden data-replace-config
+     data-add="{{ url_for('preview.api_replace_add') }}"
+     data-status="{{ url_for('preview.api_replace_status') }}"
+     data-start="{{ url_for('preview.api_replace_start') }}"></div>
 <dialog class="sheet" data-duplicate-sheet aria-labelledby="duplicate-title">
   <div class="sheet-inner">
     <header class="sheet-head">
@@ -178,22 +167,6 @@
     <footer class="sheet-actions">
       <button type="button" class="btn" data-partial-close>Cancel</button>
       <button type="button" class="btn btn-danger" data-partial-confirm>Delete</button>
-    </footer>
-  </div>
-</dialog>
-<dialog class="sheet" data-swap-sheet aria-labelledby="swap-title">
-  <div class="sheet-inner">
-    <header class="sheet-head">
-      <h2 id="swap-title">Review replacements</h2>
-      <button type="button" class="icon-btn" data-swap-close aria-label="Cancel">{{ icon('close') }}</button>
-    </header>
-    <div class="sheet-scroll">
-      <p class="card-sub" data-swap-progress></p>
-      <ul class="sheet-list" data-swap-list></ul>
-    </div>
-    <footer class="sheet-actions">
-      <button type="button" class="btn" data-swap-close>Cancel</button>
-      <button type="button" class="btn btn-primary" data-swap-confirm hidden disabled></button>
     </footer>
   </div>
 </dialog>

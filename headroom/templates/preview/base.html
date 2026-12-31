@@ -31,9 +31,17 @@
   <a class="skip" href="#main">Skip to content</a>
   {% include "preview/_icons.html" %}
 
+  <div class="swap-pill" data-swap-pill role="status" aria-live="polite" hidden>
+    <span class="spinner" aria-hidden="true"></span><span data-swap-pill-text></span>
+  </div>
+  <div class="nav-progress" data-nav-progress aria-hidden="true" hidden></div>
+
   <div class="topbar" data-topbar>
     <span class="topbar-title" data-topbar-title></span>
   </div>
+
+  {% set loading_kind = active %}
+  {% include "preview/_skeleton.html" %}
 
   <div class="app">
     <nav class="nav" aria-label="Sections">
