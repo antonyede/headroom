@@ -877,6 +877,34 @@ def advance_swap(cfg: Config, store, item_id: str) -> bool:
         job["state"] = "grabbed"
         store.save_replace_job(item_id, job)
         return True
+    if job.get("import_pending"):
+        from . import safe_import
+        try:
+            result = safe_import.confirm(cfg, store, item_id, job)
+        except ServiceError as exc:
+            log.warning("Could not confirm manual import for %s: %s", item_id, exc)
+            return False
+        if result == "failed":
+            return True
+        if result == "waiting":
+            return False
+        if item_id.startswith("movie-") or not (
+                job.get("season_imports") and (job.get("individual_episodes") or
+                job.get("release_title") == "Smaller episode releases" or job.get("individual_import"))):
+            now_bytes = _current_bytes(cfg, item_id)
+            job.update(state="grabbed", message="Swapped", new_bytes=now_bytes)
+            current = int(job.get("current_bytes") or 0)
+            if current and now_bytes and now_bytes < current:
+                job["saved_bytes"] = current - now_bytes
+                job["message"] = "Swapped · saved %s" % _size_text(current - now_bytes)
+            store.save_replace_job(item_id, job)
+            library.invalidate()
+            library.mark_dirty(store, "library")
+            return True
+        return _advance_episode_swap(cfg, store, item_id, job,
+                                     int(job.get("current_bytes") or 0),
+                                     _current_bytes(cfg, item_id))
+
     entry = None
     try:
         if model._RUNTIME.get("view") is None and model._RUNTIME.get("payloads") is None:
@@ -990,36 +1018,42 @@ def advance_swap(cfg: Config, store, item_id: str) -> bool:
         job["message"] = "The smaller download is ready. Waiting to import it. The current file is still here."
         store.save_replace_job(item_id, job)
         return False
-    # The download is on disk, and the manager will not replace the current file.
-    # Only now remove the old file, then import again.
+    # The manager won't import this automatically because it is not an upgrade.
+    # A manual import overrides that check. Keep the old file until confirmed.
     latest = _current_bytes(cfg, item_id)
     if latest and current and latest < current:
         job["state"] = "grabbed"
-        job["message"] = "Grabbed. The smaller file is in the library."
+        job["message"] = "Swapped"
         job["new_bytes"] = latest
         store.save_replace_job(item_id, job)
         library.invalidate()
         library.mark_dirty(store, "library")
         return True
+    from . import safe_import
     try:
-        _remove_current(cfg, store, entry, folder=folder)
-        imported = _import_replacement(cfg, item_id, folder)
+        imported = safe_import.start(cfg, store, item_id, job, folder)
     except (ServiceError, transmission.TransmissionError, ReplaceError) as exc:
+        if job.get("import_pending") and isinstance(exc, ServiceError):
+            log.warning("Manual import for %s will be checked again: %s", item_id, exc)
+            store.save_replace_job(item_id, job)
+            return False
         job["state"] = "failed"
         job["message"] = "The replacement is downloaded, but the swap did not finish. %s" % exc
         store.save_replace_job(item_id, job)
         return True
-    if imported == "imported" or (_current_bytes(cfg, item_id) or current) < current:
-        job["state"] = "grabbed"
-        job["message"] = "Grabbed. The smaller file replaced the old one."
+    if imported == "imported":
+        latest = _current_bytes(cfg, item_id)
+        job.update(state="grabbed", message="Swapped", new_bytes=latest)
+        if latest and current and latest < current:
+            job["saved_bytes"] = current - latest
+            job["message"] = "Swapped · saved %s" % _size_text(current - latest)
         store.save_replace_job(item_id, job)
         library.invalidate()
         library.mark_dirty(store, "library")
         return True
-    job["state"] = "failed"
-    job["message"] = "The replacement downloaded, but the library file did not change."
-    store.save_replace_job(item_id, job)
-    return True
+    if imported == "failed":
+        return True
+    return False
 
 
 def _advance_episode_swap(cfg: Config, store, item_id: str, job: Dict,
@@ -1048,8 +1082,15 @@ def _advance_episode_swap(cfg: Config, store, item_id: str, job: Dict,
         try:
             result = _import_replacement(cfg, item_id, folder)
             if result == "needs_replace":
-                _remove_current(cfg, store, {"id": item_id}, folder=folder)
-                result = _import_replacement(cfg, item_id, folder)
+                from . import safe_import
+                job["individual_import"] = True
+                result = safe_import.start(cfg, store, item_id, job, folder)
+                if result in ("waiting", "failed"):
+                    if result == "failed":
+                        return True
+                    pending.append(row)
+                    store.save_replace_job(item_id, job)
+                    return False
             if result == "imported":
                 done.append(folder)
                 job["season_imports"] = done
@@ -1224,8 +1265,9 @@ def _import_replacement(cfg: Config, item_id: str, folder: str) -> str:
         found = radarr.manual_import(folder, movie_id)
         if found:
             movie = radarr.movie(movie_id)
-            raw_found = found
-            found = _download_imports(found, folder, str(movie.get("path") or ""))
+            from . import safe_import
+            raw_found, found = safe_import.movie_candidates(
+                radarr, movie_id, folder, str(movie.get("path") or ""))
             if raw_found and not found:
                 return "waiting"
         if not found:

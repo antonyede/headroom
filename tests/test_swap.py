@@ -77,8 +77,9 @@ class FakeArr(BaseHTTPRequestHandler):
             return
         if parts.path.endswith("/api/v3/movie/11"):
             self._send({"id": 11, "sizeOnDisk": self.state["movie_bytes"],
-                        "movieFile": {"id": 5, "size": self.state["movie_bytes"],
-                                      "path": "/data/movies/film.mkv"},
+                        "movieFile": {"id": 6 if self.state["movie_bytes"] < 20 * GIB else 5,
+                                      "size": self.state["movie_bytes"],
+                                      "path": "/data/movies/new.mkv" if self.state["movie_bytes"] < 20 * GIB else "/data/movies/film.mkv"},
                         "monitored": True})
             return
         if parts.path.endswith("/api/v3/queue"):
@@ -91,6 +92,12 @@ class FakeArr(BaseHTTPRequestHandler):
                 self._send([{"path": "/data/downloads/small.mkv", "rejections": [
                     {"reason": "Not an upgrade for existing movie file"}
                 ]}])
+            return
+        if parts.path.endswith("/api/v3/moviefile"):
+            rows = [{"id": 6, "size": self.state["movie_bytes"], "path": "/data/movies/new.mkv"}]
+            if not self.state.get("deleted"):
+                rows.append({"id": 5, "size": 20 * GIB, "path": "/data/movies/film.mkv"})
+            self._send(rows)
             return
         if parts.path.endswith("/api/v3/episode"):
             self._send([
@@ -232,7 +239,7 @@ def test_live_search_picks_a_smaller_release_and_grab_failure_deletes_nothing(tm
         server.shutdown()
 
 
-def test_swap_removes_the_old_file_only_after_the_replacement_is_downloaded(tmp_path):
+def test_swap_removes_the_old_file_only_after_the_replacement_is_imported(tmp_path):
     server, state = _serve()
     try:
         client, cfg, store = _live_client(tmp_path, server.server_address[1])
@@ -245,9 +252,10 @@ def test_swap_removes_the_old_file_only_after_the_replacement_is_downloaded(tmp_
         assert state["deleted"] is True
         assert store.replace_jobs()["movie-11"]["state"] == "grabbed"
         deletes = [call for call in state["calls"] if call[0] == "DELETE"]
-        grabs = [call for call in state["calls"] if call[0] == "POST" and call[1].endswith("/release")]
-        assert deletes and grabs
-        assert state["calls"].index(grabs[0]) < state["calls"].index(deletes[0])
+        imports = [call for call in state["calls"] if call[0] == "POST" and call[1].endswith("/command")
+                   and call[2].get("name") == "ManualImport"]
+        assert deletes and imports
+        assert state["calls"].index(imports[0]) < state["calls"].index(deletes[0])
     finally:
         model.clear_runtime()
         server.shutdown()
