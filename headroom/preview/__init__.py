@@ -225,7 +225,10 @@ def _decorate_fixes(found):
     found = dict(found or {})
     groups = []
     for group in found.get("groups") or []:
+        key = group.get("key") or ""
         rows = []
+        active_rows = []
+        decision_rows = []
         for item in group.get("items") or []:
             row = dict(item)
             poster_id = row.get("poster_id") or ""
@@ -239,41 +242,55 @@ def _decorate_fixes(found):
             row["poster_id"] = poster_id
             row["poster_url"] = _poster_url(poster_id) if poster_id else ""
             row["links"] = model.entry_links({
-                "kind": "movie",
-                "links_src": {"tmdb": row.get("tmdb_id"), "rating_key": row.get("rating_key")},
+                "kind": "show" if row.get("media") == "tv" else "movie",
+                "links_src": {"tmdb": row.get("tmdb_id"), "tvdb": row.get("tvdb_id"), "rating_key": row.get("rating_key")},
             }, links)
             rows.append(row)
+            if row.get("needs_decision"):
+                decision_rows.append(row)
+            else:
+                active_rows.append(row)
         group = dict(group)
+        group["label"] = fixes.GROUP_LABEL.get(key, group.get("label") or key)
+        group["help"] = fixes.GROUP_HELP.get(key, group.get("help") or "")
         group["items"] = rows
-        if not group.get("help"):
-            group["help"] = fixes.GROUP_HELP.get(group.get("key"), "")
+        group["active_items"] = active_rows
+        group["decision_items"] = decision_rows
         groups.append(group)
     found["groups"] = groups
     return found
 
 
-def _library_fixes(mode, data):
+def _library_fixes(mode, data, include_ignored: bool = False):
     if mode != "live":
-        return fixes.fixture_fixes()
+        found = fixes.fixture_fixes()
+        resolved = set(fixes._FIXTURE_RESOLVED)
+        matches = dict(fixes._FIXTURE_MATCHES)
+        ignored = {} if include_ignored else dict(fixes._FIXTURE_IGNORED)
+        return fixes.apply_user_state(found, resolved, matches, ignored)
+    store = _store()
     found = data.get("library_fixes")
-    if not found:
-        store = _store()
-        payloads = None
-        if store is not None:
+    synced_at = 0
+    if store is not None:
+        meta = store.library_meta() or {}
+        synced_at = int(meta.get("synced_at") or 0)
+        if not found:
             payloads = (store.library_state() or {}).get("payloads")
-        if not payloads:
-            found = {"count": 0, "fixable": 0, "bytes": 0, "groups": []}
-        else:
-            payloads = library._with_disk_movies(_cfg(), store, dict(payloads))
-            found = fixes.detect(payloads, _cfg().library_path_map)
-    if "fixable" not in found:
-        found = dict(found)
-        found["fixable"] = sum(
-            1 for group in found.get("groups") or []
-            for item in group.get("items") or []
-            if item.get("selectable")
-        )
-    return found
+            if payloads:
+                payloads = library._with_disk_movies(_cfg(), store, dict(payloads))
+                found = fixes.detect(payloads, _cfg().library_path_map)
+    if not found:
+        found = {"count": 0, "fixable": 0, "bytes": 0, "groups": []}
+    resolved = set()
+    matches = {}
+    ignored = {}
+    if store is not None:
+        res_map = store.fix_resolved()
+        resolved = {k for k, v in res_map.items() if int(v or 0) >= synced_at}
+        matches = store.fix_matches()
+        if not include_ignored:
+            ignored = store.fix_ignored()
+    return fixes.apply_user_state(found, resolved, matches, ignored)
 
 
 def _context(active):
@@ -711,6 +728,12 @@ def _history_entry(item_id):
                 entry = row
                 show = True
                 break
+    if entry is None and view:
+        for row in view.get("oversized") or []:
+            if row.get("id") == item_id:
+                entry = row
+                show = str(item_id).startswith("season-") or row.get("kind") != "movie"
+                break
     return entry, show
 
 
@@ -1030,7 +1053,126 @@ def api_fixes_run():
 @bp.route("/api/fixes/status")
 def api_fixes_status():
     store = _store()
-    return jsonify({"job": fixes.job_status(), "log": store.fix_log() if store is not None else []})
+    mode, _err = _prepare()
+    found = _library_fixes(mode, model.page_data()) if mode else {"fixable": 0, "count": 0}
+    return jsonify({
+        "job": fixes.job_status(),
+        "log": store.fix_log() if store is not None else [],
+        "fixable": int(found.get("fixable") or 0),
+        "count": int(found.get("count") or 0),
+    })
+
+
+@bp.route("/api/fixes/candidates")
+def api_fixes_candidates():
+    item_id = str(request.args.get("id") or "").strip()
+    query = str(request.args.get("q") or "").strip()
+    if not item_id:
+        return jsonify({"error": "id is required"}), 400
+    mode, error = _prepare()
+    if error and mode == "live":
+        return jsonify({"error": error}), 502
+    items = _fix_items([item_id])
+    if not items:
+        return jsonify({"error": "Unknown fix item."}), 404
+    item = items[0]
+    try:
+        res = fixes.lookup_candidates(_cfg(), item, query=query, fixture=(mode != "live"))
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 502
+    # If this is a missing-TMDb movie with a single confident match and no custom query, auto-save it
+    confident = res.get("confident")
+    auto_applied = False
+    if not query and confident and confident.get("tmdb_id") and item.get("media") != "tv" and "no TMDb id" in (item.get("warning") or ""):
+        match_data = {
+            "tmdb_id": str(confident["tmdb_id"]),
+            "title": str(confident.get("title") or ""),
+            "year": int(confident.get("year") or 0),
+        }
+        if mode != "live":
+            fixes._FIXTURE_MATCHES[item_id] = match_data
+        elif _store() is not None:
+            _store().set_fix_match(item_id, match_data)
+        auto_applied = True
+    res["auto_applied"] = auto_applied
+    res["id"] = item_id
+    return jsonify(res)
+
+
+@bp.route("/api/fixes/match", methods=["POST"])
+def api_fixes_match():
+    if not _check_csrf():
+        return jsonify({"error": "missing CSRF token"}), 400
+    body = request.get_json(silent=True) or {}
+    item_id = str(body.get("id") or "").strip()
+    tmdb_id = str(body.get("tmdb_id") or "").strip()
+    tvdb_id = str(body.get("tvdb_id") or "").strip()
+    if not item_id or (not tmdb_id and not tvdb_id):
+        return jsonify({"error": "id and tmdb_id or tvdb_id are required"}), 400
+    mode, error = _prepare()
+    if error and mode == "live":
+        return jsonify({"error": error}), 502
+    match_data = {
+        "tmdb_id": tmdb_id,
+        "tvdb_id": tvdb_id,
+        "title": str(body.get("title") or ""),
+        "year": int(body.get("year") or 0),
+    }
+    if mode != "live":
+        fixes._FIXTURE_MATCHES[item_id] = match_data
+    elif _store() is not None:
+        _store().set_fix_match(item_id, match_data)
+    found = _library_fixes(mode, model.page_data())
+    return jsonify({"ok": True, "id": item_id, "match": match_data, "fixable": int(found.get("fixable") or 0)})
+
+
+@bp.route("/api/fixes/ignore", methods=["POST"])
+def api_fixes_ignore():
+    if not _check_csrf():
+        return jsonify({"error": "missing CSRF token"}), 400
+    body = request.get_json(silent=True) or {}
+    item_id = str(body.get("id") or "").strip()
+    ignored = bool(body.get("ignored", True))
+    if not item_id:
+        return jsonify({"error": "id is required"}), 400
+    mode, error = _prepare()
+    if error and mode == "live":
+        return jsonify({"error": error}), 502
+    data = model.page_data()
+    if ignored:
+        all_found = _library_fixes(mode, data, include_ignored=True)
+        target = None
+        for g in all_found.get("groups") or []:
+            for it in g.get("items") or []:
+                if it.get("id") == item_id:
+                    target = it
+                    break
+        meta = {
+            "id": item_id,
+            "title": (target or {}).get("title") or str(body.get("title") or item_id),
+            "year": (target or {}).get("year") or 0,
+            "path": (target or {}).get("path") or "",
+            "group": (target or {}).get("group") or "",
+            "media": (target or {}).get("media") or "movie",
+            "ignored_at": int(model.clock()),
+        }
+        if mode != "live":
+            fixes._FIXTURE_IGNORED[item_id] = meta
+        elif _store() is not None:
+            _store().set_fix_ignored(item_id, meta)
+    else:
+        if mode != "live":
+            fixes._FIXTURE_IGNORED.pop(item_id, None)
+        elif _store() is not None:
+            _store().set_fix_ignored(item_id, None)
+    found = _library_fixes(mode, data)
+    return jsonify({
+        "ok": True,
+        "id": item_id,
+        "ignored": ignored,
+        "fixable": int(found.get("fixable") or 0),
+        "count": int(found.get("count") or 0),
+    })
 
 
 def _require_delete():

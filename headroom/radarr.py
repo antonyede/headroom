@@ -53,6 +53,9 @@ class Radarr(ArrClient):
     def lookup_tmdb(self, tmdb_id) -> Dict:
         return dict(self.get("/api/v3/movie/lookup/tmdb", {"tmdbId": int(tmdb_id)}) or {})
 
+    def lookup(self, term: str) -> List[Dict]:
+        return list(self.get("/api/v3/movie/lookup", {"term": term}) or [])
+
     def downloaded_movies_scan(self) -> Any:
         return self.post("/api/v3/command", {"name": "DownloadedMoviesScan"}, timeout=60)
 

@@ -715,6 +715,56 @@ class Store:
                 (ts, json.dumps(entry)),
             )
 
+    def fix_resolved(self) -> Dict[str, int]:
+        raw = self.setting("fixes_resolved", {})
+        if not isinstance(raw, dict):
+            return {}
+        return {str(k): int(v or 0) for k, v in raw.items()}
+
+    def mark_fix_resolved(self, item_id: str, synced_at: int) -> None:
+        current = self.fix_resolved()
+        current[str(item_id)] = int(synced_at or 0)
+        self.save_setting("fixes_resolved", current)
+
+    def prune_fix_resolved(self, synced_at: int) -> None:
+        current = self.fix_resolved()
+        kept = {k: v for k, v in current.items() if v >= int(synced_at or 0)}
+        if len(kept) != len(current):
+            self.save_setting("fixes_resolved", kept)
+
+    def fix_matches(self) -> Dict[str, Dict]:
+        raw = self.setting("fixes_matches", {})
+        return dict(raw) if isinstance(raw, dict) else {}
+
+    def set_fix_match(self, item_id: str, data: Optional[Dict]) -> Dict[str, Dict]:
+        current = self.fix_matches()
+        if data is None:
+            current.pop(str(item_id), None)
+        else:
+            current[str(item_id)] = dict(data)
+        self.save_setting("fixes_matches", current)
+        return current
+
+    def fix_ignored(self) -> Dict[str, Dict]:
+        raw = self.setting("fixes_ignored", {})
+        return dict(raw) if isinstance(raw, dict) else {}
+
+    def set_fix_ignored(self, item_id: str, item: Optional[Dict]) -> Dict[str, Dict]:
+        current = self.fix_ignored()
+        if item is None:
+            current.pop(str(item_id), None)
+        else:
+            current[str(item_id)] = dict(item)
+        self.save_setting("fixes_ignored", current)
+        return current
+
+    def fix_lookup_cache(self) -> Dict[str, Dict]:
+        raw = self.setting("fixes_lookup_cache", {})
+        return dict(raw) if isinstance(raw, dict) else {}
+
+    def save_fix_lookup_cache(self, cache: Dict[str, Dict]) -> None:
+        self.save_setting("fixes_lookup_cache", dict(cache or {}))
+
     def fix_log(self, limit: int = 40) -> List[Dict]:
         with self._connect() as db:
             rows = db.execute(

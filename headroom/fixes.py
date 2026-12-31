@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import threading
 import time
 from typing import Any, Dict, List, Optional
@@ -19,18 +20,32 @@ from .sonarr import Sonarr
 
 GROUPS = (
     ("missing_plex", "Missing in Plex"),
-    ("missing_radarr", "Untracked files"),
-    ("not_in_radarr", "Not managed"),
+    ("missing_radarr", "Not imported"),
+    ("not_in_radarr", "Not in Radarr/Sonarr"),
 )
 GROUP_LABEL = dict(GROUPS)
 GROUP_HELP = {
-    "missing_plex": "The file is on disk, but Plex has no item for it. Fix asks Plex to scan that folder. The next sync checks that Plex sees the file.",
-    "missing_radarr": "Radarr or Sonarr has this title, and the file on disk is not in that app. Fix imports the existing file. A torrent is removed and the file is kept.",
-    "not_in_radarr": "The file is on disk, and Radarr or Sonarr has no entry for it. Fix adds it without searching for a download, then imports the existing file.",
+    "missing_plex": "The file is on disk and Radarr or Sonarr has it, but Plex dropped it. Fix rescans Plex.",
+    "missing_radarr": "Plex shows this title and Radarr or Sonarr manages it, but this file isn’t the one they track (an extra copy or a download that never got imported). Fix imports it into Radarr or Sonarr.",
+    "not_in_radarr": "This title is in Plex, but Radarr or Sonarr doesn’t know about it yet. Fix adds it without searching and imports the existing file.",
 }
+
+PLEX_SCAN_WAIT_SECONDS = 120.0
+PLEX_SCAN_POLL_SECONDS = 4.0
+IMPORT_WAIT_SECONDS = 1.8
+IMPORT_POLL_SECONDS = 0.45
 
 _JOB_LOCK = threading.Lock()
 _JOB: Dict[str, Any] = {"running": False}
+_FIXTURE_RESOLVED: set = set()
+_FIXTURE_MATCHES: Dict[str, Dict[str, Any]] = {}
+_FIXTURE_IGNORED: Dict[str, Dict[str, Any]] = {}
+
+
+def reset_fixture_state() -> None:
+    _FIXTURE_RESOLVED.clear()
+    _FIXTURE_MATCHES.clear()
+    _FIXTURE_IGNORED.clear()
 
 
 def catalog_rows(plex_items) -> List[Dict[str, Any]]:
@@ -270,7 +285,17 @@ def fixture_fixes() -> Dict[str, Any]:
          "/home/preview/files/Movies/The.Return.2024.mkv", 7_200_000_000,
          "Plex has this film, and Radarr does not.",
          "Add it to Radarr, then import and move to Movies/The Return (2024)/.",
-         "Matched by title only. Check this is the right film.", True),
+         "Plex has no TMDb id for this film, so Radarr cannot add it safely.", True),
+        ("not_in_radarr", "fix-show-title", "Cesar Millan: Better Human Better Dog", 2021,
+         "/home/preview/files/TV/Cesar Millan - Better Human Better Dog", 6_100_000_000,
+         "This show folder is on disk, and Sonarr does not have it.",
+         "Add it to Sonarr, then rescan the existing files.",
+         "Matched by title only. Check this is the right show.", True),
+        ("not_in_radarr", "fix-fanedit", "ROTS Ultimate Edition U KifoPL", 0,
+         "/home/preview/files/Movies/ROTS Ultimate Edition u-KifoPL.mp4", 11_400_000_000,
+         "Plex has this film, and Radarr does not.",
+         "Add it to Radarr, then import and move to Movies/ROTS Ultimate Edition U KifoPL.",
+         "Plex has no TMDb id for this film, so Radarr cannot add it safely.", True),
     ]
     items = []
     for group, item_id, title, year, path, size, problem, action, warning, ambiguous in samples:
@@ -284,6 +309,21 @@ def fixture_fixes() -> Dict[str, Any]:
             "app": "Plex" if group == "missing_plex" else ("Sonarr" if "/TV/" in path else "Radarr"),
             "torrent": "torrent" in action.lower() or "Remove the torrent" in action,
             "added_ts": 1_704_067_200, "last_watched_ts": None if ambiguous or group != "missing_radarr" else 1_735_689_600,
+            "warning_kind": (
+                "choose_movie" if item_id == "fix-ambiguous" else
+                ("confirm_show" if item_id == "fix-show-title" else
+                 ("no_match" if item_id == "fix-fanedit" else ""))
+            ),
+            "needs_decision": item_id == "fix-fanedit",
+            "candidates": (
+                [
+                    {"tmdb_id": "1043905", "title": "The Return", "year": 2024, "poster": "", "overview": "Odysseus washes ashore on Ithaca after twenty years away."},
+                    {"tmdb_id": "998120", "title": "The Return", "year": 2023, "poster": "", "overview": "A thriller set in a quiet coastal town."},
+                ] if item_id == "fix-ambiguous" else (
+                [
+                    {"tvdb_id": "406512", "title": "Cesar Millan: Better Human Better Dog", "year": 2021, "network": "National Geographic", "poster": ""},
+                ] if item_id == "fix-show-title" else [])
+            ),
         })
     groups = []
     for key, label in GROUPS:
@@ -338,6 +378,8 @@ def start_job(cfg: Config, store, items: List[Dict[str, Any]], fixture: bool = F
             "total": len(items),
             "done": 0,
             "current": "",
+            "current_id": "",
+            "item_ids": [str(item.get("id") or "") for item in items],
             "results": [],
         })
     thread = threading.Thread(
@@ -353,9 +395,16 @@ def _run_job(cfg, store, items, fixture):
     except OSError:
         pass
     results = []
+    synced_at = 0
+    if not fixture and store is not None:
+        try:
+            synced_at = int((store.library_meta() or {}).get("synced_at") or 0)
+        except Exception:
+            synced_at = 0
     for index, item in enumerate(items):
         with _JOB_LOCK:
             _JOB["current"] = item.get("title") or item.get("id")
+            _JOB["current_id"] = str(item.get("id") or "")
         if fixture:
             result = _result(item, "Fixed", "Sample data. Nothing was changed.")
         else:
@@ -364,6 +413,16 @@ def _run_job(cfg, store, items, fixture):
             except Exception as exc:
                 result = _result(item, "Failed", str(exc))
         results.append(result)
+        if result.get("status") == "Fixed":
+            item_id = str(item.get("id") or "")
+            if item_id:
+                if fixture:
+                    _FIXTURE_RESOLVED.add(item_id)
+                elif store is not None:
+                    try:
+                        store.mark_fix_resolved(item_id, synced_at)
+                    except Exception:
+                        pass
         if store is not None:
             store.add_fix_log(result)
         with _JOB_LOCK:
@@ -374,6 +433,7 @@ def _run_job(cfg, store, items, fixture):
     with _JOB_LOCK:
         _JOB["running"] = False
         _JOB["current"] = ""
+        _JOB["current_id"] = ""
     if not fixture and store is not None:
         try:
             from . import library
@@ -390,8 +450,7 @@ def apply_fix(cfg: Config, store, item: Dict[str, Any]) -> Dict[str, Any]:
         return _result(item, "Failed", "The file is no longer on disk.")
     group = item.get("group")
     if group == "missing_plex":
-        _scan_plex(cfg, item.get("section_id"), os.path.dirname(path))
-        return _result(item, "Needs attention", "Plex scan requested. The next sync checks that Plex sees the file.")
+        return _fix_missing_plex(cfg, item, path, os.path.dirname(path))
     if group == "missing_radarr":
         return _import_existing(cfg, item, path, int(item.get("radarr_id") or 0))
     if group == "not_in_radarr":
@@ -531,8 +590,7 @@ def _apply_tv(cfg, item, path) -> Dict[str, Any]:
     if group == "missing_plex":
         if not os.path.isfile(path):
             return _result(item, "Failed", "The file is no longer on disk.")
-        _scan_plex(cfg, item.get("section_id"), folder)
-        return _result(item, "Needs attention", "Plex scan requested. The next sync checks that Plex sees the file.")
+        return _fix_missing_plex(cfg, item, path, folder)
     if group == "missing_radarr":
         return _import_episode(cfg, item, path)
     if group == "not_in_radarr":
@@ -575,7 +633,17 @@ def _import_episode(cfg, item, path) -> Dict[str, Any]:
         "downloadId": chosen.get("downloadId") or "",
         "indexerFlags": chosen.get("indexerFlags") or 0,
     }])
-    return _result(item, "Needs attention", "The import was sent. The next sync checks that Sonarr sees the file.")
+    target_base = os.path.basename(path)
+    deadline = time.monotonic() + float(IMPORT_WAIT_SECONDS)
+    while time.monotonic() < deadline:
+        try:
+            ep_files = sonarr.episode_files(series_id) or []
+            if any(match.norm_path(f.get("path") or "") == match.norm_path(path) or os.path.basename(f.get("path") or "") == target_base for f in ep_files):
+                return _result(item, "Fixed", "Sonarr has the file.")
+        except Exception:
+            break
+        time.sleep(min(float(IMPORT_POLL_SECONDS), max(0.05, deadline - time.monotonic())))
+    return _result(item, "Needs attention", "The import was sent; Sonarr is still processing it.", pending=True)
 
 
 def _add_series(cfg, item) -> int:
@@ -709,9 +777,16 @@ def _import_existing(cfg, item, path, movie_id: int) -> Dict[str, Any]:
         _scan_plex(cfg, item.get("section_id"), old_dir)
         if new_dir and match.norm_path(new_dir) != match.norm_path(old_dir):
             _scan_plex(cfg, item.get("section_id"), new_dir)
+    deadline = time.monotonic() + float(IMPORT_WAIT_SECONDS)
+    while not movie.get("hasFile") and time.monotonic() < deadline:
+        time.sleep(min(float(IMPORT_POLL_SECONDS), max(0.05, deadline - time.monotonic())))
+        try:
+            movie = radarr.movie(movie_id)
+        except Exception:
+            break
     if movie.get("hasFile"):
         return _result(item, "Fixed", "Radarr has the file.")
-    return _result(item, "Needs attention", "The import was sent, and Radarr does not show a file yet.")
+    return _result(item, "Needs attention", "The import was sent; Radarr is still processing it.", pending=True)
 
 
 def _add_movie(cfg, item) -> int:
@@ -845,8 +920,8 @@ def _import_body(candidate: Dict, movie_id: int) -> Dict[str, Any]:
     }
 
 
-def _result(item, status, detail) -> Dict[str, Any]:
-    return {
+def _result(item, status, detail, pending: bool = False) -> Dict[str, Any]:
+    row = {
         "id": item.get("id"),
         "title": item.get("title"),
         "status": status,
@@ -855,6 +930,29 @@ def _result(item, status, detail) -> Dict[str, Any]:
         "group": item.get("group"),
         "ts": int(time.time()),
     }
+    if pending:
+        row["pending"] = True
+    return row
+
+
+def _fix_missing_plex(cfg, item, path: str, folder: str) -> Dict[str, Any]:
+    section_id = item.get("section_id")
+    _scan_plex(cfg, section_id, folder)
+    url, token = plex_access(cfg)
+    if url and token and section_id:
+        deadline = time.monotonic() + float(PLEX_SCAN_WAIT_SECONDS)
+        title = str(item.get("title") or "")
+        while True:
+            seen = plex.section_has_file(url, token, str(section_id), path, title=title)
+            if seen is True:
+                return _result(item, "Fixed", "Plex found the file.")
+            if seen is None:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(float(PLEX_SCAN_POLL_SECONDS), remaining))
+    return _result(item, "Needs attention", "Plex is rescanning; this will clear after the next refresh.", pending=True)
 
 
 def _row(group, path, size, title, year, problem, action, torrents, warning="",
@@ -1051,3 +1149,288 @@ def confirm_summary(items: List[Dict[str, Any]]) -> Dict[str, Any]:
         "actions": grouped,
         "undo": "These fixes cannot be undone. No files are deleted.",
     }
+_RELEASE_TAG_RE = re.compile(
+    r"\b(2160p|1080p|720p|480p|4k|uhd|hdr10?\+?|sdr|dv|dolby|web[-.\s]?dl|webrip|bluray|bdrip|brrip|remux|rerip|proper|repack|h\.?264|h\.?265|x264|x265|hevc|av1|aac|ac3|dts[-.\s]?es|ddp?5\.1|ddp?7\.1|atmos|flac|stereo|imax|theatrical|extended|director'?s?\s*cut|unrated|amzn|nf|atvp|dsnp|ma|hmax|ip)\b.*",
+    re.IGNORECASE,
+)
+_YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
+
+
+def clean_lookup_term(title: str, year: int = 0, path: str = "") -> tuple:
+    """Return (cleaned_title, year) suitable for Radarr/Sonarr lookup."""
+    yr = int(year or 0) if str(year or "").isdigit() or (isinstance(year, int) and year > 0) else 0
+    if yr < 1900 or yr > 2100:
+        yr = 0
+    raw = str(title or "").strip()
+    if not raw and path:
+        raw = os.path.splitext(os.path.basename(path))[0]
+    if not yr and path:
+        m = _YEAR_RE.search(os.path.basename(path))
+        if m:
+            yr = int(m.group(1))
+    if not yr:
+        m = _YEAR_RE.search(raw)
+        if m:
+            yr = int(m.group(1))
+    cleaned = re.sub(r"[._]+", " ", raw)
+    cleaned = _RELEASE_TAG_RE.sub("", cleaned)
+    cleaned = re.sub(r"\((19\d{2}|20\d{2})\)", "", cleaned)
+    if yr:
+        cleaned = re.sub(r"\b%d\b" % yr, "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -–—:()[]")
+    return cleaned or raw, yr
+
+
+def _poster_from_images(images) -> str:
+    for img in images or []:
+        if isinstance(img, dict) and img.get("coverType") == "poster":
+            return str(img.get("remoteUrl") or img.get("url") or "")
+    return ""
+
+
+def _confident_movie_match(cleaned_title: str, year: int, candidates: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    want = match.norm_title(cleaned_title)
+    if not want:
+        return None
+    hits = []
+    for cand in candidates:
+        if match.norm_title(cand.get("title") or "") != want:
+            continue
+        cy = int(cand.get("year") or 0)
+        if year and cy and abs(cy - year) > 1:
+            continue
+        hits.append(cand)
+    if len(hits) == 1:
+        return hits[0]
+    if year and len(hits) > 1:
+        exact = [c for c in hits if int(c.get("year") or 0) == year]
+        if len(exact) == 1:
+            return exact[0]
+    return None
+
+
+def lookup_candidates(cfg: Config, item: Dict[str, Any], query: str = "", fixture: bool = False) -> Dict[str, Any]:
+    """Look up Radarr movie or Sonarr series candidates for a warned Library fixes item."""
+    is_tv = item.get("media") == "tv"
+    cleaned, yr = clean_lookup_term(
+        query or item.get("title") or "",
+        0 if query else int(item.get("year") or 0),
+        "" if query else str(item.get("path") or ""),
+    )
+    term = ("%s %d" % (cleaned, yr)).strip() if (yr and not query) else cleaned
+    if fixture:
+        cands = list(item.get("candidates") or [])
+        if query:
+            q_low = query.lower()
+            if not cands and "rots" not in q_low and "kifo" not in q_low:
+                cands = [{"tmdb_id": "1895", "title": query.strip().title(), "year": yr or 2005, "poster": "", "overview": ""}]
+        confident = None if is_tv else _confident_movie_match(cleaned, yr, cands)
+        return {"query": term, "media": "tv" if is_tv else "movie", "candidates": cands[:6], "confident": confident}
+
+    if is_tv:
+        sonarr = Sonarr(cfg.sonarr_url, cfg.sonarr_api_key)
+        raw = sonarr.lookup(term) if term else []
+        cands = []
+        for row in raw[:8]:
+            tvdb_id = row.get("tvdbId")
+            if not tvdb_id:
+                continue
+            cands.append({
+                "tvdb_id": str(tvdb_id),
+                "title": str(row.get("title") or ""),
+                "year": int(row.get("year") or 0),
+                "network": str(row.get("network") or ""),
+                "poster": _poster_from_images(row.get("images")),
+                "overview": str(row.get("overview") or "")[:180],
+            })
+        return {"query": term, "media": "tv", "candidates": cands[:6], "confident": None}
+
+    radarr = Radarr(cfg.radarr_url, cfg.radarr_api_key)
+    raw = radarr.lookup(term) if term else []
+    if not raw and yr and cleaned != term:
+        raw = radarr.lookup(cleaned)
+    cands = []
+    for row in raw[:8]:
+        tmdb_id = row.get("tmdbId")
+        if not tmdb_id:
+            continue
+        cands.append({
+            "tmdb_id": str(tmdb_id),
+            "title": str(row.get("title") or ""),
+            "year": int(row.get("year") or 0),
+            "poster": _poster_from_images(row.get("images")),
+            "overview": str(row.get("overview") or "")[:180],
+        })
+    confident = _confident_movie_match(cleaned, yr, cands)
+    return {"query": term, "media": "movie", "candidates": cands[:6], "confident": confident}
+
+
+def enrich_warnings(cfg: Config, store, found: Dict[str, Any], max_lookups: int = 60) -> Dict[str, Any]:
+    """Resolve missing-TMDb and title-only warnings using Radarr/Sonarr lookup (cached in store)."""
+    if cfg is None:
+        return found
+    cache = store.fix_lookup_cache() if store is not None else {}
+    now = int(time.time())
+    dirty = False
+    lookups = 0
+    for group in found.get("groups") or []:
+        for item in group.get("items") or []:
+            warning = str(item.get("warning") or "")
+            if not warning:
+                continue
+            item_id = str(item.get("id") or "")
+            cached = cache.get(item_id)
+            if cached and (now - int(cached.get("ts") or 0)) < 7 * 86400:
+                res = cached
+            elif lookups < max_lookups:
+                try:
+                    res = lookup_candidates(cfg, item)
+                    res["ts"] = now
+                    cache[item_id] = res
+                    dirty = True
+                    lookups += 1
+                except Exception:
+                    continue
+            else:
+                continue
+            cands = list(res.get("candidates") or [])
+            confident = res.get("confident")
+            if item.get("media") != "tv" and "no TMDb id" in warning:
+                if confident and confident.get("tmdb_id"):
+                    item["tmdb_id"] = str(confident["tmdb_id"])
+                    item["warning"] = ""
+                    item["ambiguous"] = False
+                    item["selectable"] = True
+                    item["warning_kind"] = ""
+                    item["needs_decision"] = False
+                    item["auto_matched"] = True
+                elif cands:
+                    item["candidates"] = cands[:5]
+                    item["warning_kind"] = "choose_movie"
+                    item["needs_decision"] = False
+                else:
+                    item["candidates"] = []
+                    item["warning_kind"] = "no_match"
+                    item["needs_decision"] = True
+            elif item.get("media") == "tv" and "Matched by title only" in warning:
+                if cands:
+                    item["candidates"] = cands[:5]
+                    item["warning_kind"] = "confirm_show"
+                    item["needs_decision"] = False
+                else:
+                    item["candidates"] = []
+                    item["warning_kind"] = "no_match"
+                    item["needs_decision"] = True
+    if dirty and store is not None:
+        try:
+            store.save_fix_lookup_cache(cache)
+        except Exception:
+            pass
+    found["fixable"] = sum(
+        1 for g in found.get("groups") or []
+        for it in g.get("items") or []
+        if it.get("selectable")
+    )
+    return found
+
+
+def classify_item_warning(item: Dict[str, Any]) -> None:
+    """Ensure warning_kind and needs_decision are set even on pre-enriched snapshots."""
+    if item.get("warning_kind"):
+        return
+    warning = str(item.get("warning") or "")
+    if not warning:
+        item["warning_kind"] = ""
+        item.setdefault("needs_decision", False)
+        return
+    if item.get("media") == "tv" and "Matched by title only" in warning:
+        item["warning_kind"] = "confirm_show"
+        item.setdefault("needs_decision", False)
+    elif item.get("media") != "tv" and "no TMDb id" in warning:
+        item["warning_kind"] = "choose_movie"
+        item.setdefault("needs_decision", False)
+    else:
+        item["warning_kind"] = "review"
+        item.setdefault("needs_decision", False)
+
+
+def apply_user_state(found: Dict[str, Any], resolved_ids: set, matches: Dict[str, Dict[str, Any]],
+                     ignored: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Filter resolved & ignored items, apply saved matches, and update group labels/counts."""
+    out = dict(found or {})
+    groups = []
+    ignored_list = []
+    total_count = 0
+    total_fixable = 0
+    total_bytes = 0
+    seen_ignored = set()
+    for group in out.get("groups") or []:
+        key = group.get("key") or ""
+        active_items = []
+        decision_items = []
+        all_items = []
+        for raw in group.get("items") or []:
+            item = dict(raw)
+            item_id = str(item.get("id") or "")
+            if item_id in resolved_ids:
+                continue
+            if item_id in ignored:
+                seen_ignored.add(item_id)
+                meta = dict(ignored[item_id])
+                meta.setdefault("id", item_id)
+                meta.setdefault("title", item.get("title") or "")
+                meta.setdefault("year", item.get("year") or 0)
+                meta.setdefault("path", item.get("path") or "")
+                meta.setdefault("group", key)
+                meta.setdefault("group_label", GROUP_LABEL.get(key, group.get("label") or key))
+                ignored_list.append(meta)
+                continue
+            saved_match = matches.get(item_id)
+            if saved_match:
+                if saved_match.get("tmdb_id"):
+                    item["tmdb_id"] = str(saved_match["tmdb_id"])
+                if saved_match.get("tvdb_id"):
+                    item["tvdb_id"] = str(saved_match["tvdb_id"])
+                if saved_match.get("title"):
+                    item["matched_title"] = str(saved_match["title"])
+                if saved_match.get("year"):
+                    item["matched_year"] = int(saved_match["year"] or 0)
+                item["warning"] = ""
+                item["ambiguous"] = False
+                item["selectable"] = True
+                item["warning_kind"] = ""
+                item["needs_decision"] = False
+            else:
+                classify_item_warning(item)
+            all_items.append(item)
+            if item.get("needs_decision"):
+                decision_items.append(item)
+            else:
+                active_items.append(item)
+        g_bytes = sum(int(i.get("bytes") or 0) for i in all_items)
+        g_fixable = sum(1 for i in all_items if i.get("selectable"))
+        total_count += len(all_items)
+        total_fixable += g_fixable
+        total_bytes += g_bytes
+        g_copy = dict(group)
+        g_copy["label"] = GROUP_LABEL.get(key, g_copy.get("label") or key)
+        g_copy["help"] = GROUP_HELP.get(key, g_copy.get("help") or "")
+        g_copy["items"] = all_items
+        g_copy["active_items"] = active_items
+        g_copy["decision_items"] = decision_items
+        g_copy["count"] = len(all_items)
+        g_copy["fixable"] = g_fixable
+        g_copy["bytes"] = g_bytes
+        groups.append(g_copy)
+    for item_id, meta in (ignored or {}).items():
+        if item_id not in seen_ignored:
+            row = dict(meta)
+            row.setdefault("id", item_id)
+            row.setdefault("group_label", GROUP_LABEL.get(row.get("group") or "", row.get("group") or ""))
+            ignored_list.append(row)
+    out["groups"] = groups
+    out["count"] = total_count
+    out["fixable"] = total_fixable
+    out["bytes"] = total_bytes
+    out["ignored"] = ignored_list
+    return out

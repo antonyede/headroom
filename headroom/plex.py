@@ -44,3 +44,36 @@ def _token_from_prefs(path: str) -> str:
     except (OSError, ET.ParseError):
         return ""
     return str(root.attrib.get("PlexOnlineToken") or "")
+def section_has_file(base_url: str, token: str, section_id: str, path: str, title: str = "") -> Optional[bool]:
+    """Return True if Plex reports a media Part matching path (or basename) in section_id."""
+    if not base_url or not token or not section_id or not path:
+        return False
+    target = os.path.normcase(os.path.normpath(path))
+    base = os.path.basename(target)
+    queries = []
+    if title:
+        queries.append({"title": title})
+    queries.append({})
+    for query in queries:
+        url = base_url.rstrip("/") + "/library/sections/%s/all" % urllib.parse.quote(str(section_id))
+        if query:
+            url += "?" + urllib.parse.urlencode(query)
+        try:
+            raw = request_bytes("Plex", url, headers={"X-Plex-Token": token}, timeout=15, secrets=(token,))
+        except ServiceError:
+            return None
+        try:
+            root = ET.fromstring(raw)
+        except ET.ParseError:
+            continue
+        for part in root.iter("Part"):
+            part_file = part.attrib.get("file") or ""
+            if not part_file:
+                continue
+            norm = os.path.normcase(os.path.normpath(part_file))
+            if norm == target or (base and os.path.basename(norm) == base):
+                return True
+        # If title query returned items without matching, still check full section only if title was empty
+        if query:
+            return False
+    return False

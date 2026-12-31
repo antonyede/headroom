@@ -248,8 +248,8 @@ def test_fixture_fixes_page_lists_all_three_groups(tmp_path):
     assert redirected.headers["Location"].endswith("/fixes")
     page = client.get("/headroom/fixes").data.decode("utf-8")
     assert "Missing in Plex" in page
-    assert "Untracked files" in page
-    assert "Not managed" in page
+    assert "Not imported" in page
+    assert "Not in Radarr/Sonarr" in page
     assert 'class="nav-count">4</span>' in page
     assert 'class="nav-count">3</span>' in page
     assert "Missing in Plex 3" not in page
@@ -257,7 +257,7 @@ def test_fixture_fixes_page_lists_all_three_groups(tmp_path):
     assert "The Odyssey" in page
     assert "Library fixes" in page
     assert "cannot be undone" in page
-    assert '<span class="tip-btn fix-warn-btn"' in page
+    assert 'class="fix-action-pill"' in page
     assert '<button type="button" class="tip-btn fix-warn-btn"' not in page
     overview = client.get("/headroom/").data.decode("utf-8")
     assert "Library fixes" in overview
