@@ -261,6 +261,11 @@ def check(cfg, store, item_id, job, current, now_bytes):
             and job.get("release_title") != "Smaller episode releases" and current and now_bytes and now_bytes < current:
         return False
 
+    if job.get("state") == "downloading":
+        from . import vanished
+        if vanished.check(cfg, store, item_id, job):
+            return True
+
     rows = r._queue_rows(cfg, item_id)
     removed_ids = set(job.get("removed_downloads") or [])
     if removed_ids:
@@ -517,6 +522,16 @@ def _search_one(cfg, item_id, job, pending, context):
     return result
 
 
+def _pending_present(item_id, pending, row):
+    did = str(pending.get("download_id") or "").lower()
+    if did and str(row.get("downloadId") or "").lower() == did:
+        return True
+    key = _key(item_id, row)
+    if key not in pending.get("keys", []):
+        return False
+    return any(same_title(row.get("title"), t) for t in pending.get("tried_titles") or []) or not did
+
+
 def process(cfg, store, item_id):
     return _r()._serialized_swap(_process)(cfg, store, item_id)
 
@@ -529,6 +544,22 @@ def _process(cfg, store, item_id):
         if float(pending.get("retry_at") or 0) > time.time():
             return
         try:
+            if pending.get("stage") == "search" and pending.get("vanished") and not pending.get("rechecked"):
+                pending["rechecked"] = True
+                rows = r._queue_rows(cfg, item_id)
+                if any(_pending_present(item_id, pending, q) for q in rows):
+                    # The download reappeared; keep following it instead of grabbing a duplicate.
+                    for key in pending["keys"]:
+                        tr = (job.get("downloads") or {}).get(key)
+                        if tr is not None:
+                            tr.pop("vanished", None)
+                    did = pending.get("download_id")
+                    if did in (job.get("removed_downloads") or []):
+                        job["removed_downloads"].remove(did)
+                    job["stall_pending"].pop(0)
+                    store.save_replace_job(item_id, job)
+                    continue
+
             if pending.get("stage") == "remove":
                 check_pending = dict(pending)
                 check_pending["_job"] = job
@@ -571,6 +602,10 @@ def _process(cfg, store, item_id):
                     "item_id": item_id,
                     "entry": None,
                 }
+                tried = job.get("tried") or {}
+                context["guids"].update(str(g) for g in tried.get("guids") or [])
+                context["titles"].extend(str(t) for t in tried.get("titles") or [])
+                context["hashes"].update(str(d).lower() for d in tried.get("download_ids") or [])
                 for b in blocked:
                     if b.get("sourceTitle"):
                         context["titles"].append(str(b["sourceTitle"]))

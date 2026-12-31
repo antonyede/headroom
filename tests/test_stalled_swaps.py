@@ -67,6 +67,8 @@ def e(tmp_path, monkeypatch):
                 return list(x.blocklist)
             if path == "/api/v3/blocklist":
                 return {"records": list(x.blocklist), "totalRecords": len(x.blocklist)}
+            if path in ("/api/v3/history/movie", "/api/v3/history/series"):
+                return list(getattr(x, "history", []))
             raise AssertionError(path)
 
         def releases(self, *args, **kwargs):

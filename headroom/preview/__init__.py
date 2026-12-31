@@ -293,6 +293,12 @@ def _library_fixes(mode, data, include_ignored: bool = False):
     return fixes.apply_user_state(found, resolved, matches, ignored)
 
 
+@bp.app_template_filter("swap_candidates")
+def _swap_candidates(items):
+    return [[item.get("id"), int(item.get("bytes") or 0),
+            int(item.get("savings_bytes") or item.get("saving_bytes") or 0)] for item in items or []]
+
+
 def _context(active):
     mode, error = _prepare()
     state = _state()

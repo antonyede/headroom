@@ -748,6 +748,7 @@
     var swapAll = $("[data-select-all-swaps]");
     if (swapAll) swapAll.addEventListener("change", function () {
       $$("[data-swap]").forEach(function (input) {
+        if (input.disabled) return;
         input.checked = swapAll.checked;
         input.dispatchEvent(new Event("change", { bubbles: true }));
       });
@@ -2327,8 +2328,42 @@
   function swapRowsFor(id) {
     return $$('li[data-id="' + CSS.escape(id) + '"]');
   }
+  function swapDone(job) {
+    if (!job) return false;
+    var message = String(job.message || "");
+    if (message.indexOf("The sample keeps the current file") !== -1) return false;
+    var completedMessage = message.indexOf("Swapped") === 0 ||
+      message === "Grabbed. The smaller file is in the library." ||
+      message === "Grabbed. The smaller file replaced the old one.";
+    if (job.state === "grabbed") {
+      var current = Number(job.current_bytes || 0), next = Number(job.new_bytes || 0);
+      return !!job.done || completedMessage || !!(current && next && next < current) ||
+        !!(!message && job.background);
+    }
+    return ["downloading", "grabbing", "pending", "waiting", "swapping"].indexOf(job.state) !== -1 &&
+      completedMessage && !job.import_pending;
+  }
+
+  function swappedLabel(job) {
+    var current = Number(job.current_bytes || 0), next = Number(job.new_bytes || 0);
+    var saved = Number(job.saved_bytes || 0), release = Number(job.release_bytes || 0);
+    if (current && next && next < current) saved = current - next;
+    else if (!saved && current && release && release < current) saved = current - release;
+    var message = String(job.message || "");
+    if (message.indexOf("Swapped") === 0 && message.indexOf("(sample data)") !== -1) return message;
+    if (saved > 0) return "Swapped · saved " + fmtSize(saved).split(String.fromCharCode(160)).join(" ");
+    return message.indexOf("Swapped · saved ") === 0 ? message : "Swapped";
+  }
+
+  function completedCandidate(job, size) {
+    if (!swapDone(job)) return false;
+    var current = Number(job.current_bytes || 0);
+    return !(current && size > current * 1.02);
+  }
+
   function renderSwapMark(mark, id, job) {
-    var state = job.state;
+    var done = swapDone(job);
+    var state = done ? "grabbed" : job.state;
     var busy = swapBusy.indexOf(state) !== -1;
     mark.hidden = false;
     mark.className = "swap-inline swap-row-status";
@@ -2343,6 +2378,7 @@
       state === "searching" ? "Searching…" :
       (state === "swapping" || state === "grabbing") ? "Swapping…" :
       busy ? "Swapping… waiting for the download" :
+      done ? swappedLabel(job) :
       state === "grabbed" ? (job.message || "Swapped") :
       state === "no_release" ? ((job.message || "No smaller release found") + " — current file kept") :
       (job.message || "Swap failed");
@@ -2412,13 +2448,16 @@
   }
 
   function syncCompletedSwap(row, job) {
+    if (!swapDone(job)) return;
     var current = Number(job.current_bytes || 0);
-    var next = Number(job.new_bytes || job.release_bytes || 0);
-    if (!job.background || job.state !== "grabbed" || !current || !next || next >= current) return;
+    var next = Number(job.new_bytes || 0);
+    if (!next && current && job.saved_bytes) next = current - Number(job.saved_bytes);
+    if (!next) next = Number(job.release_bytes || 0);
     var shown = Number(row.getAttribute("data-bytes") || 0);
-    if (shown !== current) return;
     if (row.hasAttribute("data-swap-candidate")) {
+      if (!completedCandidate(job, shown)) return;
       row.hidden = true;
+      row.setAttribute("data-swap-completed", "");
       $$("input[data-swap]", row).forEach(function (input) {
         if (input.checked) {
           input.checked = false;
@@ -2428,6 +2467,7 @@
       });
       return;
     }
+    if (!current || !next || next >= current || shown === next || shown > current * 1.02) return;
     if (row.classList.contains("fix-item") || row.querySelector("[data-duplicate]")) return;
     $$("[data-size]", row).forEach(function (node) {
       if (node.closest("li") === row) node.textContent = fmtSize(next);
@@ -2435,17 +2475,58 @@
     row.setAttribute("data-bytes", String(next));
   }
 
+  function compactSwapSize(n) {
+    if (n < 1024 * 1024 * 1024) return fmtSize(n).split(String.fromCharCode(160)).join(" ");
+    if (n < Math.pow(1024, 4)) {
+      var gb = Math.round(n / Math.pow(1024, 3));
+      if (gb < 1024) return gb + " GB";
+    }
+    return (n / Math.pow(1024, 4)).toFixed(2) + " TB";
+  }
+
+  function syncSwapCounts(jobs) {
+    var oversized = $$(".big-item[data-swap-candidate]");
+    if (oversized.some(function (row) { return row.hasAttribute("data-swap-completed"); })) {
+      var left = oversized.filter(function (row) { return !row.hidden; });
+      setText("[data-oversized-count]", left.length);
+      setText("[data-oversized-bytes]", fmtSize(left.reduce(function (sum, row) {
+        return sum + Number(row.getAttribute("data-savings") || 0);
+      }, 0)));
+    }
+    var older = $("[data-older-savings]");
+    if (older && $$("[data-swap-completed]").length) {
+      older.textContent = fmtSize($$("[data-swap-candidate]").filter(function (row) {
+        return !row.hidden;
+      }).reduce(function (sum, row) { return sum + Number(row.getAttribute("data-savings") || 0); }, 0));
+    }
+    $$("[data-swap-summary]").forEach(function (link) {
+      var candidates;
+      try { candidates = JSON.parse(link.getAttribute("data-swap-summary")); } catch (err) { return; }
+      var removed = candidates.filter(function (c) { return completedCandidate(jobs[c[0]], Number(c[1])); });
+      if (!removed.length && !link._swapSummaryChanged) return;
+      link._swapSummaryChanged = true;
+      var left = candidates.filter(function (c) { return removed.indexOf(c) === -1; });
+      var count = $(".row-sub", link);
+      if (count && link.getAttribute("data-swap-summary-kind") === "older")
+        count.textContent = left.length + " titles · estimate";
+      var value = $(".row-value", link);
+      if (value) value.textContent = compactSwapSize(left.reduce(function (sum, c) { return sum + Number(c[2] || 0); }, 0));
+      if (link.parentElement && link.parentElement.tagName === "LI") link.parentElement.hidden = !left.length;
+    });
+  }
+
   var swapAdded = {};
   function paintSwapJobs(jobs) {
     var active = 0, queued = 0, notices = [];
     Object.keys(jobs || {}).forEach(function (id) {
       var job = jobs[id] || {};
-      if (!job.background && ["downloading", "grabbing"].indexOf(job.state) === -1) return;
+      var done = swapDone(job);
+      if (!job.background && !done && ["downloading", "grabbing"].indexOf(job.state) === -1) return;
       if (swapAdded[id] && job.state === "no_release") {
         job = Object.assign({}, job, { can_add: false, message: swapAdded[id] });
       }
-      var state = job.state;
-      var busy = swapBusy.indexOf(state) !== -1;
+      var state = done ? "grabbed" : job.state;
+      var busy = !done && swapBusy.indexOf(state) !== -1;
       if (busy) active++;
       if (state === "queued") queued++;
       swapRowsFor(id).forEach(function (row) {
@@ -2460,7 +2541,7 @@
           }
         } else {
           var mark = placeSwapMark(row, true);
-          var signature = [state, job.message || "", !!job.can_add,
+          var signature = [state, job.message || "", !!job.can_add, !!done, job.current_bytes || 0, job.new_bytes || 0, job.saved_bytes || 0,
                           JSON.stringify(job.download_status || null),
                           JSON.stringify((job.stall_pending || []).map(function (p) { return [p.stage, p.attempt, p.next_attempt]; })),
                           job.download_status ? Math.floor(Date.now() / 60000) : 0].join("|");
@@ -2481,7 +2562,7 @@
           (job.gave_up && !job.dismissed && previous && !previous.gaveUp))) {
         var title = job.title || id;
         if (state === "grabbed") {
-          var saved = job.message || "";
+          var saved = done ? swappedLabel(job) : (job.message || "");
           notices.push("Swapped " + title + (saved.indexOf(" · ") !== -1 ? saved.slice(saved.indexOf(" · ")) : ""));
         } else if (state === "no_release") {
           notices.push(title + " · " + (job.message || "No smaller release found"));
@@ -2498,6 +2579,7 @@
       clearTimeout(toastTimer);
       toastTimer = setTimeout(function () { toast.hidden = true; }, 7000);
     }
+    syncSwapCounts(jobs || {});
     var pill = $("[data-swap-pill]");
     if (pill) {
       pill.hidden = !active;
@@ -2566,7 +2648,7 @@
     $$("dialog[open]").forEach(function (dialog) { dialog.close(); });
     ids.forEach(function (id) {
       var existing = swapLastJobs[id];
-      if (existing && swapBusy.indexOf(existing.state) !== -1) return;
+      if (existing && !swapDone(existing) && swapBusy.indexOf(existing.state) !== -1) return;
       swapRowsFor(id).forEach(function (row) {
         var mark = placeSwapMark(row, true);
         if (mark) {

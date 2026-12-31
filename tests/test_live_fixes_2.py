@@ -318,7 +318,7 @@ def test_season_downloads_without_queue_season_numbers_replace_only_matching_epi
             return queue
 
         def episodes(self, ident, include_file=False):
-            return [{"id": 101, "seasonNumber": 1, "episodeFileId": 11},
+            return [{"id": 101, "seasonNumber": 1, "episodeFileId": 13 if env.imports else 11},
                     {"id": 102, "seasonNumber": 1, "episodeFileId": 12}]
 
         def episode_files(self, ident):
@@ -334,6 +334,7 @@ def test_season_downloads_without_queue_season_numbers_replace_only_matching_epi
             files[:] = [f for f in files if f["id"] != ident]
 
         def manual_import_files(self, rows):
+            assert env.deleted == []
             env.imports.extend(rows)
             files.append({"id": 13, "seasonNumber": 1, "size": 2 * G, "path": "/tv/new.mkv"})
 
@@ -400,7 +401,7 @@ def test_completed_swap_is_removed_from_candidate_lists(env):
     env.job(state="grabbed", new_bytes=4 * G)
     jobs = env.store.replace_jobs()
     assert replace.stale_completed({"id": "movie-1", "bytes": 20 * G}, jobs)
-    assert not replace.stale_completed({"id": "movie-1", "bytes": 4 * G}, jobs)
+    assert replace.stale_completed({"id": "movie-1", "bytes": 4 * G}, jobs)
 
 
 def test_swap_status_layout_is_separate_wrapping_row_and_page_cannot_scroll_sideways():
